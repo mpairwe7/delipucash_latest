@@ -16,4 +16,7 @@
  *   - the /api/sse and /api/realtime routes are not mounted,
  *   - eventBus publishEvent/publishEventToMany become no-ops (no dead writes).
  */
-export const REALTIME_ENABLED = process.env.REALTIME_SSE_ENABLED === 'true';
+import 'dotenv/config';
+
+export const REALTIME_ENABLED =
+  String(process.env.REALTIME_SSE_ENABLED || '').trim().toLowerCase() === 'true';

@@ -1,57 +1,60 @@
-import asyncHandler from "express-async-handler";
-import prisma from '../lib/prisma.mjs';
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
-import { errorHandler } from "../utils/error.mjs";
+import prisma from '../lib/prisma.mjs';
+import { errorHandler } from '../utils/error.ts';
 import { send2FACode, sendPasswordResetEmail, isEmailConfigured } from '../lib/emailService.mjs';
-import crypto from 'crypto';
-
-import { issueTokenPair, hashToken } from '../utils/tokenUtils.mjs';
+import {
+  issueTokenPair,
+  hashToken,
+  signPreAuthToken,
+  verifyPreAuthToken,
+} from '../utils/tokenUtils.mjs';
 import { createNotificationFromTemplateHelper } from './notificationController.mjs';
 import { getRewardConfig as fetchRewardConfig } from '../lib/rewardConfig.mjs';
+import { getServerBaseUrl, isProduction } from '../lib/env.ts';
+import { isValidUuid } from '../lib/validation.ts';
+import { logger } from '../lib/logger.ts';
+import { recordPointsCredit, recordPointsAdjustment } from '../lib/ledger.ts';
 
-// Legacy constant — kept only for reference; new tokens use tokenUtils.mjs
-const _JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '30d';
-
-// ===========================================
-// 2FA Helper Functions
-// ===========================================
-
-/**
- * Generate a cryptographically secure 6-digit OTP code
- * Uses crypto.randomInt instead of Math.random (CSPRNG)
- */
-const generateOTPCode = () => {
-  return crypto.randomInt(100000, 999999).toString();
+const BCRYPT_ROUNDS = 12;
+const DUMMY_PASSWORD_HASH = '$2a$12$C6UzMDM.H6dfI/f/IKcEe.1Y6g0z7iN/8g1i6c7m4fZ6h7f4wX9kW';
+const MAX_2FA_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+const PASSWORD_POLICY_RE = /(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/;
+const SAFE_USER_SELECT = {
+  id: true,
+  email: true,
+  firstName: true,
+  lastName: true,
+  phone: true,
+  points: true,
+  avatar: true,
+  role: true,
+  twoFactorEnabled: true,
+  emailVerified: true,
+  subscriptionStatus: true,
+  surveysubscriptionStatus: true,
+  videoSubscriptionStatus: true,
+  currentSubscriptionId: true,
+  privacySettings: true,
+  referralCode: true,
+  createdAt: true,
+  updatedAt: true,
 };
 
-/**
- * Hash OTP code for secure storage
- */
-const hashOTPCode = (code) => {
-  return crypto.createHash('sha256').update(code).digest('hex');
-};
+const generateOTPCode = () => crypto.randomInt(100000, 1_000_000).toString();
+const hashCode = (value) => crypto.createHash('sha256').update(String(value)).digest('hex');
 
-/**
- * Verify OTP code against stored hash using timing-safe comparison
- * Prevents timing side-channel attacks on hash comparison
- */
-const verifyOTPCode = (inputCode, hashedCode) => {
-  const inputHash = hashOTPCode(inputCode);
-  // Use timing-safe comparison to prevent timing attacks
-  const inputBuf = Buffer.from(inputHash, 'hex');
-  const storedBuf = Buffer.from(hashedCode, 'hex');
+const verifyHashedCode = (input, storedHex) => {
+  if (typeof input !== 'string' || typeof storedHex !== 'string') return false;
+  const inputBuf = Buffer.from(hashCode(input), 'hex');
+  const storedBuf = Buffer.from(storedHex, 'hex');
   if (inputBuf.length !== storedBuf.length) return false;
   return crypto.timingSafeEqual(inputBuf, storedBuf);
 };
 
-// ── 2FA brute-force protection ────────────────────────────────
-const MAX_2FA_ATTEMPTS = 5;
-const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+const maskEmail = (email) => String(email || '').replace(/(.{2})(.*)(@.*)/, '$1***$3');
 
-/**
- * Check if user is locked out from 2FA verification.
- * Returns { locked: true, waitSeconds } if locked, { locked: false } otherwise.
- */
 const check2FALockout = (user) => {
   if (user.twoFactorLockedUntil && new Date() < user.twoFactorLockedUntil) {
     const waitSeconds = Math.ceil((user.twoFactorLockedUntil.getTime() - Date.now()) / 1000);
@@ -60,22 +63,19 @@ const check2FALockout = (user) => {
   return { locked: false };
 };
 
-/**
- * Record a failed 2FA attempt. Uses atomic increment to avoid TOCTOU race
- * conditions where concurrent requests could both read the same counter.
- * Locks the account after MAX_2FA_ATTEMPTS failures.
- */
 const record2FAFailure = async (userId) => {
-  const updated = await prisma.appUser.update({
+  const current = await prisma.appUser.findUnique({
     where: { id: userId },
-    data: { twoFactorAttempts: { increment: 1 } },
-    select: { twoFactorAttempts: true },
+    select: { twoFactorAttempts: true, twoFactorLockedUntil: true },
   });
+  const priorLockExpired = Boolean(current?.twoFactorLockedUntil && current.twoFactorLockedUntil <= new Date());
+  const nextAttempts = priorLockExpired ? 1 : (current?.twoFactorAttempts || 0) + 1;
 
-  if (updated.twoFactorAttempts >= MAX_2FA_ATTEMPTS) {
+  if (nextAttempts >= MAX_2FA_ATTEMPTS) {
     await prisma.appUser.update({
       where: { id: userId },
       data: {
+        twoFactorAttempts: nextAttempts,
         twoFactorLockedUntil: new Date(Date.now() + LOCKOUT_DURATION_MS),
         twoFactorCode: null,
         twoFactorCodeExpiry: null,
@@ -83,190 +83,184 @@ const record2FAFailure = async (userId) => {
         magicLinkExpiry: null,
       },
     });
+    return;
   }
-};
 
-/**
- * Atomically clear ALL 2FA verification fields (OTP + magic link).
- * Used by both verify2FALoginCode and verifyMagicLink to ensure
- * whichever path wins, the other is immediately invalidated.
- */
-const clearAll2FAFields = (userId) =>
-  prisma.appUser.update({
+  await prisma.appUser.update({
     where: { id: userId },
     data: {
-      twoFactorCode: null,
-      twoFactorCodeExpiry: null,
-      twoFactorAttempts: 0,
-      twoFactorLockedUntil: null,
-      magicLinkToken: null,
-      magicLinkExpiry: null,
+      twoFactorAttempts: nextAttempts,
+      ...(priorLockExpired ? { twoFactorLockedUntil: null } : {}),
     },
   });
+};
 
-// User Signup
-export const signup = asyncHandler(async (req, res, _next) => {
-  const {email: rawEmail, password,firstName,lastName,phone, referralCode: incomingReferralCode } = req.body;
-  const email = rawEmail?.toLowerCase().trim();
+function validatePasswordStrength(password) {
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    return 'Password must be between 8 and 128 characters long';
+  }
+  if (!PASSWORD_POLICY_RE.test(password)) {
+    return 'Password must contain uppercase, lowercase, and a number';
+  }
+  return null;
+}
 
-  if (!email) {
-    return res.status(400).json({ success: false, message: "Email is required" });
+function isSelfOrAdmin(req, targetUserId) {
+  return req.user?.id === targetUserId || ['ADMIN', 'MODERATOR'].includes(req.user?.role);
+}
+
+export const signup = async (req, res) => {
+  const {
+    email: rawEmail,
+    password,
+    firstName,
+    lastName,
+    phone,
+    referralCode: incomingReferralCode,
+  } = req.body || {};
+
+  const email = typeof rawEmail === 'string' ? rawEmail.toLowerCase().trim() : '';
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ success: false, message: 'A valid email is required' });
   }
 
-  // Check if the user already exists
-  const userExists = await prisma.appUser.findUnique({ where: {email } });
-
-  if (userExists) {
-    return res.status(409).send({ message: "User already registered" });
+  const passwordError = validatePasswordStrength(password);
+  if (passwordError) {
+    return res.status(400).json({ success: false, message: passwordError });
   }
 
-  // Server-side password validation (mirrors client-side rules)
-  if (!password || typeof password !== 'string' || password.length < 8) {
-    return res.status(400).json({ success: false, message: "Password must be at least 8 characters long" });
-  }
-  if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(password)) {
-    return res.status(400).json({ success: false, message: "Password must contain uppercase, lowercase, and a number" });
+  if (typeof firstName !== 'string' || !firstName.trim() || typeof lastName !== 'string' || !lastName.trim()) {
+    return res.status(400).json({ success: false, message: 'First name and last name are required' });
   }
 
-  // Hash the password
-  const hashedPassword = await bcrypt.hash(password, 10);
+  const existing = await prisma.appUser.findUnique({ where: { email }, select: { id: true } });
+  if (existing) {
+    return res.status(409).json({ success: false, message: 'User already registered' });
+  }
 
-  // Look up referrer if a referral code was provided (silently ignore invalid codes)
+  const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
+
   let referrer = null;
   if (incomingReferralCode && typeof incomingReferralCode === 'string') {
     referrer = await prisma.appUser.findFirst({
-      where: { referralCode: incomingReferralCode.trim().toUpperCase() },
+      where: { referralCode: incomingReferralCode.trim().toUpperCase(), deletedAt: null },
       select: { id: true, email: true },
     });
   }
 
-  // Generate unique 8-char referral code with collision retry
-  let newReferralCode;
-  for (let attempt = 0; attempt < 5; attempt++) {
+  let newReferralCode = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
     const candidate = crypto.randomBytes(4).toString('hex').toUpperCase();
-    const exists = await prisma.appUser.findFirst({
+    const collision = await prisma.appUser.findFirst({
       where: { referralCode: candidate },
       select: { id: true },
     });
-    if (!exists) { newReferralCode = candidate; break; }
+    if (!collision) {
+      newReferralCode = candidate;
+      break;
+    }
   }
-  // Fallback to 12-char code if all 5 collide (astronomically unlikely)
   if (!newReferralCode) {
     newReferralCode = crypto.randomBytes(6).toString('hex').toUpperCase();
   }
 
-  // Create new user
-  const newUser = await prisma.appUser.create({
-    data: {
-     email,
-      password: hashedPassword,
-      firstName,
-      lastName,
-      phone,
-      referralCode: newReferralCode,
-      referredBy: referrer?.id || null,
-    },
-  });
-
-  // Issue access + refresh token pair (creates LoginSession)
-  const { accessToken, refreshToken } = await issueTokenPair(newUser.id, req);
-
-  // Return full user profile (strip password hash)
-  const { password: _pw, ...safeUser } = newUser;
-
-  // Pre-fetch referral bonus amount so we can include it in the response
-  // (instant client feedback — no SSE/polling dependency)
   let referralBonusPoints = 0;
   if (referrer) {
     try {
       const rewardConfig = await fetchRewardConfig();
       referralBonusPoints = rewardConfig.referralBonusPoints;
     } catch {
-      referralBonusPoints = 60; // fallback default
+      referralBonusPoints = 60;
     }
   }
 
-  res.status(201).send({
-    message: "Registered successfully",
-    success: true,
-    user: safeUser,
-    token: accessToken,
-    refreshToken,
-    // Referral feedback — lets the client show confirmation instantly
-    referralApplied: !!referrer,
-    ...(referrer ? { referralBonus: referralBonusPoints } : {}),
+  const newUser = await prisma.$transaction(async (tx) => {
+    const created = await tx.appUser.create({
+      data: {
+        email,
+        password: hashedPassword,
+        firstName: firstName.trim().slice(0, 100),
+        lastName: lastName.trim().slice(0, 100),
+        phone: typeof phone === 'string' ? phone.trim().slice(0, 25) : '',
+        referralCode: newReferralCode,
+        referredBy: referrer?.id || null,
+      },
+      select: SAFE_USER_SELECT,
+    });
+
+    if (referrer && referralBonusPoints > 0) {
+      const referral = await tx.referral.create({
+        data: {
+          inviterId: referrer.id,
+          inviteeId: created.id,
+          status: 'PENDING',
+          rewardPoints: 500,
+        },
+      });
+      const inviterCredit = await recordPointsCredit(tx, {
+        userId: referrer.id,
+        points: referralBonusPoints,
+        entryType: 'CREDIT_REFERRAL',
+        referenceType: 'Referral',
+        referenceId: referral.id,
+        idempotencyKey: `referral:signup:inviter:${referral.id}`,
+        description: 'Referral signup bonus (inviter)',
+      });
+      const inviteeCredit = await recordPointsCredit(tx, {
+        userId: created.id,
+        points: referralBonusPoints,
+        entryType: 'CREDIT_REFERRAL',
+        referenceType: 'Referral',
+        referenceId: referral.id,
+        idempotencyKey: `referral:signup:invitee:${referral.id}`,
+        description: 'Referral signup bonus (invitee)',
+      });
+      if (!inviterCredit.replayed) {
+        await tx.appUser.update({
+          where: { id: referrer.id },
+          data: { points: { increment: referralBonusPoints } },
+        });
+      }
+      if (!inviteeCredit.replayed) {
+        await tx.appUser.update({
+          where: { id: created.id },
+          data: { points: { increment: referralBonusPoints } },
+        });
+      }
+      await tx.reward.createMany({
+        data: [
+          ...(!inviterCredit.replayed ? [{ userEmail: referrer.email, points: referralBonusPoints, description: 'referral_bonus' }] : []),
+          ...(!inviteeCredit.replayed ? [{ userEmail: created.email, points: referralBonusPoints, description: 'referral_bonus' }] : []),
+        ],
+      });
+    }
+
+    return created;
   });
 
-  // Fire-and-forget: create welcome notification for the new user
+  const { accessToken, refreshToken } = await issueTokenPair(newUser.id, req);
+
   createNotificationFromTemplateHelper(newUser.id, 'WELCOME').catch(() => {});
-
-  // Fire-and-forget: award referral bonus to both parties
-  if (referrer) {
-    (async () => {
-      try {
-        await prisma.$transaction([
-          // Award bonus to referrer
-          prisma.appUser.update({
-            where: { id: referrer.id },
-            data: { points: { increment: referralBonusPoints } },
-          }),
-          // Award bonus to new user
-          prisma.appUser.update({
-            where: { id: newUser.id },
-            data: { points: { increment: referralBonusPoints } },
-          }),
-          // Create reward records for audit trail
-          prisma.reward.create({
-            data: {
-              userEmail: referrer.email,
-              points: referralBonusPoints,
-              description: 'referral_bonus',
-            },
-          }),
-          prisma.reward.create({
-            data: {
-              userEmail: newUser.email,
-              points: referralBonusPoints,
-              description: 'referral_bonus',
-            },
-          }),
-          // Track the referral so we can later upgrade it to QUALIFIED
-          // when the invitee completes their first successful redemption.
-          prisma.referral.create({
-            data: {
-              inviterId: referrer.id,
-              inviteeId: newUser.id,
-              status: 'PENDING',
-              rewardPoints: 500,
-            },
-          }),
-        ]);
-
-        // Notify both parties about the bonus
-        createNotificationFromTemplateHelper(referrer.id, 'REFERRAL_BONUS', {
-          bonus: referralBonusPoints,
-        }).catch(() => {});
-        createNotificationFromTemplateHelper(newUser.id, 'REFERRAL_BONUS', {
-          bonus: referralBonusPoints,
-        }).catch(() => {});
-      } catch (err) {
-        console.error('Referral bonus error:', err.message);
-      }
-    })();
+  if (referrer && referralBonusPoints > 0) {
+    createNotificationFromTemplateHelper(referrer.id, 'REFERRAL_BONUS', { bonus: referralBonusPoints }).catch(() => {});
+    createNotificationFromTemplateHelper(newUser.id, 'REFERRAL_BONUS', { bonus: referralBonusPoints }).catch(() => {});
   }
-});
 
-// ===========================================
-// Account Deletion (Play Store policy mandate)
-// ===========================================
-//
-// Soft-delete with 30-day grace period before hard-delete.
-// Re-auth required (password + OTP) to prevent hijacked-session abuse.
-// Cancels PENDING redemptions and refunds points so no money is lost in flight.
-// Revokes ALL sessions to immediately log the user out everywhere.
-//
-// Mandate: https://support.google.com/googleplay/android-developer/answer/13327826
-export const requestAccountDeletion = asyncHandler(async (req, res, _next) => {
+  return res.status(201).json({
+    message: 'Registered successfully',
+    success: true,
+    user: {
+      ...newUser,
+      ...(referrer ? { points: newUser.points + referralBonusPoints } : {}),
+    },
+    token: accessToken,
+    refreshToken,
+    referralApplied: Boolean(referrer),
+    ...(referrer ? { referralBonus: referralBonusPoints } : {}),
+  });
+};
+
+export const requestAccountDeletion = async (req, res) => {
   const userId = req.user?.id;
   if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
 
@@ -283,7 +277,6 @@ export const requestAccountDeletion = asyncHandler(async (req, res, _next) => {
       twoFactorCodeExpiry: true,
       twoFactorLockedUntil: true,
       twoFactorAttempts: true,
-      points: true,
       deletedAt: true,
     },
   });
@@ -292,7 +285,6 @@ export const requestAccountDeletion = asyncHandler(async (req, res, _next) => {
     return res.status(409).json({ success: false, message: 'Account already scheduled for deletion' });
   }
 
-  // 1. Verify password (always required, even for 2FA users)
   if (!password || typeof password !== 'string') {
     return res.status(400).json({ success: false, message: 'Password is required to delete your account' });
   }
@@ -301,7 +293,6 @@ export const requestAccountDeletion = asyncHandler(async (req, res, _next) => {
     return res.status(401).json({ success: false, message: 'Incorrect password' });
   }
 
-  // 2. If 2FA enabled, verify OTP
   if (user.twoFactorEnabled) {
     const lockout = check2FALockout(user);
     if (lockout.locked) {
@@ -320,27 +311,39 @@ export const requestAccountDeletion = asyncHandler(async (req, res, _next) => {
     if (!user.twoFactorCode || !user.twoFactorCodeExpiry || user.twoFactorCodeExpiry < new Date()) {
       return res.status(400).json({ success: false, message: 'Verification code expired. Request a new one.' });
     }
-    if (!verifyOTPCode(code, user.twoFactorCode)) {
+    if (!verifyHashedCode(code, user.twoFactorCode)) {
       await record2FAFailure(userId);
       return res.status(401).json({ success: false, message: 'Invalid verification code' });
     }
   }
 
-  // 3. Refund any PENDING redemptions, mark them cancelled
-  const pending = await prisma.rewardRedemption.findMany({
+  const pendingCount = await prisma.rewardRedemption.count({
     where: { userId, status: 'PENDING' },
-    select: { id: true, cashValue: true },
   });
-  const refundPoints = pending.reduce((sum, r) => sum + Math.ceil(r.cashValue / 50), 0); // matches AppConfig 50pts→2000UGX baseline
+  if (pendingCount > 0) {
+    return res.status(409).json({
+      success: false,
+      code: 'PENDING_WITHDRAWAL',
+      message: 'You have a pending withdrawal in progress. Please wait for it to settle before deleting your account.',
+    });
+  }
 
-  // 4. Soft-delete + revoke sessions + refund points + clear PII (atomic)
-  await prisma.$transaction([
-    prisma.appUser.update({
+  await prisma.$transaction(async (tx) => {
+    const activePending = await tx.rewardRedemption.count({
+      where: { userId, status: 'PENDING' },
+    });
+    if (activePending > 0) {
+      const err = new Error('You have a pending withdrawal in progress. Please wait for it to settle before deleting your account.');
+      err.statusCode = 409;
+      err.code = 'PENDING_WITHDRAWAL';
+      throw err;
+    }
+
+    await tx.appUser.update({
       where: { id: userId },
       data: {
         deletedAt: new Date(),
         deletedReason: typeof reason === 'string' ? reason.slice(0, 500) : null,
-        // Wipe direct PII immediately; keep id+email-hash for audit/legal trail.
         firstName: 'deleted',
         lastName: 'user',
         phone: '',
@@ -355,40 +358,46 @@ export const requestAccountDeletion = asyncHandler(async (req, res, _next) => {
         expoPushToken: null,
         verifiedMomoNumbers: null,
         privacySettings: null,
-        // Refund points so they're available to the user up until hard-delete
-        // (also makes downstream "no money lost" easy to audit)
-        ...(refundPoints > 0 ? { points: { increment: refundPoints } } : {}),
       },
-    }),
-    prisma.rewardRedemption.updateMany({
-      where: { userId, status: 'PENDING' },
-      data: { status: 'FAILED', errorMessage: 'Account deleted by user', completedAt: new Date() },
-    }),
-    prisma.loginSession.updateMany({
+    });
+
+    await tx.loginSession.updateMany({
       where: { userId, isActive: true },
-      data: { isActive: false, logoutTime: new Date() },
-    }),
-  ]);
+      data: {
+        isActive: false,
+        logoutTime: new Date(),
+        refreshTokenHash: null,
+        refreshTokenExpiresAt: null,
+      },
+    });
+  }).catch((err) => {
+    if (err?.statusCode === 409) {
+      return res.status(409).json({
+        success: false,
+        code: err.code || 'PENDING_WITHDRAWAL',
+        message: err.message,
+      });
+    }
+    throw err;
+  });
+
+  if (res.headersSent) return;
 
   return res.status(200).json({
     success: true,
-    message: 'Your account is scheduled for permanent deletion in 30 days. You can cancel by signing in before then.',
-    refundedPoints: refundPoints,
+    message: 'Your account is scheduled for permanent deletion in 30 days. Contact support within 30 days to restore it.',
+    refundedPoints: 0,
   });
-});
+};
 
-// ===========================================
-// Push Token Registration (Expo Push Service)
-// ===========================================
-export const registerPushToken = asyncHandler(async (req, res, _next) => {
+export const registerPushToken = async (req, res) => {
   const userId = req.user?.id;
   if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
   const { expoPushToken } = req.body || {};
-  if (!expoPushToken || typeof expoPushToken !== 'string') {
+  if (!expoPushToken || typeof expoPushToken !== 'string' || expoPushToken.length > 256) {
     return res.status(400).json({ success: false, message: 'expoPushToken required' });
   }
-  // Basic shape check — Expo tokens look like ExponentPushToken[xxx]
-  if (!/^Expo(nent)?PushToken\[/.test(expoPushToken)) {
+  if (!/^Expo(nent)?PushToken\[[A-Za-z0-9._-]+\]$/.test(expoPushToken)) {
     return res.status(400).json({ success: false, message: 'Invalid Expo push token format' });
   }
   await prisma.appUser.update({
@@ -396,12 +405,9 @@ export const registerPushToken = asyncHandler(async (req, res, _next) => {
     data: { expoPushToken, pushTokenUpdatedAt: new Date() },
   });
   return res.status(200).json({ success: true });
-});
+};
 
-// ===========================================
-// Referral Stats (current user)
-// ===========================================
-export const getReferralStats = asyncHandler(async (req, res, _next) => {
+export const getReferralStats = async (req, res) => {
   const userId = req.user?.id;
   if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
 
@@ -430,7 +436,7 @@ export const getReferralStats = asyncHandler(async (req, res, _next) => {
     return acc;
   }, {});
 
-  const baseUrl = process.env.PUBLIC_SHARE_BASE_URL || 'https://delipucash-latest.vercel.app';
+  const baseUrl = (process.env.PUBLIC_SHARE_BASE_URL || getServerBaseUrl()).replace(/\/+$/, '');
   return res.status(200).json({
     success: true,
     code: user.referralCode,
@@ -439,1351 +445,884 @@ export const getReferralStats = asyncHandler(async (req, res, _next) => {
     qualified: byStatus.qualified || { count: 0, points: 0 },
     paid: byStatus.paid || { count: 0, points: 0 },
   });
-});
+};
 
-
-// Update user points
-export const updateUserPoints = asyncHandler(async (req, res, next) => {
+export const updateUserPoints = async (req, res, next) => {
   const { userId } = req.params;
-  const { points } = req.body;
+  const parsedPoints = Number(req.body?.points);
 
-  console.log(`Updating points for user ${userId} to ${points}`);
-
-  // Validate input
-  if (!userId || typeof userId !== "string" || isNaN(points)) {
-    return next(errorHandler(400, "Invalid user ID or points value"));
+  if (!isValidUuid(userId) || !Number.isSafeInteger(parsedPoints) || parsedPoints < 0 || parsedPoints > 2_147_483_647) {
+    return next(errorHandler(400, 'Invalid user ID or points value'));
   }
 
+  let updatedUser;
   try {
-    // Find the user and update their points
-    const updatedUser = await prisma.appUser.update({
-      where: { id: userId }, // Pass userId as a string (no parseInt needed)
-      data: { points: parseInt(points) }, // Ensure points is an integer
-    });
+    updatedUser = await prisma.$transaction(
+      async (tx) => {
+        const existing = await tx.appUser.findUnique({
+          where: { id: userId },
+          select: { id: true, email: true, points: true },
+        });
+        if (!existing) return null;
 
-    if (!updatedUser) {
-      return next(errorHandler(404, "User not found"));
-    }
-
-    // Send success response
-    res.status(200).json({
-      success: true,
-      message: "Points updated successfully!",
-      user: {
-        id: updatedUser.id,
-        email: updatedUser.email,
-        points: updatedUser.points,
+        const delta = parsedPoints - existing.points;
+        if (delta !== 0) {
+          const adj = await recordPointsAdjustment(tx, {
+            userId,
+            deltaPoints: delta,
+            adminId: req.user?.id || 'system',
+            reason: typeof req.body?.reason === 'string' ? req.body.reason.slice(0, 200) : 'Admin points adjustment',
+            idempotencyKey: `admin:points:${userId}:${crypto.randomUUID()}`,
+          });
+          if (!adj.replayed) {
+            const cas = await tx.appUser.updateMany({
+              where: { id: userId, points: existing.points },
+              data: { points: parsedPoints },
+            });
+            if (cas.count !== 1) {
+              const conflict = new Error('Points balance changed concurrently. Please retry.');
+              conflict.statusCode = 409;
+              throw conflict;
+            }
+          }
+        }
+        return { id: existing.id, email: existing.email, points: parsedPoints };
       },
-    });
-  } catch (error) {
-    console.error("Failed to update user points:", error);
-    next(errorHandler(500, "Failed to update points"));
+      { isolationLevel: 'Serializable' },
+    );
+  } catch (err) {
+    if (err.code === 'P2034' || err.statusCode === 409) {
+      return next(errorHandler(409, 'Points balance changed concurrently. Please retry.'));
+    }
+    throw err;
   }
-});
-// signin code
+  if (!updatedUser) {
+    return next(errorHandler(404, 'User not found'));
+  }
 
-// Fetch user points
-// Change password endpoint
-export const changePassword = asyncHandler(async (req, res, next) => {
-  const { currentPassword, newPassword } = req.body;
-  const userId = req.user.id; // From JWT token
+  return res.status(200).json({
+    success: true,
+    message: 'Points updated successfully!',
+    user: updatedUser,
+  });
+};
 
-  try {
-    // --- Input validation ---
-    if (!currentPassword || typeof currentPassword !== 'string') {
-      return res.status(400).json({ success: false, error: "Current password is required" });
-    }
-    if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 8) {
-      return res.status(400).json({ success: false, error: "New password must be at least 8 characters long" });
-    }
-    if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(newPassword)) {
-      return res.status(400).json({ success: false, error: "New password must contain uppercase, lowercase, and a number" });
-    }
-    if (currentPassword === newPassword) {
-      return res.status(400).json({ success: false, error: "New password must be different from current password" });
-    }
+export const changePassword = async (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  const userId = req.user.id;
 
-    // Find the user
-    const user = await prisma.appUser.findUnique({
+  if (!currentPassword || typeof currentPassword !== 'string') {
+    return res.status(400).json({ success: false, error: 'Current password is required' });
+  }
+  const passwordError = validatePasswordStrength(newPassword);
+  if (passwordError) {
+    return res.status(400).json({ success: false, error: passwordError });
+  }
+  if (currentPassword === newPassword) {
+    return res.status(400).json({ success: false, error: 'New password must be different from current password' });
+  }
+
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { id: true, password: true },
+  });
+
+  if (!user) {
+    return res.status(404).json({ success: false, error: 'User not found' });
+  }
+
+  const valid = await bcrypt.compare(currentPassword, user.password);
+  if (!valid) {
+    return res.status(400).json({ success: false, error: 'Current password is incorrect' });
+  }
+
+  const hashedNewPassword = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+
+  await prisma.$transaction([
+    prisma.appUser.update({
       where: { id: userId },
-      select: { id: true, password: true }
-    });
-
-    if (!user) {
-      return res.status(404).json({ success: false, error: "User not found" });
-    }
-
-    // Verify current password
-    const isCurrentPasswordValid = await bcrypt.compare(currentPassword, user.password);
-    if (!isCurrentPasswordValid) {
-      return res.status(400).json({ success: false, error: "Current password is incorrect" });
-    }
-
-    // Hash the new password
-    const hashedNewPassword = await bcrypt.hash(newPassword, 10);
-
-    // Update password and revoke ALL sessions in a transaction.
-    // A fresh token pair is issued after the transaction so the current
-    // device stays logged in — all other devices are forced to re-login.
-    await prisma.$transaction(async (tx) => {
-      await tx.appUser.update({
-        where: { id: userId },
-        data: { password: hashedNewPassword, updatedAt: new Date() }
-      });
-
-      await tx.loginSession.updateMany({
-        where: { userId, isActive: true },
-        data: {
-          isActive: false,
-          logoutTime: new Date(),
-          refreshTokenHash: null,
-          refreshTokenExpiresAt: null,
-        },
-      });
-    });
-
-    // Issue a fresh token pair so the current device stays logged in
-    const { accessToken, refreshToken } = await issueTokenPair(userId, req);
-
-    createNotificationFromTemplateHelper(userId, 'SECURITY_ALERT', {
-      securityAction: 'Your password was changed successfully. If this wasn\'t you, contact support immediately.',
-    }).catch(() => {});
-
-    res.status(200).json({
-      success: true,
+      data: { password: hashedNewPassword, updatedAt: new Date() },
+    }),
+    prisma.loginSession.updateMany({
+      where: { userId, isActive: true },
       data: {
-        token: accessToken,
-        refreshToken,
+        isActive: false,
+        logoutTime: new Date(),
+        refreshTokenHash: null,
+        refreshTokenExpiresAt: null,
       },
-      message: "Password changed successfully"
-    });
+    }),
+  ]);
 
-  } catch (error) {
-    console.error("Failed to change password:", error);
-    next(errorHandler(500, "Failed to change password"));
-  }
-});
+  const { accessToken, refreshToken } = await issueTokenPair(userId, req);
+
+  createNotificationFromTemplateHelper(userId, 'SECURITY_ALERT', {
+    securityAction: "Your password was changed successfully. If this wasn't you, contact support immediately.",
+  }).catch(() => {});
+
+  return res.status(200).json({
+    success: true,
+    data: { token: accessToken, refreshToken },
+    message: 'Password changed successfully',
+  });
+};
 
 export const getUserPoints = async (req, res, next) => {
   const { userId } = req.params;
-
-  try {
-    // Find the user and select only the points field
-    const user = await prisma.appUser.findUnique({
-      where: { id: String(userId) }, // Ensure it's a string
-      select: { points: true },
-      // Prisma Accelerate: Short cache for user points (30s TTL, 10s SWR)
-    });
-    
-    if (!user) {
-      return next(errorHandler(404, "User not found"));
-    }
-
-    // Return the user's points
-    res.status(200).json(user);
-  } catch (error) {
-    console.error("Failed to fetch user points:", error);
-    next(errorHandler(500, "Failed to fetch user points"));
+  if (!isValidUuid(userId)) {
+    return next(errorHandler(400, 'Invalid user ID'));
   }
+  if (!isSelfOrAdmin(req, userId)) {
+    return next(errorHandler(403, 'Access denied'));
+  }
+
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { points: true },
+  });
+
+  if (!user) {
+    return next(errorHandler(404, 'User not found'));
+  }
+
+  return res.status(200).json(user);
 };
 
+export const signin = async (req, res, next) => {
+  const { email: rawEmail, password } = req.body || {};
+  const email = typeof rawEmail === 'string' ? rawEmail.toLowerCase().trim() : '';
 
-export const signin = asyncHandler(async (req, res, next) => {
-  const {email: rawEmail, password } = req.body;
-  const email = rawEmail?.toLowerCase().trim();
-
-  if (!email) {
-    return res.status(400).json({ success: false, message: "Email is required" });
+  if (!email || typeof password !== 'string') {
+    return res.status(400).json({ success: false, message: 'Email and password are required' });
   }
 
-  const validUser = await prisma.appUser.findUnique({ where: {email } });
+  const validUser = await prisma.appUser.findUnique({ where: { email } });
+  const hashToCheck = typeof validUser?.password === 'string' ? validUser.password : DUMMY_PASSWORD_HASH;
+  const validPassword = await bcrypt.compare(password, hashToCheck);
 
-  if (!validUser) {
+  if (!validUser || validUser.deletedAt || !validPassword) {
     return next(errorHandler(401, 'Invalid credentials'));
   }
 
-  if (typeof validUser.password !== 'string') {
-    return next(errorHandler(401, 'Invalid credentials'));
-  }
-
-  const validPassword = await bcrypt.compare(password, validUser.password);
-  if (!validPassword) {
-    return next(errorHandler(401, 'Invalid credentials'));
-  }
-
-  // 2FA gate: if enabled, do NOT issue tokens — require code verification first
   if (validUser.twoFactorEnabled) {
+    const preAuthToken = signPreAuthToken(validUser.id);
     return res.status(200).json({
       success: true,
       twoFactorRequired: true,
-      maskedEmail: validUser.email.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
+      preAuthToken,
+      maskedEmail: maskEmail(validUser.email),
     });
   }
 
-  // Strip sensitive fields before returning user data
-  const { password: _pw, twoFactorCode: _tc, twoFactorCodeExpiry: _te,
-          passwordResetToken: _prt, passwordResetExpiry: _pre, ...safeUser } = validUser;
-
-  // Issue access + refresh token pair (creates LoginSession with device metadata)
   const { accessToken, refreshToken } = await issueTokenPair(validUser.id, req);
+  const safeUser = Object.fromEntries(
+    Object.keys(SAFE_USER_SELECT).map((key) => [key, validUser[key]]),
+  );
 
-  res.status(200).json({
+  return res.status(200).json({
     success: true,
     token: accessToken,
     refreshToken,
     user: safeUser,
   });
-});
+};
 
-
-
-// User SignOut
-export const signOut = asyncHandler(async (req, res, _next) => {
+export const signOut = async (req, res) => {
   const userId = req.user?.id;
-  const bearerToken = req.headers.authorization?.replace('Bearer ', '');
+  const sid = req.user?.sid;
+  const bearerToken = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7)
+    : null;
 
-  // Try to match the exact session first; fall back to revoking all active sessions
-  // for this user. The access token in the DB may have been rotated by a refresh,
-  // making an exact match impossible.
   try {
-    const exact = bearerToken
-      ? await prisma.loginSession.updateMany({
-          where: { userId, isActive: true, sessionToken: bearerToken },
-          data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
-        })
-      : { count: 0 };
-
-    // If no exact match (e.g. token was rotated), revoke all active sessions
-    if (exact.count === 0) {
+    if (sid) {
+      await prisma.loginSession.updateMany({
+        where: { id: sid, userId, isActive: true },
+        data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
+      });
+    } else if (bearerToken) {
+      await prisma.loginSession.updateMany({
+        where: { userId, isActive: true, sessionToken: hashToken(bearerToken) },
+        data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
+      });
+    } else if (userId) {
       await prisma.loginSession.updateMany({
         where: { userId, isActive: true },
         data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
       });
     }
-  } catch (_error) {
-    // Non-critical — session cleanup failure shouldn't block signout
+  } catch (err) {
+    logger.warn({ err: err.message, userId }, 'signout_session_cleanup_failed');
   }
 
-  res.status(200).json({ success: true, message: 'Signed out successfully' });
-});
-
-
-
-export const updateSubscriptionStatus = async (req, res) => {
-  const { userId } = req.params;
-
-  try {
-    // Fetch the user's latest payment
-    const latestPayment = await prisma.payment.findFirst({
-      where: { userId },
-      orderBy: { createdAt: 'desc' }, // Get the most recent payment
-    });
-
-    if (!latestPayment) {
-      return res.status(404).json({ error: "No payment found for this user." });
-    }
-
-    const currentDate = new Date();
-    const startDate = new Date(latestPayment.startDate);
-    const endDate = new Date(latestPayment.endDate);
-
-    let subscriptionStatus;
-
-    // Check if the current date is within the subscription period
-    if (currentDate >= startDate && currentDate <= endDate) {
-      subscriptionStatus = 'ACTIVE';
-    } else {
-      subscriptionStatus = 'INACTIVE';
-    }
-
-    // Update the user's subscription status
-    const updatedUser = await prisma.appUser.update({
-      where: { id: userId },
-      data: { subscriptionStatus },
-    });
-
-    res.json({
-      message: `Subscription updated to ${subscriptionStatus}!`,
-      user: updatedUser,
-    });
-  } catch (error) {
-    console.error("Error updating subscription:", error);
-    res.status(500).json({ error: "Failed to update subscription status." });
-  }
+  return res.status(200).json({ success: true, message: 'Signed out successfully' });
 };
 
-// Check Subscription Status
-// Check Subscription Status
-export const checkSubscriptionStatus = asyncHandler(async (req, res) => {
+async function syncFeatureSubscriptionStatus(req, res, featureType, statusField) {
   const { userId } = req.params;
-
-  try {
-    // Fetch the user's subscription status from the AppUser model
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: { subscriptionStatus: true },
-    });
-
-    if (!user) {
-      return res.status(404).json({ error: "User not found." });
-    }
-
-    // Return the subscription status
-    res.json({
-      subscriptionStatus: user.subscriptionStatus,
-    });
-  } catch (error) {
-    console.error("Error checking subscription status:", error);
-    res.status(500).json({ error: "Failed to check subscription status." });
+  if (!isValidUuid(userId)) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
   }
-});
+  if (!isSelfOrAdmin(req, userId)) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
 
+  const now = new Date();
+  const activePayment = await prisma.payment.findFirst({
+    where: {
+      userId,
+      status: 'SUCCESSFUL',
+      featureType,
+      startDate: { lte: now },
+      endDate: { gt: now },
+    },
+    orderBy: { endDate: 'desc' },
+    select: { id: true },
+  });
 
-export const updateSurveySubscriptionStatus = async (req, res) => {
+  const nextStatus = activePayment ? 'ACTIVE' : 'INACTIVE';
+  const updatedUser = await prisma.appUser.update({
+    where: { id: userId },
+    data: { [statusField]: nextStatus },
+    select: { id: true, subscriptionStatus: true, surveysubscriptionStatus: true, videoSubscriptionStatus: true },
+  });
+
+  return res.json({
+    message: `Subscription updated to ${nextStatus}!`,
+    user: updatedUser,
+  });
+}
+
+export const updateSubscriptionStatus = (req, res) =>
+  syncFeatureSubscriptionStatus(req, res, 'VIDEO', 'videoSubscriptionStatus');
+
+export const updateSurveySubscriptionStatus = (req, res) =>
+  syncFeatureSubscriptionStatus(req, res, 'SURVEY', 'surveysubscriptionStatus');
+
+export const checkSubscriptionStatus = async (req, res) => {
   const { userId } = req.params;
-
-  try {
-    // Fetch the user's latest payment
-    const latestPayment = await prisma.payment.findFirst({
-      where: { userId },
-      orderBy: { createdAt: 'desc' }, // Get the most recent payment
-    });
-
-    if (!latestPayment) {
-      return res.status(404).json({ error: "No payment found for this user." });
-    }
-
-    const currentDate = new Date();
-    const startDate = new Date(latestPayment.startDate);
-    const endDate = new Date(latestPayment.endDate);
-
-    let surveysubscriptionStatus;
-
-    // Check if the current date is within the subscription period
-    if (currentDate >= startDate && currentDate <= endDate) {
-      surveysubscriptionStatus = 'ACTIVE';
-    } else {
-      surveysubscriptionStatus = 'INACTIVE';
-    }
-
-    // Update the user's subscription status
-    const updatedUser = await prisma.appUser.update({
-      where: { id: userId },
-      data: { surveysubscriptionStatus },
-    });
-
-    res.json({
-      message: `Subscription updated to ${surveysubscriptionStatus}!`,
-      user: updatedUser,
-    });
-  } catch (error) {
-    console.error("Error updating subscription:", error);
-    res.status(500).json({ error: "Failed to update survey subscription status." });
+  if (!isValidUuid(userId)) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
   }
+  if (!isSelfOrAdmin(req, userId)) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
+
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { subscriptionStatus: true },
+  });
+  if (!user) return res.status(404).json({ error: 'User not found.' });
+  return res.json({ subscriptionStatus: user.subscriptionStatus });
 };
 
-// Check Subscription Status
-// Check Subscription Status
-export const checkSurveySubscriptionStatus = asyncHandler(async (req, res) => {
+export const checkSurveySubscriptionStatus = async (req, res) => {
   const { userId } = req.params;
-
-  try {
-    // Fetch the user's subscription status from the AppUser model
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: { surveysubscriptionStatus: true },
-    });
-
-    if (!user) {
-      return res.status(404).json({ error: "User not found." });
-    }
-
-    // Return the subscription status
-    res.json({
-      surveysubscriptionStatus: user.surveysubscriptionStatus,
-    });
-  } catch (error) {
-    console.error("Error checking survey subscription status:", error);
-    res.status(500).json({ error: "Failed to check  survey subscription status." });
+  if (!isValidUuid(userId)) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
   }
-});
-
-// Get Rewards for User by User ID
-export const getRewardsByUserId = asyncHandler(async (req, res) => {
-  const { userId } = req.params;
-
-  try {
-    // First, get the user to find their phone number
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: { phone: true },
-    });
-
-    if (!user) {
-      return res.status(404).json({ error: "User not found." });
-    }
-
-    // Then get rewards for that phone number
-    const rewards = await prisma.reward.findMany({
-      where: { userPhoneNumber: user.phone },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    res.json(rewards);
-  } catch (error) {
-    console.error("Error fetching rewards for user:", error);
-    res.status(500).json({ error: "Failed to fetch rewards." });
+  if (!isSelfOrAdmin(req, userId)) {
+    return res.status(403).json({ error: 'Access denied.' });
   }
-});
 
-// ===========================================
-// Two-Factor Authentication
-// ===========================================
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { surveysubscriptionStatus: true },
+  });
+  if (!user) return res.status(404).json({ error: 'User not found.' });
+  return res.json({ surveysubscriptionStatus: user.surveysubscriptionStatus });
+};
 
-/**
- * Toggle Two-Factor Authentication (enable/disable)
- * PUT /api/auth/two-factor
- * 
- * When enabling: Sends verification code to email first
- * When disabling: Requires current password verification
- */
-export const toggleTwoFactor = asyncHandler(async (req, res, next) => {
-  const { enabled, password, code } = req.body;
+export const toggleTwoFactor = async (req, res, next) => {
+  const { enabled, password, code } = req.body || {};
   const userId = req.user.id;
 
-  console.log('🔐 2FA toggle request for user ID:', userId, '| Enable:', enabled);
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      email: true,
+      firstName: true,
+      password: true,
+      twoFactorEnabled: true,
+      twoFactorCode: true,
+      twoFactorCodeExpiry: true,
+      twoFactorAttempts: true,
+      twoFactorLockedUntil: true,
+    },
+  });
+  if (!user) return next(errorHandler(404, 'User not found'));
 
-  try {
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        password: true,
-        twoFactorEnabled: true,
-        twoFactorCode: true,
-        twoFactorCodeExpiry: true,
-        twoFactorAttempts: true,
-        twoFactorLockedUntil: true,
-      },
-    });
-
-    if (!user) {
-      return next(errorHandler(404, "User not found"));
-    }
-
-    // If disabling 2FA — 2-step: password → send OTP, then password + code → disable
-    if (!enabled && user.twoFactorEnabled) {
-      if (!password) {
-        return res.status(400).json({
-          success: false,
-          error: "Password required to disable 2FA"
-        });
-      }
-
-      const isPasswordValid = await bcrypt.compare(password, user.password);
-      if (!isPasswordValid) {
-        return res.status(401).json({
-          success: false,
-          error: "Invalid password"
-        });
-      }
-
-      // Step 2: Code provided — verify OTP then disable
-      if (code) {
-        // Brute-force lockout check
-        const lockout = check2FALockout(user);
-        if (lockout.locked) {
-          return res.status(429).json({
-            success: false,
-            error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`
-          });
-        }
-
-        if (!user.twoFactorCode || !user.twoFactorCodeExpiry) {
-          return res.status(400).json({
-            success: false,
-            error: "No verification code found. Please request a new code."
-          });
-        }
-
-        if (new Date() > user.twoFactorCodeExpiry) {
-          return res.status(400).json({
-            success: false,
-            error: "Verification code has expired. Please request a new code."
-          });
-        }
-
-        if (!verifyOTPCode(code, user.twoFactorCode)) {
-          await record2FAFailure(user.id);
-          return res.status(400).json({
-            success: false,
-            error: "Invalid verification code"
-          });
-        }
-
-        // Disable 2FA, clear all 2FA fields, and invalidate other sessions in a transaction
-        await prisma.$transaction(async (tx) => {
-          await tx.appUser.update({
-            where: { id: userId },
-            data: {
-              twoFactorEnabled: false,
-              twoFactorCode: null,
-              twoFactorCodeExpiry: null,
-              twoFactorAttempts: 0,
-              twoFactorLockedUntil: null,
-              updatedAt: new Date(),
-            },
-          });
-
-          // Invalidate all OTHER sessions — clear refresh tokens too
-          await tx.loginSession.updateMany({
-            where: { userId, isActive: true },
-            data: {
-              isActive: false,
-              logoutTime: new Date(),
-              refreshTokenHash: null,
-              refreshTokenExpiresAt: null,
-            },
-          });
-        });
-
-        // Issue a fresh token pair so the current device stays logged in
-        const { accessToken, refreshToken } = await issueTokenPair(userId, req);
-
-        createNotificationFromTemplateHelper(userId, 'SECURITY_ALERT', {
-          securityAction: 'Two-factor authentication has been disabled on your account.',
-        }).catch(() => {});
-
-        return res.status(200).json({
-          success: true,
-          data: { enabled: false, token: accessToken, refreshToken },
-          message: "Two-factor authentication disabled successfully"
-        });
-      }
-
-      // Step 1: No code — send OTP to email for confirmation
-      const otpCode = generateOTPCode();
-      const hashedCode = hashOTPCode(otpCode);
-      const expiryTime = new Date(Date.now() + 3 * 60 * 1000); // 3 minutes (email OTP — spec alignment)
-
-      await prisma.appUser.update({
-        where: { id: userId },
-        data: {
-          twoFactorCode: hashedCode,
-          twoFactorCodeExpiry: expiryTime,
-          twoFactorAttempts: 0,
-          twoFactorLockedUntil: null,
-        },
-      });
-
-      const emailResult = await send2FACode(user.email, otpCode, user.firstName, 3);
-
-      if (!emailResult.success && process.env.NODE_ENV === 'production') {
-        return res.status(500).json({
-          success: false,
-          error: "Failed to send verification code. Please try again."
-        });
-      }
-
-      console.log('📧 Disable-2FA verification code sent for user:', userId);
-      return res.status(200).json({
-        success: true,
-        data: {
-          codeSent: true,
-          email: user.email.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
-          expiresIn: 180,
-        },
-        message: "Verification code sent to confirm disabling 2FA",
-        ...(process.env.NODE_ENV !== 'production' && emailResult.devCode && { devCode: emailResult.devCode })
-      });
-    }
-
-    // If enabling 2FA, send verification code
-    if (enabled && !user.twoFactorEnabled) {
-      const otpCode = generateOTPCode();
-      const hashedCode = hashOTPCode(otpCode);
-      const expiryTime = new Date(Date.now() + 3 * 60 * 1000); // 3 minutes (email OTP — spec alignment)
-
-      // Store hashed code and reset brute-force counters (fresh code = fresh window)
-      await prisma.appUser.update({
-        where: { id: userId },
-        data: {
-          twoFactorCode: hashedCode,
-          twoFactorCodeExpiry: expiryTime,
-          twoFactorAttempts: 0,
-          twoFactorLockedUntil: null,
-        },
-      });
-
-      // Send code via email
-      const emailResult = await send2FACode(user.email, otpCode, user.firstName, 3);
-
-      if (!emailResult.success && process.env.NODE_ENV === 'production') {
-        console.error('❌ Failed to send 2FA email:', emailResult.error);
-        return res.status(500).json({
-          success: false,
-          error: "Failed to send verification code. Please try again."
-        });
-      }
-
-      console.log('📧 2FA verification code sent for user:', userId);
-      return res.status(200).json({
-        success: true,
-        data: {
-          codeSent: true,
-          email: user.email.replace(/(.{2})(.*)(@.*)/, '$1***$3'), // Mask email
-          expiresIn: 180, // seconds (3 minutes)
-        },
-        message: "Verification code sent to your email",
-        // In dev mode, include code for testing
-        ...(process.env.NODE_ENV !== 'production' && emailResult.devCode && { devCode: emailResult.devCode })
-      });
-    }
-
-    // Already in desired state
-    return res.status(200).json({
-      success: true,
-      data: { enabled: user.twoFactorEnabled },
-      message: user.twoFactorEnabled
-        ? "Two-factor authentication is already enabled"
-        : "Two-factor authentication is already disabled"
-    });
-
-  } catch (error) {
-    console.error("❌ Failed to toggle 2FA:", error);
-    next(errorHandler(500, "Failed to update two-factor authentication"));
-  }
-});
-
-/**
- * Verify 2FA code and enable 2FA
- * POST /api/auth/two-factor/verify
- */
-export const verify2FACode = asyncHandler(async (req, res, next) => {
-  const { code } = req.body;
-  const userId = req.user.id;
-
-  console.log('🔐 2FA verification attempt for user ID:', userId);
-
-  if (!code || typeof code !== 'string' || code.length !== 6) {
-    return res.status(400).json({
+  const lockout = check2FALockout(user);
+  if (lockout.locked) {
+    return res.status(429).json({
       success: false,
-      error: "Invalid verification code format"
+      error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`,
     });
   }
 
-  try {
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        email: true,
-        twoFactorCode: true,
-        twoFactorCodeExpiry: true,
-        twoFactorEnabled: true,
-        twoFactorAttempts: true,
-        twoFactorLockedUntil: true,
-      },
-    });
-
-    if (!user) {
-      return next(errorHandler(404, "User not found"));
+  if (!enabled && user.twoFactorEnabled) {
+    if (!password || typeof password !== 'string') {
+      return res.status(400).json({ success: false, error: 'Password required to disable 2FA' });
+    }
+    const isPasswordValid = await bcrypt.compare(password, user.password);
+    if (!isPasswordValid) {
+      return res.status(401).json({ success: false, error: 'Invalid password' });
     }
 
-    // Brute-force lockout check
-    const lockout = check2FALockout(user);
-    if (lockout.locked) {
-      return res.status(429).json({
-        success: false,
-        error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`
+    if (code) {
+      if (!user.twoFactorCode || !user.twoFactorCodeExpiry || new Date() > user.twoFactorCodeExpiry) {
+        return res.status(400).json({ success: false, error: 'Verification code expired or missing. Request a new code.' });
+      }
+      if (!verifyHashedCode(code, user.twoFactorCode)) {
+        await record2FAFailure(user.id);
+        return res.status(400).json({ success: false, error: 'Invalid verification code' });
+      }
+
+      const consumed = await prisma.$transaction(async (tx) => {
+        const updated = await tx.appUser.updateMany({
+          where: {
+            id: userId,
+            twoFactorCode: user.twoFactorCode,
+            twoFactorCodeExpiry: { gt: new Date() },
+          },
+          data: {
+            twoFactorEnabled: false,
+            twoFactorCode: null,
+            twoFactorCodeExpiry: null,
+            twoFactorAttempts: 0,
+            twoFactorLockedUntil: null,
+            updatedAt: new Date(),
+          },
+        });
+        if (updated.count !== 1) return false;
+        await tx.loginSession.updateMany({
+          where: { userId, isActive: true },
+          data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
+        });
+        return true;
+      });
+      if (!consumed) {
+        return res.status(400).json({ success: false, error: 'Verification code already used or expired' });
+      }
+
+      const { accessToken, refreshToken } = await issueTokenPair(userId, req);
+      createNotificationFromTemplateHelper(userId, 'SECURITY_ALERT', {
+        securityAction: 'Two-factor authentication has been disabled on your account.',
+      }).catch(() => {});
+
+      return res.status(200).json({
+        success: true,
+        data: { enabled: false, token: accessToken, refreshToken },
+        message: 'Two-factor authentication disabled successfully',
       });
     }
 
-    // Check if already enabled
-    if (user.twoFactorEnabled) {
-      return res.status(400).json({
-        success: false,
-        error: "Two-factor authentication is already enabled"
-      });
-    }
-
-    // Check if code exists
-    if (!user.twoFactorCode || !user.twoFactorCodeExpiry) {
-      return res.status(400).json({
-        success: false,
-        error: "No verification code found. Please request a new code."
-      });
-    }
-
-    // Check if code expired
-    if (new Date() > user.twoFactorCodeExpiry) {
-      return res.status(400).json({
-        success: false,
-        error: "Verification code has expired. Please request a new code."
-      });
-    }
-
-    // Verify the code
-    if (!verifyOTPCode(code, user.twoFactorCode)) {
-      await record2FAFailure(user.id);
-      return res.status(400).json({
-        success: false,
-        error: "Invalid verification code"
-      });
-    }
-
-    // Enable 2FA, clear code, and invalidate other sessions in a transaction
-    await prisma.$transaction(async (tx) => {
-      await tx.appUser.update({
-        where: { id: userId },
-        data: {
-          twoFactorEnabled: true,
-          twoFactorCode: null,
-          twoFactorCodeExpiry: null,
-          twoFactorAttempts: 0,
-          twoFactorLockedUntil: null,
-          updatedAt: new Date(),
-        },
-      });
-
-      // Invalidate all OTHER sessions — clear refresh tokens too
-      await tx.loginSession.updateMany({
-        where: { userId, isActive: true },
-        data: {
-          isActive: false,
-          logoutTime: new Date(),
-          refreshTokenHash: null,
-          refreshTokenExpiresAt: null,
-        },
-      });
-    });
-
-    // Issue a fresh token pair so the current device stays logged in
-    const { accessToken, refreshToken } = await issueTokenPair(userId, req);
-
-    createNotificationFromTemplateHelper(userId, 'SECURITY_ALERT', {
-      securityAction: 'Two-factor authentication has been enabled on your account.',
-    }).catch(() => {});
-
-    return res.status(200).json({
-      success: true,
-      data: { enabled: true, token: accessToken, refreshToken },
-      message: "Two-factor authentication enabled successfully"
-    });
-
-  } catch (error) {
-    console.error("❌ Failed to verify 2FA code:", error);
-    next(errorHandler(500, "Failed to verify code"));
-  }
-});
-
-/**
- * Resend 2FA verification code
- * POST /api/auth/two-factor/resend
- */
-export const resend2FACode = asyncHandler(async (req, res, next) => {
-  const userId = req.user.id;
-
-  console.log('📧 Resend 2FA code request for user ID:', userId);
-
-  try {
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        twoFactorEnabled: true,
-        twoFactorCodeExpiry: true,
-      },
-    });
-
-    if (!user) {
-      return next(errorHandler(404, "User not found"));
-    }
-
-    // Allow resend for BOTH enable flow (twoFactorEnabled=false, code pending)
-    // and disable flow (twoFactorEnabled=true, code pending).
-    // Only block if there's no pending code at all (no toggle in progress).
-    if (!user.twoFactorCodeExpiry) {
-      return res.status(400).json({
-        success: false,
-        error: "No pending verification. Please start the 2FA setup flow first."
-      });
-    }
-
-    // Rate limit: Allow resend only after 1 minute
-    // Code expiry is set to now + 3 min, so sendTime = expiryTime - 3 min
-    const codeSentAt = user.twoFactorCodeExpiry.getTime() - 3 * 60 * 1000;
-    const timeSinceLastCode = Date.now() - codeSentAt;
-    if (timeSinceLastCode < 60 * 1000) {
-      const waitSeconds = Math.ceil((60 * 1000 - timeSinceLastCode) / 1000);
-      return res.status(429).json({
-        success: false,
-        error: `Please wait ${waitSeconds} seconds before requesting a new code`
-      });
-    }
-
-    // Generate new code but KEEP brute-force counters — resend should NOT reset
-    // the attempt counter; only successful verification resets it.
     const otpCode = generateOTPCode();
-    const hashedCode = hashOTPCode(otpCode);
-    const expiryTime = new Date(Date.now() + 3 * 60 * 1000); // 3 minutes (email OTP — spec alignment)
-
     await prisma.appUser.update({
       where: { id: userId },
       data: {
-        twoFactorCode: hashedCode,
-        twoFactorCodeExpiry: expiryTime,
+        twoFactorCode: hashCode(otpCode),
+        twoFactorCodeExpiry: new Date(Date.now() + 3 * 60 * 1000),
       },
     });
-
     const emailResult = await send2FACode(user.email, otpCode, user.firstName, 3);
-
-    if (!emailResult.success && process.env.NODE_ENV === 'production') {
-      return res.status(500).json({
-        success: false,
-        error: "Failed to send verification code. Please try again."
-      });
+    if (!emailResult.success && isProduction()) {
+      return res.status(500).json({ success: false, error: 'Failed to send verification code. Please try again.' });
     }
 
-    console.log('📧 New 2FA code resent');
     return res.status(200).json({
       success: true,
-      data: {
-        codeSent: true,
-        email: user.email.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
-        expiresIn: 180, // 3 minutes — matches actual server-side code expiry
-      },
-      message: "New verification code sent",
-      ...(process.env.NODE_ENV !== 'production' && emailResult.devCode && { devCode: emailResult.devCode })
-    });
-
-  } catch (error) {
-    console.error("❌ Failed to resend 2FA code:", error);
-    next(errorHandler(500, "Failed to send verification code"));
-  }
-});
-
-/**
- * Send 2FA code for login verification (when 2FA is enabled)
- * POST /api/auth/two-factor/send
- * Note: Called during login flow, uses email from request body
- */
-export const send2FALoginCode = asyncHandler(async (req, res, next) => {
-  const rawEmail = req.body?.email;
-
-  if (!rawEmail || typeof rawEmail !== 'string') {
-    return res.status(400).json({
-      success: false,
-      error: "Email is required"
+      data: { codeSent: true, email: maskEmail(user.email), expiresIn: 180 },
+      message: 'Verification code sent to confirm disabling 2FA',
+      ...(!isProduction() && emailResult.devCode ? { devCode: emailResult.devCode } : {}),
     });
   }
 
-  const email = rawEmail.toLowerCase().trim();
-  console.log('📧 Login 2FA code request for user');
-
-  try {
-    const user = await prisma.appUser.findUnique({
-      where: { email },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        twoFactorEnabled: true,
-        twoFactorCodeExpiry: true,
-      },
-    });
-
-    // Return the same generic response for non-existent users AND users
-    // without 2FA enabled to prevent user/2FA-status enumeration.
-    if (!user || !user.twoFactorEnabled) {
-      return res.status(200).json({
-        success: true,
-        data: { codeSent: true, email: email.replace(/(.{2})(.*)(@.*)/, '$1***$3'), expiresIn: 600 },
-        message: "If an account with 2FA exists, a verification code has been sent"
-      });
-    }
-
-    // Rate limit: Allow resend only after 60 seconds (prevents email spam)
-    if (user.twoFactorCodeExpiry) {
-      const codeSentAt = user.twoFactorCodeExpiry.getTime() - 10 * 60 * 1000;
-      const timeSinceLastCode = Date.now() - codeSentAt;
-      if (timeSinceLastCode < 60 * 1000) {
-        const waitSeconds = Math.ceil((60 * 1000 - timeSinceLastCode) / 1000);
-        return res.status(429).json({
-          success: false,
-          error: `Please wait ${waitSeconds} seconds before requesting a new code`
-        });
-      }
-    }
-
+  if (enabled && !user.twoFactorEnabled) {
     const otpCode = generateOTPCode();
-    const hashedCode = hashOTPCode(otpCode);
-    const expiryTime = new Date(Date.now() + 10 * 60 * 1000);
-
-    // Generate magic link token alongside OTP
-    const rawMagicToken = crypto.randomUUID();
-    const hashedMagicToken = hashOTPCode(rawMagicToken);
-    const magicLinkExpiry = new Date(Date.now() + 15 * 60 * 1000); // 15 min
-
-    // Store hashed code + magic link — keep brute-force counters across resends
     await prisma.appUser.update({
-      where: { id: user.id },
+      where: { id: userId },
       data: {
-        twoFactorCode: hashedCode,
-        twoFactorCodeExpiry: expiryTime,
-        magicLinkToken: hashedMagicToken,
-        magicLinkExpiry,
+        twoFactorCode: hashCode(otpCode),
+        twoFactorCodeExpiry: new Date(Date.now() + 3 * 60 * 1000),
       },
     });
-
-    // Construct magic link URL for email
-    const serverBase = process.env.SERVER_URL || 'https://delipucash-latest.vercel.app';
-    const magicLinkUrl = `${serverBase}/verify-login?token=${encodeURIComponent(rawMagicToken)}&email=${encodeURIComponent(user.email)}`;
-
-    const emailResult = await send2FACode(user.email, otpCode, user.firstName, 10, magicLinkUrl);
-
-    if (!emailResult.success && process.env.NODE_ENV === 'production') {
-      return res.status(500).json({
-        success: false,
-        error: "Failed to send verification code"
-      });
+    const emailResult = await send2FACode(user.email, otpCode, user.firstName, 3);
+    if (!emailResult.success && isProduction()) {
+      return res.status(500).json({ success: false, error: 'Failed to send verification code. Please try again.' });
     }
 
-    console.log('📧 Login 2FA code sent');
     return res.status(200).json({
       success: true,
-      data: {
-        codeSent: true,
-        email: user.email.replace(/(.{2})(.*)(@.*)/, '$1***$3'),
-        expiresIn: 600,
-      },
-      message: "Verification code sent",
-      ...(process.env.NODE_ENV !== 'production' && emailResult.devCode && { devCode: emailResult.devCode })
-    });
-
-  } catch (error) {
-    console.error("❌ Failed to send login 2FA code:", error);
-    next(errorHandler(500, "Failed to send verification code"));
-  }
-});
-
-/**
- * Verify 2FA code during login
- * POST /api/auth/two-factor/verify-login
- */
-export const verify2FALoginCode = asyncHandler(async (req, res, next) => {
-  const rawEmail = req.body?.email;
-  const { code } = req.body;
-  const email = typeof rawEmail === 'string' ? rawEmail.toLowerCase().trim() : '';
-
-  console.log('🔐 Login 2FA verification attempt');
-
-  if (!email || !code || typeof code !== 'string' || code.length !== 6) {
-    return res.status(400).json({
-      success: false,
-      error: "Email and valid 6-digit code are required"
+      data: { codeSent: true, email: maskEmail(user.email), expiresIn: 180 },
+      message: 'Verification code sent to your email',
+      ...(!isProduction() && emailResult.devCode ? { devCode: emailResult.devCode } : {}),
     });
   }
 
-  try {
-    const user = await prisma.appUser.findUnique({
-      where: { email },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        phone: true,
-        points: true,
-        avatar: true,
-        role: true,
-        password: true,
-        twoFactorEnabled: true,
-        emailVerified: true,
-        twoFactorCode: true,
-        twoFactorCodeExpiry: true,
-        twoFactorAttempts: true,
-        twoFactorLockedUntil: true,
-        magicLinkToken: true,
-        magicLinkExpiry: true,
-        subscriptionStatus: true,
-        surveysubscriptionStatus: true,
-        currentSubscriptionId: true,
-        privacySettings: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    });
-
-    if (!user || !user.twoFactorEnabled) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid request"
-      });
-    }
-
-    // Brute-force lockout check
-    const lockout = check2FALockout(user);
-    if (lockout.locked) {
-      return res.status(429).json({
-        success: false,
-        error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`
-      });
-    }
-
-    if (!user.twoFactorCode || !user.twoFactorCodeExpiry) {
-      return res.status(400).json({
-        success: false,
-        error: "No verification code found. Please request a new code."
-      });
-    }
-
-    if (new Date() > user.twoFactorCodeExpiry) {
-      return res.status(400).json({
-        success: false,
-        error: "Verification code has expired"
-      });
-    }
-
-    if (!verifyOTPCode(code, user.twoFactorCode)) {
-      await record2FAFailure(user.id);
-      return res.status(400).json({
-        success: false,
-        error: "Invalid verification code"
-      });
-    }
-
-    // Atomically clear ALL 2FA fields (OTP + magic link) to prevent race conditions
-    await clearAll2FAFields(user.id);
-
-    // Issue access + refresh token pair for successful 2FA login
-    const { accessToken, refreshToken } = await issueTokenPair(user.id, req);
-
-    // Strip sensitive and internal fields before returning user data
-    const {
-      password: _pw,
-      twoFactorCode: _tc,
-      twoFactorCodeExpiry: _te,
-      twoFactorAttempts: _ta,
-      twoFactorLockedUntil: _tl,
-      magicLinkToken: _mt,
-      magicLinkExpiry: _me,
-      ...safeUser
-    } = user;
-
-    console.log('✅ 2FA login successful');
-    return res.status(200).json({
-      success: true,
-      message: "Two-factor authentication verified",
-      user: safeUser,
-      token: accessToken,
-      refreshToken,
-    });
-
-  } catch (error) {
-    console.error("❌ Failed to verify login 2FA code:", error);
-    next(errorHandler(500, "Failed to verify code"));
-  }
-});
-
-/**
- * Verify magic link token during login
- * POST /api/auth/two-factor/verify-magic-link
- */
-export const verifyMagicLink = asyncHandler(async (req, res, next) => {
-  const rawEmail = req.body?.email;
-  const { token } = req.body;
-  const email = typeof rawEmail === 'string' ? rawEmail.toLowerCase().trim() : '';
-
-  console.log('🔗 Magic link verification attempt');
-
-  if (!email || !token || typeof token !== 'string') {
-    return res.status(400).json({
-      success: false,
-      error: "Email and token are required"
-    });
-  }
-
-  try {
-    const user = await prisma.appUser.findUnique({
-      where: { email },
-      select: {
-        id: true,
-        email: true,
-        firstName: true,
-        lastName: true,
-        phone: true,
-        points: true,
-        avatar: true,
-        role: true,
-        password: true,
-        twoFactorEnabled: true,
-        emailVerified: true,
-        twoFactorAttempts: true,
-        twoFactorLockedUntil: true,
-        magicLinkToken: true,
-        magicLinkExpiry: true,
-        subscriptionStatus: true,
-        surveysubscriptionStatus: true,
-        currentSubscriptionId: true,
-        privacySettings: true,
-        createdAt: true,
-        updatedAt: true,
-      },
-    });
-
-    if (!user || !user.twoFactorEnabled) {
-      return res.status(400).json({
-        success: false,
-        error: "Invalid request"
-      });
-    }
-
-    // Brute-force lockout check (shared with OTP)
-    const lockout = check2FALockout(user);
-    if (lockout.locked) {
-      return res.status(429).json({
-        success: false,
-        error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`
-      });
-    }
-
-    if (!user.magicLinkToken || !user.magicLinkExpiry) {
-      return res.status(400).json({
-        success: false,
-        error: "No magic link found. Please request a new verification code."
-      });
-    }
-
-    if (new Date() > user.magicLinkExpiry) {
-      return res.status(400).json({
-        success: false,
-        error: "Magic link has expired. Please request a new one."
-      });
-    }
-
-    // Timing-safe comparison of hashed tokens
-    if (!verifyOTPCode(token, user.magicLinkToken)) {
-      await record2FAFailure(user.id);
-      return res.status(400).json({
-        success: false,
-        error: "Invalid or expired magic link"
-      });
-    }
-
-    // Atomically clear ALL 2FA fields (OTP + magic link)
-    await clearAll2FAFields(user.id);
-
-    // Issue access + refresh token pair
-    const { accessToken, refreshToken } = await issueTokenPair(user.id, req);
-
-    // Strip sensitive fields
-    const {
-      password: _pw,
-      magicLinkToken: _mt,
-      magicLinkExpiry: _me,
-      twoFactorAttempts: _ta,
-      twoFactorLockedUntil: _tl,
-      ...safeUser
-    } = user;
-
-    console.log('✅ Magic link login successful');
-    return res.status(200).json({
-      success: true,
-      message: "Two-factor authentication verified",
-      user: safeUser,
-      token: accessToken,
-      refreshToken,
-    });
-
-  } catch (error) {
-    console.error("❌ Failed to verify magic link:", error);
-    next(errorHandler(500, "Failed to verify magic link"));
-  }
-});
-
-// ===========================================
-// Password Reset Functions
-// ===========================================
-
-/**
- * Generate a secure random token for password reset
- */
-const generateResetToken = () => {
-  return crypto.randomBytes(32).toString('hex');
+  return res.status(200).json({
+    success: true,
+    data: { enabled: user.twoFactorEnabled },
+    message: user.twoFactorEnabled
+      ? 'Two-factor authentication is already enabled'
+      : 'Two-factor authentication is already disabled',
+  });
 };
 
-/**
- * Hash reset token for secure storage
- */
-const hashResetToken = (token) => {
-  return crypto.createHash('sha256').update(token).digest('hex');
-};
+export const verify2FACode = async (req, res, next) => {
+  const { code } = req.body || {};
+  const userId = req.user.id;
 
-/**
- * Request password reset - sends reset link via email
- * POST /api/auth/forgot-password
- */
-export const forgotPassword = asyncHandler(async (req, res, next) => {
-  const { email } = req.body;
+  if (!code || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ success: false, error: 'Invalid verification code format' });
+  }
 
-  console.log('🔐 Password reset requested');
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      twoFactorCode: true,
+      twoFactorCodeExpiry: true,
+      twoFactorEnabled: true,
+      twoFactorAttempts: true,
+      twoFactorLockedUntil: true,
+    },
+  });
+  if (!user) return next(errorHandler(404, 'User not found'));
 
-  if (!email) {
-    return res.status(400).json({
+  const lockout = check2FALockout(user);
+  if (lockout.locked) {
+    return res.status(429).json({
       success: false,
-      message: "Email is required"
+      error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`,
     });
   }
 
-  try {
-    // Find user by email
-    const user = await prisma.appUser.findUnique({
-      where: { email: email.toLowerCase().trim() },
-      select: { id: true, email: true, firstName: true, lastName: true }
-    });
-
-    // Always return success even if user not found (security best practice)
-    // This prevents email enumeration attacks
-    if (!user) {
-      console.log('⚠️ Password reset requested for non-existent account');
-      return res.status(200).json({
-        success: true,
-        message: "If an account with that email exists, we've sent a password reset link."
-      });
-    }
-
-    // Generate reset token
-    const resetToken = generateResetToken();
-    const hashedToken = hashResetToken(resetToken);
-    const expiryTime = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
-
-    // Store hashed token in database
-    await prisma.appUser.update({
-      where: { id: user.id },
-      data: {
-        passwordResetToken: hashedToken,
-        passwordResetExpiry: expiryTime,
-      },
-    });
-
-    console.log('✅ Reset token generated and stored for user:', user.id);
-
-    // Build the reset link.
-    // Primary link = HTTPS URL on the backend which serves a smart redirect page.
-    // On Android (App Links) / iOS (Universal Links) the OS intercepts this URL
-    // and opens the app directly. If not verified or app not installed, the
-    // redirect page tries the custom scheme then shows a fallback UI.
-    const serverBase = process.env.FRONTEND_URL || 'https://delipucashserver.vercel.app';
-    const resetLink = `${serverBase}/reset-password?token=${resetToken}&email=${encodeURIComponent(user.email)}`;
-
-    // Send email — single HTTPS link (reliable in all email clients)
-    if (isEmailConfigured()) {
-      const emailResult = await sendPasswordResetEmail(
-        user.email,
-        resetLink,
-        user.firstName || ''
-      );
-
-      if (!emailResult.success) {
-        console.error('❌ Failed to send password reset email:', emailResult.error);
-        // Don't expose this error to the user
-      } else {
-        console.log('✅ Password reset email sent for user:', user.id);
-      }
-    } else {
-      console.warn('⚠️ Email not configured. Reset token:', resetToken);
-      // In development, log the token for testing
-      if (process.env.NODE_ENV !== 'production') {
-        console.log('🔑 Development mode - Reset token:', resetToken);
-        console.log('🔗 Reset link:', resetLink);
-      }
-    }
-
-    return res.status(200).json({
-      success: true,
-      message: "If an account with that email exists, we've sent a password reset link."
-    });
-
-  } catch (error) {
-    console.error("❌ Failed to process password reset request:", error);
-    next(errorHandler(500, "Failed to process password reset request"));
+  if (user.twoFactorEnabled) {
+    return res.status(400).json({ success: false, error: 'Two-factor authentication is already enabled' });
   }
-});
-
-/**
- * Reset password with valid token
- * POST /api/auth/reset-password
- */
-export const resetPassword = asyncHandler(async (req, res, next) => {
-  const { token, email, newPassword } = req.body;
-
-  console.log('🔐 Password reset attempt');
-
-  if (!token || !email || !newPassword) {
-    return res.status(400).json({
-      success: false,
-      message: "Token, email, and new password are required"
-    });
+  if (!user.twoFactorCode || !user.twoFactorCodeExpiry || new Date() > user.twoFactorCodeExpiry) {
+    return res.status(400).json({ success: false, error: 'Verification code expired or missing. Request a new code.' });
+  }
+  if (!verifyHashedCode(code, user.twoFactorCode)) {
+    await record2FAFailure(user.id);
+    return res.status(400).json({ success: false, error: 'Invalid verification code' });
   }
 
-  // Validate password strength
-  if (typeof newPassword !== 'string' || newPassword.length < 8) {
-    return res.status(400).json({
-      success: false,
-      error: "Password must be at least 8 characters long"
-    });
-  }
-  if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(newPassword)) {
-    return res.status(400).json({
-      success: false,
-      error: "Password must contain uppercase, lowercase, and a number"
-    });
-  }
-
-  try {
-    const hashedToken = hashResetToken(token);
-
-    // Find user with valid reset token
-    const user = await prisma.appUser.findFirst({
+  const consumed = await prisma.$transaction(async (tx) => {
+    const updated = await tx.appUser.updateMany({
       where: {
-        email: email.toLowerCase().trim(),
-        passwordResetToken: hashedToken,
-        passwordResetExpiry: {
-          gt: new Date(), // Token not expired
-        },
+        id: userId,
+        twoFactorCode: user.twoFactorCode,
+        twoFactorCodeExpiry: { gt: new Date() },
       },
-      select: { id: true, email: true, firstName: true }
+      data: {
+        twoFactorEnabled: true,
+        twoFactorCode: null,
+        twoFactorCodeExpiry: null,
+        twoFactorAttempts: 0,
+        twoFactorLockedUntil: null,
+        updatedAt: new Date(),
+      },
     });
+    if (updated.count !== 1) return false;
+    await tx.loginSession.updateMany({
+      where: { userId, isActive: true },
+      data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
+    });
+    return true;
+  });
+  if (!consumed) {
+    return res.status(400).json({ success: false, error: 'Verification code already used or expired' });
+  }
 
-    if (!user) {
-      console.log('❌ Invalid or expired reset token');
-      return res.status(400).json({
+  const { accessToken, refreshToken } = await issueTokenPair(userId, req);
+  createNotificationFromTemplateHelper(userId, 'SECURITY_ALERT', {
+    securityAction: 'Two-factor authentication has been enabled on your account.',
+  }).catch(() => {});
+
+  return res.status(200).json({
+    success: true,
+    data: { enabled: true, token: accessToken, refreshToken },
+    message: 'Two-factor authentication enabled successfully',
+  });
+};
+
+export const resend2FACode = async (req, res, next) => {
+  const userId = req.user.id;
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      email: true,
+      firstName: true,
+      twoFactorCodeExpiry: true,
+      twoFactorLockedUntil: true,
+    },
+  });
+  if (!user) return next(errorHandler(404, 'User not found'));
+
+  const lockout = check2FALockout(user);
+  if (lockout.locked) {
+    return res.status(429).json({
+      success: false,
+      error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`,
+    });
+  }
+  if (!user.twoFactorCodeExpiry) {
+    return res.status(400).json({ success: false, error: 'No pending verification. Start the 2FA setup flow first.' });
+  }
+
+  const codeSentAt = user.twoFactorCodeExpiry.getTime() - 3 * 60 * 1000;
+  const elapsed = Date.now() - codeSentAt;
+  if (elapsed < 60 * 1000) {
+    const waitSeconds = Math.ceil((60 * 1000 - elapsed) / 1000);
+    return res.status(429).json({ success: false, error: `Please wait ${waitSeconds} seconds before requesting a new code` });
+  }
+
+  const otpCode = generateOTPCode();
+  await prisma.appUser.update({
+    where: { id: userId },
+    data: {
+      twoFactorCode: hashCode(otpCode),
+      twoFactorCodeExpiry: new Date(Date.now() + 3 * 60 * 1000),
+    },
+  });
+  const emailResult = await send2FACode(user.email, otpCode, user.firstName, 3);
+  if (!emailResult.success && isProduction()) {
+    return res.status(500).json({ success: false, error: 'Failed to send verification code. Please try again.' });
+  }
+
+  return res.status(200).json({
+    success: true,
+    data: { codeSent: true, email: maskEmail(user.email), expiresIn: 180 },
+    message: 'New verification code sent',
+    ...(!isProduction() && emailResult.devCode ? { devCode: emailResult.devCode } : {}),
+  });
+};
+
+export const send2FALoginCode = async (req, res) => {
+  const preAuth = verifyPreAuthToken(req.body?.preAuthToken);
+  if (!preAuth) {
+    return res.status(401).json({
+      success: false,
+      code: 'PRE_AUTH_REQUIRED',
+      error: 'Valid pre-authentication token is required. Please sign in again.',
+    });
+  }
+
+  const user = await prisma.appUser.findUnique({
+    where: { id: preAuth.id },
+    select: {
+      id: true,
+      email: true,
+      firstName: true,
+      twoFactorEnabled: true,
+      twoFactorCodeExpiry: true,
+      twoFactorLockedUntil: true,
+      deletedAt: true,
+    },
+  });
+
+  if (!user || user.deletedAt || !user.twoFactorEnabled) {
+    return res.status(401).json({ success: false, error: 'Invalid pre-authentication session' });
+  }
+
+  const lockout = check2FALockout(user);
+  if (lockout.locked) {
+    return res.status(429).json({
+      success: false,
+      error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`,
+    });
+  }
+
+  if (user.twoFactorCodeExpiry) {
+    const codeSentAt = user.twoFactorCodeExpiry.getTime() - 10 * 60 * 1000;
+    const elapsed = Date.now() - codeSentAt;
+    if (elapsed < 60 * 1000) {
+      const waitSeconds = Math.ceil((60 * 1000 - elapsed) / 1000);
+      return res.status(429).json({
         success: false,
-        message: "Invalid or expired reset token. Please request a new password reset."
+        error: `Please wait ${waitSeconds} seconds before requesting a new code`,
       });
     }
+  }
 
-    // Hash new password
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
+  const otpCode = generateOTPCode();
+  const rawMagicToken = crypto.randomBytes(32).toString('hex');
 
-    // Update password and clear reset token
-    await prisma.appUser.update({
-      where: { id: user.id },
+  await prisma.appUser.update({
+    where: { id: user.id },
+    data: {
+      twoFactorCode: hashCode(otpCode),
+      twoFactorCodeExpiry: new Date(Date.now() + 10 * 60 * 1000),
+      magicLinkToken: hashCode(rawMagicToken),
+      magicLinkExpiry: new Date(Date.now() + 15 * 60 * 1000),
+    },
+  });
+
+  const magicLinkUrl = `${getServerBaseUrl()}/verify-login?token=${encodeURIComponent(rawMagicToken)}&email=${encodeURIComponent(user.email)}`;
+  const emailResult = await send2FACode(user.email, otpCode, user.firstName, 10, magicLinkUrl);
+
+  if (!emailResult.success && isProduction()) {
+    return res.status(500).json({ success: false, error: 'Failed to send verification code' });
+  }
+
+  return res.status(200).json({
+    success: true,
+    data: { codeSent: true, email: maskEmail(user.email), expiresIn: 600 },
+    message: 'Verification code sent',
+    ...(!isProduction() && emailResult.devCode ? { devCode: emailResult.devCode } : {}),
+  });
+};
+
+export const verify2FALoginCode = async (req, res) => {
+  const preAuth = verifyPreAuthToken(req.body?.preAuthToken);
+  const { code } = req.body || {};
+
+  if (!preAuth) {
+    return res.status(401).json({
+      success: false,
+      code: 'PRE_AUTH_REQUIRED',
+      error: 'Valid pre-authentication token is required. Please sign in again.',
+    });
+  }
+  if (!code || typeof code !== 'string' || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ success: false, error: 'Valid 6-digit code is required' });
+  }
+
+  const user = await prisma.appUser.findUnique({
+    where: { id: preAuth.id },
+    select: {
+      ...SAFE_USER_SELECT,
+      twoFactorCode: true,
+      twoFactorCodeExpiry: true,
+      twoFactorAttempts: true,
+      twoFactorLockedUntil: true,
+      deletedAt: true,
+    },
+  });
+
+  if (!user || user.deletedAt || !user.twoFactorEnabled) {
+    return res.status(401).json({ success: false, error: 'Invalid request' });
+  }
+
+  const lockout = check2FALockout(user);
+  if (lockout.locked) {
+    return res.status(429).json({
+      success: false,
+      error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`,
+    });
+  }
+
+  if (!user.twoFactorCode || !user.twoFactorCodeExpiry || new Date() > user.twoFactorCodeExpiry) {
+    return res.status(400).json({ success: false, error: 'Verification code expired or missing' });
+  }
+
+  if (!verifyHashedCode(code, user.twoFactorCode)) {
+    await record2FAFailure(user.id);
+    return res.status(400).json({ success: false, error: 'Invalid verification code' });
+  }
+
+  const consumed = await prisma.appUser.updateMany({
+    where: {
+      id: user.id,
+      twoFactorCode: user.twoFactorCode,
+      twoFactorCodeExpiry: { gt: new Date() },
+    },
+    data: {
+      twoFactorCode: null,
+      twoFactorCodeExpiry: null,
+      twoFactorAttempts: 0,
+      twoFactorLockedUntil: null,
+      magicLinkToken: null,
+      magicLinkExpiry: null,
+    },
+  });
+  if (consumed.count !== 1) {
+    return res.status(400).json({ success: false, error: 'Verification code already used or expired' });
+  }
+
+  const { accessToken, refreshToken } = await issueTokenPair(user.id, req);
+  const safeUser = Object.fromEntries(Object.keys(SAFE_USER_SELECT).map((key) => [key, user[key]]));
+
+  return res.status(200).json({
+    success: true,
+    message: 'Two-factor authentication verified',
+    user: safeUser,
+    token: accessToken,
+    refreshToken,
+  });
+};
+
+export const verifyMagicLink = async (req, res) => {
+  const preAuth = verifyPreAuthToken(req.body?.preAuthToken);
+  const { token } = req.body || {};
+
+  if (!preAuth) {
+    return res.status(401).json({
+      success: false,
+      code: 'PRE_AUTH_REQUIRED',
+      error: 'Valid pre-authentication token is required. Please sign in again.',
+    });
+  }
+  if (!token || typeof token !== 'string' || token.length > 256) {
+    return res.status(400).json({ success: false, error: 'Token is required' });
+  }
+
+  const user = await prisma.appUser.findUnique({
+    where: { id: preAuth.id },
+    select: {
+      ...SAFE_USER_SELECT,
+      twoFactorAttempts: true,
+      twoFactorLockedUntil: true,
+      magicLinkToken: true,
+      magicLinkExpiry: true,
+      deletedAt: true,
+    },
+  });
+
+  if (!user || user.deletedAt || !user.twoFactorEnabled) {
+    return res.status(401).json({ success: false, error: 'Invalid request' });
+  }
+
+  const lockout = check2FALockout(user);
+  if (lockout.locked) {
+    return res.status(429).json({
+      success: false,
+      error: `Too many failed attempts. Please try again in ${lockout.waitSeconds} seconds.`,
+    });
+  }
+
+  if (!user.magicLinkToken || !user.magicLinkExpiry || new Date() > user.magicLinkExpiry) {
+    return res.status(400).json({ success: false, error: 'Magic link expired or missing' });
+  }
+
+  if (!verifyHashedCode(token, user.magicLinkToken)) {
+    await record2FAFailure(user.id);
+    return res.status(400).json({ success: false, error: 'Invalid or expired magic link' });
+  }
+
+  const consumed = await prisma.appUser.updateMany({
+    where: {
+      id: user.id,
+      magicLinkToken: user.magicLinkToken,
+      magicLinkExpiry: { gt: new Date() },
+    },
+    data: {
+      twoFactorCode: null,
+      twoFactorCodeExpiry: null,
+      twoFactorAttempts: 0,
+      twoFactorLockedUntil: null,
+      magicLinkToken: null,
+      magicLinkExpiry: null,
+    },
+  });
+  if (consumed.count !== 1) {
+    return res.status(400).json({ success: false, error: 'Magic link already used or expired' });
+  }
+
+  const { accessToken, refreshToken } = await issueTokenPair(user.id, req);
+  const safeUser = Object.fromEntries(Object.keys(SAFE_USER_SELECT).map((key) => [key, user[key]]));
+
+  return res.status(200).json({
+    success: true,
+    message: 'Two-factor authentication verified',
+    user: safeUser,
+    token: accessToken,
+    refreshToken,
+  });
+};
+
+export const forgotPassword = async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.toLowerCase().trim() : '';
+  if (!email) {
+    return res.status(400).json({ success: false, message: 'Email is required' });
+  }
+
+  const genericResponse = {
+    success: true,
+    message: "If an account with that email exists, we've sent a password reset link.",
+  };
+
+  const user = await prisma.appUser.findUnique({
+    where: { email },
+    select: { id: true, email: true, firstName: true, deletedAt: true },
+  });
+
+  if (!user || user.deletedAt) {
+    return res.status(200).json(genericResponse);
+  }
+
+  const resetToken = crypto.randomBytes(32).toString('hex');
+  await prisma.appUser.update({
+    where: { id: user.id },
+    data: {
+      passwordResetToken: hashCode(resetToken),
+      passwordResetExpiry: new Date(Date.now() + 30 * 60 * 1000),
+    },
+  });
+
+  const resetLink = `${getServerBaseUrl()}/reset-password?token=${encodeURIComponent(resetToken)}&email=${encodeURIComponent(user.email)}`;
+  if (isEmailConfigured()) {
+    const emailResult = await sendPasswordResetEmail(user.email, resetLink, user.firstName || '');
+    if (!emailResult.success) {
+      logger.error({ userId: user.id, err: emailResult.error }, 'password_reset_email_failed');
+    }
+  } else if (!isProduction()) {
+    logger.debug({ userId: user.id, resetLink }, 'dev_password_reset_link');
+  } else {
+    logger.error('email_not_configured_for_password_reset');
+  }
+
+  return res.status(200).json(genericResponse);
+};
+
+export const resetPassword = async (req, res) => {
+  const { token, email: rawEmail, newPassword } = req.body || {};
+  const email = typeof rawEmail === 'string' ? rawEmail.toLowerCase().trim() : '';
+
+  if (!token || typeof token !== 'string' || !email || !newPassword) {
+    return res.status(400).json({ success: false, message: 'Token, email, and new password are required' });
+  }
+
+  const passwordError = validatePasswordStrength(newPassword);
+  if (passwordError) {
+    return res.status(400).json({ success: false, error: passwordError });
+  }
+
+  const hashedToken = hashCode(token);
+  const hashedPassword = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+
+  const user = await prisma.$transaction(async (tx) => {
+    const target = await tx.appUser.findFirst({
+      where: {
+        email,
+        deletedAt: null,
+        passwordResetToken: hashedToken,
+        passwordResetExpiry: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+    if (!target) return null;
+
+    const updated = await tx.appUser.updateMany({
+      where: {
+        id: target.id,
+        passwordResetToken: hashedToken,
+        passwordResetExpiry: { gt: new Date() },
+      },
       data: {
         password: hashedPassword,
         passwordResetToken: null,
         passwordResetExpiry: null,
       },
     });
+    if (updated.count !== 1) return null;
 
-    // Revoke ALL active sessions — forces re-login everywhere
-    await prisma.loginSession.updateMany({
-      where: { userId: user.id, isActive: true },
+    await tx.loginSession.updateMany({
+      where: { userId: target.id, isActive: true },
       data: {
         isActive: false,
         logoutTime: new Date(),
@@ -1792,142 +1331,115 @@ export const resetPassword = asyncHandler(async (req, res, next) => {
       },
     });
 
-    console.log('✅ Password reset successful and all sessions revoked for user:', user.id);
+    return target;
+  });
 
-    createNotificationFromTemplateHelper(user.id, 'SECURITY_ALERT', {
-      securityAction: 'Your password was reset and all sessions were logged out. If this wasn\'t you, contact support immediately.',
-    }).catch(() => {});
-
-    return res.status(200).json({
-      success: true,
-      message: "Password has been reset successfully. You can now log in with your new password."
+  if (!user) {
+    return res.status(400).json({
+      success: false,
+      message: 'Invalid or expired reset token. Please request a new password reset.',
     });
-
-  } catch (error) {
-    console.error("❌ Failed to reset password:", error);
-    next(errorHandler(500, "Failed to reset password"));
   }
-});
 
-/**
- * Validate reset token without resetting password
- * POST /api/auth/validate-reset-token
- */
-export const validateResetToken = asyncHandler(async (req, res, next) => {
-  const { token, email } = req.body;
+  createNotificationFromTemplateHelper(user.id, 'SECURITY_ALERT', {
+    securityAction: "Your password was reset and all sessions were logged out. If this wasn't you, contact support immediately.",
+  }).catch(() => {});
 
-  console.log('🔐 Validating reset token');
+  return res.status(200).json({
+    success: true,
+    message: 'Password has been reset successfully. You can now log in with your new password.',
+  });
+};
 
-  if (!token || !email) {
+export const validateResetToken = async (req, res) => {
+  const { token, email: rawEmail } = req.body || {};
+  const email = typeof rawEmail === 'string' ? rawEmail.toLowerCase().trim() : '';
+
+  if (!token || typeof token !== 'string' || !email) {
     return res.status(400).json({
       success: false,
       valid: false,
-      message: "Token and email are required"
+      message: 'Token and email are required',
     });
   }
 
-  try {
-    const hashedToken = hashResetToken(token);
+  const user = await prisma.appUser.findFirst({
+    where: {
+      email,
+      deletedAt: null,
+      passwordResetToken: hashCode(token),
+      passwordResetExpiry: { gt: new Date() },
+    },
+    select: { id: true },
+  });
 
-    // Check if token exists and is not expired
-    const user = await prisma.appUser.findFirst({
-      where: {
-        email: email.toLowerCase().trim(),
-        passwordResetToken: hashedToken,
-        passwordResetExpiry: {
-          gt: new Date(),
-        },
-      },
-      select: { id: true }
-    });
+  return res.status(200).json({
+    success: true,
+    valid: Boolean(user),
+    message: user ? 'Token is valid' : 'Invalid or expired reset token',
+  });
+};
 
-    if (!user) {
-      return res.status(200).json({
-        success: true,
-        valid: false,
-        message: "Invalid or expired reset token"
-      });
-    }
-
-    return res.status(200).json({
-      success: true,
-      valid: true,
-      message: "Token is valid"
-    });
-
-  } catch (error) {
-    console.error("❌ Failed to validate reset token:", error);
-    next(errorHandler(500, "Failed to validate token"));
-  }
-});
-
-// ===========================================
-// Refresh Access Token
-// ===========================================
-
-/**
- * Exchange a valid refresh token for a new access + refresh token pair.
- * Implements rotation: each refresh token is single-use.
- * Detects reuse of old tokens and revokes the entire token family.
- *
- * POST /api/auth/refresh-token
- * Body: { refreshToken: string }
- */
-export const refreshAccessToken = asyncHandler(async (req, res, next) => {
-  const { refreshToken } = req.body;
-
-  if (!refreshToken) {
+export const refreshAccessToken = async (req, res) => {
+  const { refreshToken } = req.body || {};
+  if (!refreshToken || typeof refreshToken !== 'string') {
     return res.status(400).json({ success: false, message: 'Refresh token is required' });
   }
 
   const hashed = hashToken(refreshToken);
 
-  try {
-    // 1. Look for an active session with this refresh token hash
-    const session = await prisma.loginSession.findFirst({
-      where: {
-        refreshTokenHash: hashed,
-        isActive: true,
-      },
+  const session = await prisma.loginSession.findFirst({
+    where: { refreshTokenHash: hashed, isActive: true },
+    select: { id: true, userId: true, tokenFamily: true, refreshTokenExpiresAt: true },
+  });
+
+  if (!session) {
+    const staleSession = await prisma.loginSession.findFirst({
+      where: { refreshTokenHash: hashed, isActive: false },
+      select: { tokenFamily: true },
     });
 
-    if (!session) {
-      // Reuse detection: check if an *inactive* session once had this hash.
-      // If found, an old rotated token was replayed — revoke entire family.
-      const staleSession = await prisma.loginSession.findFirst({
-        where: { refreshTokenHash: hashed, isActive: false },
+    if (staleSession?.tokenFamily) {
+      logger.warn({ tokenFamily: staleSession.tokenFamily }, 'refresh_token_reuse_detected');
+      await prisma.loginSession.updateMany({
+        where: { tokenFamily: staleSession.tokenFamily },
+        data: {
+          isActive: false,
+          refreshTokenHash: null,
+          refreshTokenExpiresAt: null,
+          logoutTime: new Date(),
+        },
       });
-
-      if (staleSession && staleSession.tokenFamily) {
-        console.warn('⚠️  Refresh token reuse detected — revoking family', staleSession.tokenFamily);
-        await prisma.loginSession.updateMany({
-          where: { tokenFamily: staleSession.tokenFamily },
-          data: {
-            isActive: false,
-            refreshTokenHash: null,
-            refreshTokenExpiresAt: null,
-            logoutTime: new Date(),
-          },
-        });
-      }
-
-      return res.status(401).json({ success: false, message: 'Invalid refresh token' });
     }
 
-    // 2. Check expiry
-    if (session.refreshTokenExpiresAt && session.refreshTokenExpiresAt < new Date()) {
-      await prisma.loginSession.update({
-        where: { id: session.id },
-        data: { isActive: false, logoutTime: new Date() },
-      });
-      return res.status(401).json({ success: false, message: 'Refresh token expired' });
-    }
+    return res.status(401).json({ success: false, message: 'Invalid refresh token' });
+  }
 
-    // 3. Rotate: issue new pair and update the same session row
+  if (session.refreshTokenExpiresAt && session.refreshTokenExpiresAt < new Date()) {
+    await prisma.loginSession.updateMany({
+      where: { id: session.id, isActive: true },
+      data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
+    });
+    return res.status(401).json({ success: false, message: 'Refresh token expired' });
+  }
+
+  const user = await prisma.appUser.findUnique({
+    where: { id: session.userId },
+    select: { id: true, deletedAt: true },
+  });
+  if (!user || user.deletedAt) {
+    await prisma.loginSession.updateMany({
+      where: { userId: session.userId, isActive: true },
+      data: { isActive: false, logoutTime: new Date(), refreshTokenHash: null, refreshTokenExpiresAt: null },
+    });
+    return res.status(401).json({ success: false, message: 'Account unavailable' });
+  }
+
+  try {
     const { accessToken, refreshToken: newRefreshToken } = await issueTokenPair(
       session.userId,
       req,
-      session.id
+      session.id,
     );
 
     return res.status(200).json({
@@ -1935,8 +1447,10 @@ export const refreshAccessToken = asyncHandler(async (req, res, next) => {
       token: accessToken,
       refreshToken: newRefreshToken,
     });
-  } catch (error) {
-    console.error('❌ Refresh token error:', error);
-    next(errorHandler(500, 'Failed to refresh token'));
+  } catch (err) {
+    if (err.statusCode === 401) {
+      return res.status(401).json({ success: false, message: 'Invalid refresh token' });
+    }
+    throw err;
   }
-});
+};

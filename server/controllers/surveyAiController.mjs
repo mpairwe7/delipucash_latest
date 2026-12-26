@@ -1,14 +1,3 @@
-/**
- * AI survey generation endpoint.
- *
- * POST /api/surveys/ai/generate — turn a natural-language prompt into draft
- * questions (NVIDIA NIM primary, Groq fallback; see lib/aiSurveyGenerator.mjs).
- * Auth + paywall + rate limiting are applied by the route. The response is a
- * draft the creator reviews/edits in the builder before publishing — this never
- * creates a survey.
- */
-
-import asyncHandler from 'express-async-handler';
 import {
   generateSurveyQuestions,
   AiUnavailableError,
@@ -16,8 +5,10 @@ import {
 } from '../lib/aiSurveyGenerator.mjs';
 
 const MAX_PROMPT_LENGTH = 1000;
+const MAX_EXISTING_QUESTIONS = 20;
+const MAX_EXISTING_LENGTH = 200;
 
-export const generateAiSurvey = asyncHandler(async (req, res) => {
+export const generateAiSurvey = async (req, res) => {
   const { prompt, count, existingQuestions } = req.body || {};
 
   if (typeof prompt !== 'string' || prompt.trim().length === 0) {
@@ -35,14 +26,19 @@ export const generateAiSurvey = asyncHandler(async (req, res) => {
     }
   }
 
-  // Log counts only — never the prompt text (may contain PII).
-  console.log(`[surveyAi] generate request: userId=${req.user?.id}, promptLen=${prompt.length}, count=${parsedCount ?? 'default'}`);
+  const sanitizedExisting = Array.isArray(existingQuestions)
+    ? existingQuestions
+        .slice(0, MAX_EXISTING_QUESTIONS)
+        .map((q) => (typeof q === 'string' ? q : q?.text))
+        .filter((s) => typeof s === 'string' && s.trim().length > 0)
+        .map((s) => s.trim().slice(0, MAX_EXISTING_LENGTH))
+    : undefined;
 
   try {
     const result = await generateSurveyQuestions({
       prompt: prompt.trim(),
       count: parsedCount,
-      existingQuestions: Array.isArray(existingQuestions) ? existingQuestions : undefined,
+      existingQuestions: sanitizedExisting,
     });
     return res.status(200).json({
       success: true,
@@ -52,11 +48,19 @@ export const generateAiSurvey = asyncHandler(async (req, res) => {
     });
   } catch (err) {
     if (err instanceof AiUnavailableError) {
-      return res.status(503).json({ success: false, code: 'AI_UNAVAILABLE', message: 'AI generation is not available right now. You can still build your survey manually.' });
+      return res.status(503).json({
+        success: false,
+        code: 'AI_UNAVAILABLE',
+        message: 'AI generation is not available right now. You can still build your survey manually.',
+      });
     }
     if (err instanceof AiGenerationError) {
-      return res.status(502).json({ success: false, code: 'AI_GENERATION_FAILED', message: 'The AI could not generate a survey from that prompt. Try rephrasing, or build manually.' });
+      return res.status(502).json({
+        success: false,
+        code: 'AI_GENERATION_FAILED',
+        message: 'The AI could not generate a survey from that prompt. Try rephrasing, or build manually.',
+      });
     }
     throw err;
   }
-});
+};

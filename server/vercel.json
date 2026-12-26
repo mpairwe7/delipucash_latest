@@ -1,13 +1,20 @@
 {
   "version": 2,
-  "name": "node-js",
-  "installCommand": "bun install",
-  "buildCommand": "bun run vercel-build",
+  "name": "delipucash-server",
+  "framework": null,
+  "installCommand": "npm install",
+  "buildCommand": "npm run vercel-build",
   "ignoreCommand": "test \"$VERCEL_ENV\" != \"production\"",
-  "routes": [
+  "rewrites": [
     {
-      "src": "/(.*)",
-      "dest": "api/index.js"
+      "source": "/(.*)",
+      "destination": "/api/index.js"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/internal/jobs/reconcile-sweep",
+      "schedule": "0 2 * * *"
     }
   ],
   "functions": {

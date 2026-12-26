@@ -24,19 +24,32 @@ const VALID_OPERATORS = new Set([
 ]);
 
 const VALID_LOGIC_TYPES = new Set(['all', 'any']);
+const MAX_RULES_PER_QUESTION = 50;
 
-/**
- * @param {Array<{ id: string, conditionalLogic?: { logicType?: string, rules?: Array<{ sourceQuestionId?: string, operator?: string }> } | null }>} questions
- *   Questions in display order. `id` is whatever id-space the rules reference
- *   (builder clientIds before remap, DB UUIDs after).
- */
 export function validateConditionalLogic(questions) {
+  if (!Array.isArray(questions)) {
+    return [{ questionIndex: -1, ruleIndex: -1, message: 'Questions must be an array' }];
+  }
+
   const errors = [];
-  const questionIds = new Set(questions.map((q) => q.id));
-  const questionOrder = new Map(questions.map((q, i) => [q.id, i]));
+  const questionIds = new Set();
+  const questionOrder = new Map();
+  questions.forEach((q, i) => {
+    const id = q?.id;
+    if (typeof id !== 'string' || !id) {
+      errors.push({ questionIndex: i, ruleIndex: -1, message: 'Question must have a non-empty string id' });
+      return;
+    }
+    if (questionIds.has(id)) {
+      errors.push({ questionIndex: i, ruleIndex: -1, message: `Duplicate question id: ${id}` });
+      return;
+    }
+    questionIds.add(id);
+    questionOrder.set(id, i);
+  });
 
   questions.forEach((question, questionIndex) => {
-    const logic = question.conditionalLogic;
+    const logic = question?.conditionalLogic;
     if (logic == null) return;
 
     if (typeof logic !== 'object' || Array.isArray(logic) || !Array.isArray(logic.rules)) {
@@ -44,6 +57,15 @@ export function validateConditionalLogic(questions) {
       return;
     }
     if (logic.rules.length === 0) return;
+
+    if (logic.rules.length > MAX_RULES_PER_QUESTION) {
+      errors.push({
+        questionIndex,
+        ruleIndex: -1,
+        message: `conditionalLogic cannot exceed ${MAX_RULES_PER_QUESTION} rules per question`,
+      });
+      return;
+    }
 
     if (logic.logicType !== undefined && !VALID_LOGIC_TYPES.has(logic.logicType)) {
       errors.push({ questionIndex, ruleIndex: -1, message: `logicType must be 'all' or 'any'` });
@@ -122,15 +144,26 @@ export function validateConditionalLogic(questions) {
  */
 export function remapConditionalLogicIds(logic, idMap) {
   if (logic == null) return logic;
-  if (!Array.isArray(logic.rules)) return logic;
-  return {
-    ...logic,
+  if (typeof logic !== 'object' || Array.isArray(logic) || !Array.isArray(logic.rules)) return logic;
+  const remapped = {
+    logicType: VALID_LOGIC_TYPES.has(logic.logicType) ? logic.logicType : 'all',
     rules: logic.rules.map((rule) => {
+      if (!rule || typeof rule !== 'object') {
+        throw new Error('Invalid conditional-logic rule');
+      }
       const mapped = idMap.get(rule.sourceQuestionId);
       if (!mapped) {
         throw new Error(`Unresolvable conditional-logic reference: ${String(rule.sourceQuestionId)}`);
       }
-      return { ...rule, sourceQuestionId: mapped };
+      const nextRule = {
+        sourceQuestionId: mapped,
+        operator: rule.operator,
+      };
+      if (Object.hasOwn(rule, 'value') && rule.value !== undefined) {
+        nextRule.value = rule.value;
+      }
+      return nextRule;
     }),
   };
+  return remapped;
 }

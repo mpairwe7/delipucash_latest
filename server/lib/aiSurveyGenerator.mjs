@@ -43,6 +43,14 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_TOTAL_BUDGET_MS = 50_000;
 const MIN_CALL_BUDGET_MS = 2_000;
 const MAX_QUESTIONS = 25;
+const MAX_OPTIONS = 20;
+const MAX_OPTION_LENGTH = 200;
+const MAX_EXISTING_QUESTION_LENGTH = 200;
+
+function positiveIntOrDefault(raw, fallback) {
+  const num = Number(raw);
+  return Number.isFinite(num) && num > 0 ? Math.trunc(num) : fallback;
+}
 
 /**
  * Resolve the configured providers in priority order. A provider is included
@@ -106,8 +114,9 @@ function buildMessages({ prompt, count, existingQuestions }) {
   if (Array.isArray(existingQuestions) && existingQuestions.length > 0) {
     const existingText = existingQuestions
       .map((q) => (typeof q === 'string' ? q : q?.text))
-      .filter(Boolean)
+      .filter((s) => typeof s === 'string' && s.trim().length > 0)
       .slice(0, 20)
+      .map((s) => s.trim().slice(0, MAX_EXISTING_QUESTION_LENGTH))
       .join('; ');
     if (existingText) {
       lines.push(`The survey already has these questions — do NOT repeat them, add complementary ones: ${existingText}`);
@@ -177,17 +186,25 @@ export function parseAndNormalize(rawContent) {
     if (!text) continue; // unusable — skip
 
     const type = normalizeQuestionType(q?.type) || 'text';
-    const options = Array.isArray(q?.options)
-      ? q.options.map((o) => String(o).trim()).filter(Boolean)
-      : [];
+    const seenOptions = new Set();
+    const options = [];
+    if (Array.isArray(q?.options)) {
+      for (const rawOption of q.options) {
+        if (options.length >= MAX_OPTIONS) break;
+        const cleaned = String(rawOption ?? '').trim().slice(0, MAX_OPTION_LENGTH);
+        if (!cleaned) continue;
+        const dedupKey = cleaned.toLowerCase();
+        if (seenOptions.has(dedupKey)) continue;
+        seenOptions.add(dedupKey);
+        options.push(cleaned);
+      }
+    }
 
-    // Choice types need ≥2 real options; if the model under-delivered, fall
-    // back to short text so the question content still survives for editing.
     const isChoice = type === 'radio' || type === 'checkbox' || type === 'dropdown';
     const finalType = isChoice && options.length < 2 ? 'text' : type;
 
     const out = {
-      text,
+      text: text.slice(0, 500),
       type: finalType,
       options: finalType === 'radio' || finalType === 'checkbox' || finalType === 'dropdown' ? options : [],
       required: q?.required === true,
@@ -196,8 +213,11 @@ export function parseAndNormalize(rawContent) {
     if (finalType === 'rating' || finalType === 'number') {
       const min = Number(q?.minValue);
       const max = Number(q?.maxValue);
-      // Only keep bounds when both are finite and non-inverted.
-      if (Number.isFinite(min) && Number.isFinite(max) && min <= max) {
+      const hasValidBounds =
+        Number.isFinite(min) &&
+        Number.isFinite(max) &&
+        (finalType === 'rating' ? min < max : min <= max);
+      if (hasValidBounds) {
         out.minValue = min;
         out.maxValue = max;
       } else if (finalType === 'rating') {
@@ -219,13 +239,18 @@ export function parseAndNormalize(rawContent) {
   };
 }
 
-/** Pull the first {...} block out of a response in case the model wrapped it. */
 function extractJson(content) {
-  const trimmed = content.trim();
-  if (trimmed.startsWith('{')) return trimmed;
+  if (typeof content !== 'string') return '';
+  let trimmed = content.trim();
+  const fenceMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch) {
+    trimmed = fenceMatch[1].trim();
+  }
   const start = trimmed.indexOf('{');
   const end = trimmed.lastIndexOf('}');
-  if (start !== -1 && end > start) return trimmed.slice(start, end + 1);
+  if (start !== -1 && end > start) {
+    return trimmed.slice(start, end + 1);
+  }
   return trimmed;
 }
 
@@ -239,8 +264,8 @@ function extractJson(content) {
 export async function generateSurveyQuestions(input, opts = {}) {
   const fetchImpl = opts.fetchImpl || globalThis.fetch;
   const env = opts.env || process.env;
-  const perCallTimeout = opts.timeoutMs || Number(env.AI_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
-  const totalBudget = opts.totalBudgetMs || Number(env.AI_TOTAL_BUDGET_MS) || DEFAULT_TOTAL_BUDGET_MS;
+  const perCallTimeout = positiveIntOrDefault(opts.timeoutMs ?? env.AI_TIMEOUT_MS, DEFAULT_TIMEOUT_MS);
+  const totalBudget = positiveIntOrDefault(opts.totalBudgetMs ?? env.AI_TOTAL_BUDGET_MS, DEFAULT_TOTAL_BUDGET_MS);
   const now = opts.now || Date.now;
   const providers = opts.providers || resolveProviders(env);
 

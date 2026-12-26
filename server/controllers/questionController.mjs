@@ -1,7 +1,8 @@
 import prisma from '../lib/prisma.mjs';
-import asyncHandler from 'express-async-handler';
 import { buildOptimizedQuery } from '../lib/queryStrategies.mjs';
 import { publishEvent } from '../lib/eventBus.mjs';
+import { isValidUuid } from '../lib/validation.ts';
+import { recordPointsCredit } from '../lib/ledger.ts';
 
 // ============================================================================
 // Resilient Question Select — gracefully handles missing schema fields
@@ -89,23 +90,28 @@ async function resilientQuestionFindMany(queryOptions) {
 }
 
 // Create a Question
-export const createQuestion = asyncHandler(async (req, res) => {
+export const createQuestion = async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ message: 'Authentication required' });
+  const isPrivileged = req.user?.role === 'ADMIN' || req.user?.role === 'MODERATOR';
   const {
     text,
-    userId,
     category = 'General',
     rewardAmount = 0,
     isInstantReward = false,
     description = null,
     tags = [],
-  } = req.body;
+  } = req.body || {};
 
-  console.log('Incoming request to create question:', { text, userId });
-
-  if (!userId) {
-    console.error('User ID is missing in the request.');
-    return res.status(400).json({ message: "User ID is required" });
+  if (!text || typeof text !== 'string' || !text.trim() || text.length > 2000) {
+    return res.status(400).json({ message: 'Question text must be a non-empty string up to 2000 characters' });
   }
+  const parsedReward = Number(rewardAmount);
+  if (isPrivileged && (!Number.isSafeInteger(parsedReward) || parsedReward < 0 || parsedReward > 1_000_000)) {
+    return res.status(400).json({ message: 'rewardAmount must be an integer between 0 and 1,000,000' });
+  }
+  const safeRewardAmount = isPrivileged ? parsedReward : 0;
+  const safeInstantReward = isPrivileged ? Boolean(isInstantReward) : false;
 
   try {
     // Check if the user exists
@@ -134,10 +140,8 @@ export const createQuestion = asyncHandler(async (req, res) => {
           ? tags.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim())
           : [],
         category: category || 'General',
-        rewardAmount: Number.isFinite(Number(rewardAmount))
-          ? Number(rewardAmount)
-          : 0,
-        isInstantReward: Boolean(isInstantReward),
+        rewardAmount: safeRewardAmount,
+        isInstantReward: safeInstantReward,
         user: {
           connect: { id: userId }, // Explicitly connect the user
         },
@@ -156,20 +160,17 @@ export const createQuestion = asyncHandler(async (req, res) => {
     res.status(201).json({ message: 'Question created successfully', question });
   } catch (error) {
     console.error('Error creating question:', error);
-    res.status(500).json({ message: 'Error creating question', error: error.message });
+    res.status(500).json({ message: 'Error creating question' });
   }
-});
+};
 
-
-
-// Get All Questions (with pagination, vote counts, and feed stats)
-export const getQuestions = asyncHandler(async (req, res) => {
+export const getQuestions = async (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
     const skip = (page - 1) * limit;
     const tab = req.query.tab || 'for-you';
-    const userId = req.query.userId ? String(req.query.userId) : null;
+    const userId = req.user?.id || null;
 
     // Build where clause based on tab
     let whereClause = {};
@@ -300,12 +301,11 @@ export const getQuestions = asyncHandler(async (req, res) => {
     });
   } catch (error) {
     console.error('Error retrieving questions:', error);
-    res.status(500).json({ message: 'Failed to retrieve questions', error: error.message });
+    res.status(500).json({ message: 'Failed to retrieve questions' });
   }
-});
+};
 
-// Get a Single Question by ID
-export const getQuestionById = asyncHandler(async (req, res) => {
+export const getQuestionById = async (req, res) => {
   const { questionId } = req.params;
 
   let question;
@@ -340,103 +340,62 @@ export const getQuestionById = asyncHandler(async (req, res) => {
   formatted.responses = question.responses || [];
 
   res.json({ success: true, data: formatted });
-});
+};
 
 // Create a Response for a Question
-export const createResponse = asyncHandler(async (req, res) => {
+export const createResponse = async (req, res) => {
   const { questionId } = req.params;
-  let { responseText, userId } = req.body;
+  const userId = req.user?.id;
+  const { responseText } = req.body || {};
 
-  // Validate required fields
-  if (!responseText || !responseText.trim()) {
-    return res.status(400).json({
-      success: false,
-      message: 'Response text is required',
-    });
-  }
-
-  // Require authenticated userId — no fallback attribution
   if (!userId) {
-    return res.status(400).json({
-      success: false,
-      message: 'User ID is required. Please sign in to submit a response.',
-    });
+    return res.status(401).json({ success: false, message: 'Authentication required' });
+  }
+  if (!isValidUuid(questionId)) {
+    return res.status(400).json({ success: false, message: 'Invalid question ID' });
+  }
+  if (!responseText || typeof responseText !== 'string' || !responseText.trim() || responseText.length > 5000) {
+    return res.status(400).json({ success: false, message: 'Response text must be between 1 and 5000 characters' });
   }
 
   try {
-    // Check if the question exists and get reward info
     const question = await prisma.question.findUnique({
       where: { id: questionId },
-      select: {
-        id: true,
-        rewardAmount: true,
-        isInstantReward: true,
-        userId: true,
-      },
+      select: { id: true, rewardAmount: true, isInstantReward: true, userId: true },
     });
-
     if (!question) {
-      return res.status(404).json({
-        success: false,
-        message: 'Question not found',
-      });
+      return res.status(404).json({ success: false, message: 'Question not found' });
     }
 
-    // Check for duplicate response by this user on this question
-    const existingResponse = await prisma.response.findFirst({
-      where: { questionId, userId },
-    });
-
-    if (existingResponse) {
-      return res.status(409).json({
-        success: false,
-        message: 'You have already responded to this question',
-        // Stable code so the client detects already-answered without matching the
-        // human-readable message (which may be reworded/localized).
-        code: 'ALREADY_RESPONDED',
-      });
-    }
-
-    // Create the response in the database
-    const response = await prisma.response.create({
-      data: {
-        questionId,
-        responseText: responseText.trim(),
-        userId,
-      },
-      include: {
-        user: {
-          select: { id: true, firstName: true, lastName: true, avatar: true },
-        },
-      },
-    });
-
-    // Calculate reward earned (distribute reward for answering)
-    let rewardEarned = 0;
     const rewardAmount = question.rewardAmount ?? 0;
+    const rewardEarned = rewardAmount > 0 && question.userId !== userId ? rewardAmount : 0;
 
-    if (rewardAmount > 0 && question.userId !== userId) {
-      rewardEarned = rewardAmount;
-      // Credit reward to user's points balance
-      try {
-        await prisma.appUser.update({
-          where: { id: userId },
-          data: { points: { increment: rewardEarned } },
+    const response = await prisma.$transaction(async (tx) => {
+      const created = await tx.response.create({
+        data: { questionId, responseText: responseText.trim(), userId },
+        include: { user: { select: { id: true, firstName: true, lastName: true, avatar: true } } },
+      });
+      if (rewardEarned > 0) {
+        const credit = await recordPointsCredit(tx, {
+          userId,
+          points: rewardEarned,
+          entryType: 'CREDIT_QUESTION',
+          referenceType: 'Response',
+          referenceId: created.id,
+          idempotencyKey: `question:response:${created.id}`,
+          description: 'Question response reward',
+          metadata: { questionId },
         });
-      } catch (pointsError) {
-        // Log but don't fail the response creation
-        console.error('Failed to credit reward points:', pointsError);
+        if (!credit.replayed) {
+          await tx.appUser.update({
+            where: { id: userId },
+            data: { points: { increment: rewardEarned } },
+          });
+        }
       }
-    }
-
-    console.log('Response created successfully:', {
-      responseId: response.id,
-      questionId,
-      userId,
-      rewardEarned,
+      return created;
     });
 
-    // SSE: Notify question owner of new response
     if (question.userId && question.userId !== userId) {
       publishEvent(question.userId, 'question.response', {
         questionId,
@@ -445,7 +404,7 @@ export const createResponse = asyncHandler(async (req, res) => {
       }).catch(() => {});
     }
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       message: 'Response created successfully',
       response: {
@@ -456,19 +415,24 @@ export const createResponse = asyncHandler(async (req, res) => {
       rewardEarned,
     });
   } catch (error) {
+    if (error.code === 'P2002') {
+      return res.status(409).json({
+        success: false,
+        message: 'You have already responded to this question',
+        code: 'ALREADY_RESPONDED',
+      });
+    }
     console.error('Error creating response:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Failed to create response',
-      error: error.message,
-    });
+    return res.status(500).json({ success: false, message: 'Failed to create response' });
   }
-});
+};
 
 // Get All Responses for a Question
-export const getResponsesForQuestion = asyncHandler(async (req, res) => {
+export const getResponsesForQuestion = async (req, res) => {
   const { questionId } = req.params;
-  const { userId, page = 1, limit = 20 } = req.query; // Optional userId to check user's like/dislike status
+  const userId = req.user?.id || null;
+  const page = Math.max(1, parseInt(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
 
   try {
     // Fetch responses with counts in a single query (avoids N+1)
@@ -550,17 +514,17 @@ export const getResponsesForQuestion = asyncHandler(async (req, res) => {
     console.error('Error fetching responses:', error);
 
     // Send an error response to the client
-    res.status(500).json({ message: 'Failed to fetch responses', error: error.message });
+    res.status(500).json({ message: 'Failed to fetch responses' });
   }
-});
+};
 
-export const uploadQuestions = asyncHandler(async (req, res) => {
-  const { questions, userId } = req.body;
-
-  // Log the incoming request (never log tokens/credentials)
-  console.log('Incoming request: POST /api/questions/loadquestions');
-  console.log('User ID:', userId);
-  console.log('Questions count:', questions?.length || 0);
+export const uploadQuestions = async (req, res) => {
+  const userId = req.user?.id;
+  const { questions } = req.body || {};
+  if (!userId) return res.status(401).json({ message: 'Authentication required' });
+  if (!Array.isArray(questions) || questions.length === 0 || questions.length > 200) {
+    return res.status(400).json({ message: 'questions must be a non-empty array of up to 200 items' });
+  }
 
   // Check if the user exists
   const userExists = await prisma.appUser.findUnique({
@@ -613,14 +577,13 @@ export const uploadQuestions = asyncHandler(async (req, res) => {
     // Log the error
     console.error('Error uploading questions:', error);
 
-    res.status(500).json({ message: 'Error uploading questions', error: error.message });
+    res.status(500).json({ message: 'Error uploading questions' });
   }
-});
+};
 
 // Get All Uploaded Questions
-export const getUploadedQuestions = asyncHandler(async (_req, res) => {
+export const getUploadedQuestions = async (_req, res) => {
   try {
-    // Fetch all uploaded questions from the database
     const uploadedQuestions = await prisma.uploadQuestion.findMany(
       buildOptimizedQuery('UploadQuestion', {
         select: {
@@ -628,7 +591,6 @@ export const getUploadedQuestions = asyncHandler(async (_req, res) => {
           text: true,
           type: true,
           options: true,
-          correctAnswers: true,
           placeholder: true,
           createdAt: true,
           updatedAt: true,
@@ -638,20 +600,12 @@ export const getUploadedQuestions = asyncHandler(async (_req, res) => {
         orderBy: [{ createdAt: 'desc' }],
       }),
     );
-
-    // Log the retrieved data
-    console.log('Retrieved Uploaded Questions:', uploadedQuestions);
-
-    // Send the uploaded questions as a JSON response
     res.status(200).json(uploadedQuestions);
   } catch (error) {
-    // Log any errors that occur
     console.error('Error retrieving uploaded questions:', error);
-
-    // Send an error response to the client
-    res.status(500).json({ message: 'Failed to retrieve uploaded questions', error: error.message });
+    res.status(500).json({ message: 'Failed to retrieve uploaded questions' });
   }
-});
+};
 
 
 
@@ -660,16 +614,15 @@ export const getUploadedQuestions = asyncHandler(async (_req, res) => {
 
 
 // Vote on a question (upvote / downvote toggle)
-export const voteQuestion = asyncHandler(async (req, res) => {
+export const voteQuestion = async (req, res) => {
   const { questionId } = req.params;
-  const { type, userId } = req.body; // type: 'up' | 'down'
-
+  const userId = req.user?.id;
+  const { type } = req.body || {};
   if (!type || !['up', 'down'].includes(type)) {
     return res.status(400).json({ message: 'Invalid vote type. Must be "up" or "down".' });
   }
-
   if (!userId) {
-    return res.status(400).json({ message: 'User ID is required.' });
+    return res.status(401).json({ message: 'Authentication required.' });
   }
 
   try {
@@ -721,24 +674,9 @@ export const voteQuestion = asyncHandler(async (req, res) => {
     res.json({ success: true, upvotes, downvotes });
   } catch (error) {
     console.error('Error voting on question:', error);
-    res.status(500).json({ message: 'Failed to vote', error: error.message });
+    res.status(500).json({ message: 'Failed to vote' });
   }
-});
-
-export const AddRewardQuestion = asyncHandler(async (req, res) => {
-  const { text, options, correctAnswer, userId } = req.body;
-
-  const question = await prisma.rewardQuestion.create({
-    data: {
-      text,
-      options,
-      correctAnswer,
-      userId, // Assuming you want to associate the question with a user
-    },
-  });
-
-  res.status(201).json({ message: 'Question created successfully', question });
-});
+};
 
 // ============================================================================
 // Questions Leaderboard — top earners/answerers
@@ -826,7 +764,7 @@ async function getPeriodLeaderboard(res, { limit, userId, period }) {
  * question attempts — since points are cumulative and can't be time-sliced.
  * Public endpoint — no auth required.
  */
-export const getLeaderboard = asyncHandler(async (req, res) => {
+export const getLeaderboard = async (req, res) => {
   const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 10));
   const userId = req.query.userId || null;
   const period = ['all', 'weekly', 'today'].includes(req.query.period) ? req.query.period : 'all';
@@ -890,9 +828,9 @@ export const getLeaderboard = asyncHandler(async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching leaderboard:', error);
-    res.status(500).json({ success: false, message: 'Failed to fetch leaderboard', error: error.message });
+    res.status(500).json({ success: false, message: 'Failed to fetch leaderboard' });
   }
-});
+};
 
 // ============================================================================
 // User Question Stats — real stats from database
@@ -903,11 +841,10 @@ export const getLeaderboard = asyncHandler(async (req, res) => {
  * Returns real user stats: answers, earnings, streak, daily progress.
  * Falls back gracefully when tables are empty.
  */
-export const getUserQuestionStats = asyncHandler(async (req, res) => {
-  const userId = req.query.userId;
-
+export const getUserQuestionStats = async (req, res) => {
+  const userId = req.user?.id;
   if (!userId) {
-    return res.status(400).json({ success: false, message: 'userId is required' });
+    return res.status(401).json({ success: false, message: 'Authentication required' });
   }
 
   try {
@@ -989,7 +926,7 @@ export const getUserQuestionStats = asyncHandler(async (req, res) => {
     }
 
     const totalAnswered = totalResponses + totalAttempts;
-    const totalEarnings = (rewardSum._sum?.points || 0) + (user.points || 0);
+    const totalEarnings = rewardSum._sum?.points || 0;
 
     res.json({
       success: true,
@@ -1004,6 +941,6 @@ export const getUserQuestionStats = asyncHandler(async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching user question stats:', error);
-    res.status(500).json({ success: false, message: 'Failed to fetch stats', error: error.message });
+    res.status(500).json({ success: false, message: 'Failed to fetch stats' });
   }
-});
+};

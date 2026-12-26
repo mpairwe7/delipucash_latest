@@ -1,95 +1,72 @@
-/**
- * Expo Push Service wrapper.
- *
- * Replaces the old SSE delivery model. Use `pushService.send(userId, payload)`
- * (or `sendToMany`) anywhere a controller needs to notify a user. Handles:
- *   - batching (Expo allows ≤100 messages per request)
- *   - receipt fetching to detect DeviceNotRegistered + clean stale tokens
- *   - graceful degradation when no token / no SDK is configured
- *
- * Env: EXPO_ACCESS_TOKEN (optional — only needed for paid Expo Push tier).
- */
-
 import { Expo } from 'expo-server-sdk';
 import prisma from './prisma.mjs';
+import { createLogger } from './logger.ts';
+
+const log = createLogger('push');
 
 const expo = new Expo({
   accessToken: process.env.EXPO_ACCESS_TOKEN || undefined,
-  useFcmV1: true, // FCM HTTP v1 — required by Expo since 2024.
+  useFcmV1: true,
 });
 
-/** Build a normalized Expo push message from our internal notification shape. */
-function buildMessage(token, payload) {
+function buildMessage(token, payload = {}) {
+  const safePayload = payload && typeof payload === 'object' ? payload : {};
   return {
     to: token,
-    sound: payload.sound ?? 'default',
-    title: payload.title ?? 'DelipuCash',
-    body: payload.body ?? '',
+    sound: safePayload.sound ?? 'default',
+    title: safePayload.title ?? 'DelipuCash',
+    body: safePayload.body ?? '',
     data: {
-      ...(payload.data ?? {}),
-      // Keep deep-link target inside .data so the client can route on tap.
-      ...(payload.actionUrl ? { actionUrl: payload.actionUrl } : {}),
-      ...(payload.type ? { type: payload.type } : {}),
+      ...(safePayload.data ?? {}),
+      ...(safePayload.actionUrl ? { actionUrl: safePayload.actionUrl } : {}),
+      ...(safePayload.type ? { type: safePayload.type } : {}),
     },
-    priority: payload.priority === 'URGENT' || payload.priority === 'HIGH' ? 'high' : 'default',
-    channelId: payload.channelId ?? 'default',
-    badge: payload.badge,
-    categoryId: payload.categoryId,
+    priority: safePayload.priority === 'URGENT' || safePayload.priority === 'HIGH' ? 'high' : 'default',
+    channelId: safePayload.channelId ?? 'default',
+    badge: safePayload.badge,
+    categoryId: safePayload.categoryId,
   };
 }
 
-/**
- * Look up tokens for a list of userIds and return the valid Expo push tokens.
- * Skips deleted users and those without a token. Logs (but tolerates) malformed tokens.
- */
 async function tokensForUsers(userIds) {
-  if (!userIds.length) return [];
+  if (!Array.isArray(userIds) || userIds.length === 0) return [];
+  const uniqueIds = [...new Set(userIds)];
   const users = await prisma.appUser.findMany({
-    where: { id: { in: userIds }, deletedAt: null, expoPushToken: { not: null } },
+    where: { id: { in: uniqueIds }, deletedAt: null, expoPushToken: { not: null } },
     select: { id: true, expoPushToken: true },
+    take: 5000,
   });
   return users
     .filter((u) => Expo.isExpoPushToken(u.expoPushToken))
     .map((u) => ({ userId: u.id, token: u.expoPushToken }));
 }
 
-/**
- * Process Expo's per-message tickets.
- * - Tickets with status='error' DeviceNotRegistered → clear the token from the DB.
- * - Tickets with status='ok' carry an id we'll use for a later receipt poll.
- */
 async function handleTickets(tickets, recipients) {
-  const toClear = [];
+  const stalePairs = [];
   tickets.forEach((ticket, i) => {
     const recipient = recipients[i];
     if (!recipient) return;
     if (ticket.status === 'error' && ticket.details?.error === 'DeviceNotRegistered') {
-      toClear.push(recipient.userId);
+      stalePairs.push(recipient);
     }
   });
-  if (toClear.length) {
+  if (stalePairs.length > 0) {
     await prisma.appUser.updateMany({
-      where: { id: { in: toClear } },
+      where: {
+        OR: stalePairs.map((p) => ({ id: p.userId, expoPushToken: p.token })),
+      },
       data: { expoPushToken: null, pushTokenUpdatedAt: new Date() },
     });
-    console.log(`[push] Cleared ${toClear.length} stale Expo push tokens`);
+    log.info({ cleared: stalePairs.length }, 'Cleared stale Expo push tokens');
   }
 }
 
-/**
- * Send a push to a single userId. No-op if no token registered.
- * Returns the ticket count actually queued (0 or 1).
- */
 export async function sendPush(userId, payload) {
   const recipients = await tokensForUsers([userId]);
   if (recipients.length === 0) return 0;
   return sendToTokens(recipients, payload);
 }
 
-/**
- * Send the same payload to many users. Use this when a single event
- * (e.g. SYSTEM_UPDATE) targets a cohort.
- */
 export async function sendPushToUsers(userIds, payload) {
   const recipients = await tokensForUsers(userIds);
   if (recipients.length === 0) return 0;
@@ -100,25 +77,22 @@ async function sendToTokens(recipients, payload) {
   const messages = recipients.map((r) => buildMessage(r.token, payload));
   const chunks = expo.chunkPushNotifications(messages);
 
+  let offset = 0;
   let sentCount = 0;
   for (const chunk of chunks) {
+    const chunkRecipients = recipients.slice(offset, offset + chunk.length);
+    offset += chunk.length;
     try {
       const tickets = await expo.sendPushNotificationsAsync(chunk);
-      // recipients line up 1:1 with messages, which line up 1:1 with the chunk.
-      const startIndex = sentCount;
-      const chunkRecipients = recipients.slice(startIndex, startIndex + chunk.length);
       await handleTickets(tickets, chunkRecipients);
       sentCount += chunk.length;
     } catch (err) {
-      console.warn('[push] chunk send failed:', err.message);
+      log.warn({ err: err.message, chunkSize: chunk.length }, 'Expo push chunk failed');
     }
   }
   return sentCount;
 }
 
-/**
- * Convenience export so controllers can write `pushService.send(...)`.
- */
 export const pushService = {
   send: sendPush,
   sendToMany: sendPushToUsers,

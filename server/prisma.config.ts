@@ -1,10 +1,9 @@
-import 'dotenv/config'
-import { defineConfig, env } from '@prisma/config'
+import 'dotenv/config';
+import { defineConfig } from '@prisma/config';
 
 export default defineConfig({
   schema: './prisma/schema.prisma',
   datasource: {
-    // Prefer DIRECT_URL for migrations (non-pooled); fall back to pooled DATABASE_URL
-    url: env('DIRECT_DATABASE_URL') ?? env('DATABASE_URL'),
+    url: process.env.DIRECT_DATABASE_URL || process.env.DATABASE_URL || '',
   },
-})
+});

@@ -1,50 +1,46 @@
 import express from 'express';
-import { checkDatabaseHealth } from '../config/db.mjs';
+import prisma from '../lib/prisma.mjs';
+import { isProduction } from '../lib/env.ts';
+import { healthReadyLimiter } from '../lib/rateLimit.ts';
 
 const router = express.Router();
 
-// Comprehensive health check
-router.get('/health', async (req, res) => {
-  try {
-    const dbHealth = await checkDatabaseHealth();
-    
-    const healthStatus = {
-      status: 'OK',
-      timestamp: new Date().toISOString(),
-      environment: process.env.NODE_ENV || 'development',
-      version: process.env.npm_package_version || '1.0.0',
-      uptime: process.uptime(),
-      memory: process.memoryUsage(),
-      database: dbHealth,
-      services: {
-        api: 'healthy',
-        database: dbHealth.status
-      }
-    };
-
-    // Set status based on database health
-    const statusCode = dbHealth.status === 'healthy' ? 200 : 503;
-    
-    res.status(statusCode).json(healthStatus);
-  } catch (error) {
-    res.status(503).json({
-      status: 'ERROR',
-      timestamp: new Date().toISOString(),
-      error: error.message,
-      services: {
-        api: 'degraded',
-        database: 'unhealthy'
-      }
-    });
-  }
+router.get('/', (_req, res) => {
+  res.status(200).json({
+    status: 'OK',
+    timestamp: new Date().toISOString(),
+  });
 });
 
-// Simple ping endpoint
-router.get('/ping', (req, res) => {
-  res.json({ 
-    message: 'pong', 
-    timestamp: new Date().toISOString() 
+router.get('/ping', (_req, res) => {
+  res.status(200).json({
+    message: 'pong',
+    timestamp: new Date().toISOString(),
   });
+});
+
+router.get('/ready', healthReadyLimiter, async (_req, res) => {
+  const startedAt = Date.now();
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    return res.status(200).json({
+      status: 'READY',
+      timestamp: new Date().toISOString(),
+      database: {
+        status: 'healthy',
+        latencyMs: Date.now() - startedAt,
+      },
+    });
+  } catch (error) {
+    return res.status(503).json({
+      status: 'UNAVAILABLE',
+      timestamp: new Date().toISOString(),
+      database: {
+        status: 'unhealthy',
+        ...(!isProduction() && { detail: error.message }),
+      },
+    });
+  }
 });
 
 export default router;

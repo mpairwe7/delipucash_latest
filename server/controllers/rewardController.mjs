@@ -1,22 +1,59 @@
+import crypto from 'node:crypto';
 import prisma from '../lib/prisma.mjs';
-import asyncHandler from 'express-async-handler';
 import { buildOptimizedQuery } from '../lib/queryStrategies.mjs';
 import { getRewardConfig as fetchRewardConfig, pointsToUgx } from '../lib/rewardConfig.mjs';
 import { publishEvent } from '../lib/eventBus.mjs';
 import { createPaymentLogger, maskPhone } from '../lib/paymentLogger.mjs';
 import { createNotificationFromTemplateHelper } from './notificationController.mjs';
 import { checkAndUnlockAchievements } from '../lib/achievementChecker.mjs';
+import { send2FACode } from '../lib/emailService.mjs';
+import { isValidUuid } from '../lib/validation.ts';
+import {
+  recordPointsCredit,
+  recordWithdrawalHold,
+  recordWithdrawalSettlement,
+  recordWithdrawalRelease,
+} from '../lib/ledger.ts';
+import { isQueueEnabled, enqueueRedemptionPayout } from '../lib/payoutQueue.ts';
 
-// Velocity rules — block obvious abuse without affecting normal users.
+const log = createPaymentLogger('reward-redeem');
 const VELOCITY_24H_LIMIT = 3;
 const VELOCITY_24H_WINDOW_MS = 24 * 60 * 60 * 1000;
-const VELOCITY_BURST_WINDOW_MS = 5 * 60 * 1000; // one redemption per 5 min minimum gap
+const VELOCITY_BURST_WINDOW_MS = 5 * 60 * 1000;
+const MAX_OTP_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 
-/**
- * Throws (with statusCode) if the user is over the velocity limit.
- * Counts SUCCESSFUL + PENDING redemptions in the last 24h — PENDING included
- * so a user can't queue up many requests faster than they finalize.
- */
+function normalizeUgandaPhone(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (digits.length < 9 || digits.length > 13) return null;
+  let local = digits;
+  if (local.startsWith('256') && local.length === 12) local = '0' + local.slice(3);
+  else if (local.length === 9 && /^[37]/.test(local)) local = '0' + local;
+  if (!/^0(7[05678]|39)\d{7}$/.test(local)) return null;
+  return { local, canonical: '256' + local.slice(1) };
+}
+
+function detectProvider(localPhone) {
+  if (/^0(7[678]|39)/.test(localPhone)) return 'MTN';
+  if (/^07[05]/.test(localPhone)) return 'AIRTEL';
+  return null;
+}
+
+function hashCodeForStorage(code) {
+  return crypto.createHash('sha256').update(String(code)).digest('hex');
+}
+
+function classifyDisbursementOutcome(result) {
+  if (result?.success) return 'SUCCESSFUL';
+  if (result?.pending === true) return 'PENDING';
+  return 'FAILED';
+}
+
+function isPhoneVerified(verifiedJson, canonicalPhone, rawDigits) {
+  if (!Array.isArray(verifiedJson)) return false;
+  return verifiedJson.includes(canonicalPhone) || (rawDigits ? verifiedJson.includes(rawDigits) : false);
+}
+
 async function enforceVelocityLimits(tx, userId) {
   const since24h = new Date(Date.now() - VELOCITY_24H_WINDOW_MS);
   const sinceBurst = new Date(Date.now() - VELOCITY_BURST_WINDOW_MS);
@@ -48,172 +85,165 @@ async function enforceVelocityLimits(tx, userId) {
   }
 }
 
-/**
- * MoMo phone-ownership check.
- * The first time a user withdraws to a given MSISDN, we require they verified
- * it via OTP. Subsequent withdrawals to the same phone are allowed without
- * re-challenge. Returns the cleaned, normalized phone for storage.
- */
-function isPhoneVerified(verifiedJson, cleanedPhone) {
-  if (!verifiedJson) return false;
-  const list = Array.isArray(verifiedJson) ? verifiedJson : [];
-  return list.includes(cleanedPhone);
-}
+export const addReward = async (req, res) => {
+  const { userPhoneNumber, points, description } = req.body || {};
+  const parsedPoints = Number(points);
 
-const log = createPaymentLogger('reward-redeem');
-
-// Add Reward Points
-export const addReward = asyncHandler(async (req, res) => {
-  const { userPhoneNumber, points, description } = req.body;
-
-  // First, find the user by phone number to get their email
-  const user = await prisma.appUser.findFirst({
-    where: { phone: userPhoneNumber },
-    select: { email: true },
-    // Prisma Accelerate: Standard cache for user lookups
-  });
-
-  if (!user) {
-    return res.status(404).json({ error: "User not found." });
+  if (!userPhoneNumber || typeof userPhoneNumber !== 'string') {
+    return res.status(400).json({ error: 'userPhoneNumber is required.' });
+  }
+  if (!Number.isInteger(parsedPoints) || parsedPoints <= 0 || parsedPoints > 1_000_000) {
+    return res.status(400).json({ error: 'points must be a positive integer between 1 and 1,000,000.' });
   }
 
-  const reward = await prisma.reward.create({
-    data: {
-      userEmail: user.email,
-      points,
-      description,
-    },
+  const user = await prisma.appUser.findFirst({
+    where: { phone: userPhoneNumber, deletedAt: null },
+    select: { id: true, email: true },
+  });
+  if (!user) return res.status(404).json({ error: 'User not found.' });
+
+  const reward = await prisma.$transaction(async (tx) => {
+    const created = await tx.reward.create({
+      data: {
+        userEmail: user.email,
+        points: parsedPoints,
+        description: typeof description === 'string' ? description.slice(0, 200) : 'admin_reward',
+      },
+    });
+    const credit = await recordPointsCredit(tx, {
+      userId: user.id,
+      points: parsedPoints,
+      entryType: 'CREDIT_ADMIN',
+      referenceType: 'Reward',
+      referenceId: created.id,
+      idempotencyKey: `reward:admin:${created.id}`,
+      description: created.description,
+    });
+    if (!credit.replayed) {
+      await tx.appUser.update({
+        where: { id: user.id },
+        data: { points: { increment: parsedPoints } },
+      });
+    }
+    return created;
   });
 
-  res.status(201).json({ message: 'Reward added', reward });
-});
+  return res.status(201).json({ message: 'Reward added', reward });
+};
 
-// Get Rewards for User
-export const getRewardsByUser = asyncHandler(async (req, res) => {
+export const getRewardsByUser = async (req, res) => {
   const { phoneNumber } = req.params;
-
-  // First, find the user by phone number to get their email
   const user = await prisma.appUser.findFirst({
-    where: { phone: phoneNumber },
-    select: { email: true },
-    // Prisma Accelerate: Standard cache for user lookups
+    where: { phone: phoneNumber, deletedAt: null },
+    select: { id: true, email: true },
   });
+  if (!user) return res.status(404).json({ error: 'User not found.' });
 
-  if (!user) {
-    return res.status(404).json({ error: "User not found." });
+  const isPrivileged = ['ADMIN', 'MODERATOR'].includes(req.user?.role);
+  if (user.id !== req.user?.id && !isPrivileged) {
+    return res.status(403).json({ error: 'Access denied.' });
   }
+
+  const limit = Math.min(Math.max(1, Math.trunc(Number(req.query.limit) || 50)), 100);
+  const page = Math.max(1, Math.trunc(Number(req.query.page) || 1));
 
   const rewards = await prisma.reward.findMany(
     buildOptimizedQuery('Reward', {
       where: { userEmail: user.email },
       orderBy: [{ createdAt: 'desc' }],
+      skip: (page - 1) * limit,
+      take: limit,
     }),
   );
 
-  res.json(rewards);
-});
+  return res.json(rewards.map(({ userEmail: _e, ...rest }) => rest));
+};
 
-// Get Rewards for User by User ID
-export const getRewardsByUserId = asyncHandler(async (req, res) => {
+export const getRewardsByUserId = async (req, res) => {
   const { userId } = req.params;
-
-  try {
-    // First, get the user to find their email
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: { email: true },
-      // Prisma Accelerate: Standard cache for user lookups
-    });
-
-    if (!user) {
-      return res.status(404).json({ error: "User not found." });
-    }
-
-    // Then get rewards for that email
-    const rewards = await prisma.reward.findMany(
-      buildOptimizedQuery('Reward', {
-        where: { userEmail: user.email },
-        orderBy: [{ createdAt: 'desc' }],
-      }),
-    );
-
-    res.json(rewards);
-  } catch (error) {
-    console.error("Error fetching rewards for user:", error);
-    res.status(500).json({ error: "Failed to fetch rewards." });
+  if (!isValidUuid(userId)) {
+    return res.status(400).json({ error: 'Invalid user ID.' });
   }
-});
 
-// ---------- Daily Reward helpers ----------
+  const isPrivileged = ['ADMIN', 'MODERATOR'].includes(req.user?.role);
+  if (userId !== req.user?.id && !isPrivileged) {
+    return res.status(403).json({ error: 'Access denied.' });
+  }
 
-/** Return the start of today (UTC midnight) */
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { email: true, deletedAt: true },
+  });
+  if (!user || user.deletedAt) return res.status(404).json({ error: 'User not found.' });
+
+  const limit = Math.min(Math.max(1, Math.trunc(Number(req.query.limit) || 50)), 100);
+  const page = Math.max(1, Math.trunc(Number(req.query.page) || 1));
+
+  const rewards = await prisma.reward.findMany(
+    buildOptimizedQuery('Reward', {
+      where: { userEmail: user.email },
+      orderBy: [{ createdAt: 'desc' }],
+      skip: (page - 1) * limit,
+      take: limit,
+    }),
+  );
+
+  return res.json(rewards.map(({ userEmail: _e, ...rest }) => rest));
+};
+
 function getUtcTodayStart() {
   const now = new Date();
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
-/** Hours remaining until the next UTC midnight */
 function hoursUntilMidnightUtc() {
   const now = new Date();
   const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
   return Math.ceil((tomorrow - now) / (1000 * 60 * 60));
 }
 
-/**
- * Calculate the current daily-reward streak for a user.
- * Counts consecutive days (going backwards from yesterday) that have at
- * least one Reward with description 'daily_reward'.
- */
-async function calculateStreak(userEmail) {
-  // Fetch daily reward records ordered by newest first
-  const rewards = await prisma.reward.findMany({
+async function calculateStreak(client, userEmail) {
+  const rewards = await client.reward.findMany({
     where: { userEmail, description: 'daily_reward' },
     orderBy: { createdAt: 'desc' },
     select: { createdAt: true },
+    take: 400,
   });
-
   if (rewards.length === 0) return 0;
 
-  // Build a Set of unique UTC date strings (YYYY-MM-DD) the user claimed
   const claimedDates = new Set(
-    rewards.map((r) => {
-      const d = new Date(r.createdAt);
-      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
-    }),
+    rewards.map((r) => new Date(r.createdAt).toISOString().slice(0, 10)),
   );
 
-  // Walk backwards from yesterday, counting consecutive claimed days
   let streak = 0;
   const cursor = new Date();
-  cursor.setUTCDate(cursor.getUTCDate() - 1); // start from yesterday
+  cursor.setUTCDate(cursor.getUTCDate() - 1);
 
-  while (true) {
-    const key = `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, '0')}-${String(cursor.getUTCDate()).padStart(2, '0')}`;
-    if (!claimedDates.has(key)) break;
-    streak++;
+  while (claimedDates.has(cursor.toISOString().slice(0, 10))) {
+    streak += 1;
     cursor.setUTCDate(cursor.getUTCDate() - 1);
   }
-
   return streak;
 }
 
-// ---------- GET /api/rewards/daily ----------
+export const getDailyRewardStatus = async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: 'Authentication required.' });
 
-export const getDailyRewardStatus = asyncHandler(async (req, res) => {
-  const userEmail = req.user.email;
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { email: true, deletedAt: true },
+  });
+  if (!user || user.deletedAt) return res.status(404).json({ error: 'User not found.' });
 
   const todayStart = getUtcTodayStart();
-
-  // Check if a daily reward was already claimed today
-  const claimedToday = await prisma.reward.findFirst({
-    where: {
-      userEmail,
-      description: 'daily_reward',
-      createdAt: { gte: todayStart },
-    },
-  });
-
-  const currentStreak = await calculateStreak(userEmail);
+  const [claimedToday, currentStreak] = await Promise.all([
+    prisma.reward.findFirst({
+      where: { userEmail: user.email, description: 'daily_reward', createdAt: { gte: todayStart } },
+      select: { id: true },
+    }),
+    calculateStreak(prisma, user.email),
+  ]);
 
   if (claimedToday) {
     return res.json({
@@ -225,91 +255,113 @@ export const getDailyRewardStatus = asyncHandler(async (req, res) => {
     });
   }
 
-  const baseReward = 25;
-  const streakBonus = Math.min(currentStreak * 5, 100);
-
   return res.json({
     isAvailable: true,
     nextRewardIn: 0,
     currentStreak,
-    todayReward: baseReward,
-    streakBonus,
+    todayReward: 25,
+    streakBonus: Math.min(currentStreak * 5, 100),
   });
-});
+};
 
-// ---------- POST /api/rewards/daily ----------
+export const claimDailyReward = async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ error: 'Authentication required.' });
 
-export const claimDailyReward = asyncHandler(async (req, res) => {
-  const userId = req.user.id;
-  const userEmail = req.user.email;
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { email: true, deletedAt: true },
+  });
+  if (!user || user.deletedAt) return res.status(404).json({ error: 'User not found.' });
 
   const todayStart = getUtcTodayStart();
 
-  // Prevent double-claim
-  const alreadyClaimed = await prisma.reward.findFirst({
-    where: {
-      userEmail,
-      description: 'daily_reward',
-      createdAt: { gte: todayStart },
-    },
-  });
+  let claimed;
+  try {
+    claimed = await prisma.$transaction(
+      async (tx) => {
+        const alreadyClaimed = await tx.reward.findFirst({
+          where: { userEmail: user.email, description: 'daily_reward', createdAt: { gte: todayStart } },
+          select: { id: true },
+        });
+        if (alreadyClaimed) {
+          const err = new Error('Daily reward already claimed today.');
+          err.statusCode = 400;
+          throw err;
+        }
 
-  if (alreadyClaimed) {
-    return res.status(400).json({
-      success: false,
-      error: 'Daily reward already claimed today.',
-    });
+        const streak = await calculateStreak(tx, user.email);
+        const streakBonus = Math.min(streak * 5, 100);
+        const totalReward = 25 + streakBonus;
+
+        const createdReward = await tx.reward.create({
+          data: { userEmail: user.email, points: totalReward, description: 'daily_reward' },
+        });
+        const credit = await recordPointsCredit(tx, {
+          userId,
+          points: totalReward,
+          entryType: 'CREDIT_DAILY_REWARD',
+          referenceType: 'Reward',
+          referenceId: createdReward.id,
+          idempotencyKey: `reward:daily:${userId}:${todayStart.toISOString().slice(0, 10)}`,
+          description: 'Daily Reward',
+        });
+        if (!credit.replayed) {
+          await tx.appUser.update({
+            where: { id: userId },
+            data: { points: { increment: totalReward } },
+          });
+        }
+
+        return { totalReward, streak: streak + 1, streakBonus };
+      },
+      { isolationLevel: 'Serializable' },
+    );
+  } catch (err) {
+    if (err.statusCode === 400) {
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    if (err.code === 'P2034') {
+      return res.status(409).json({ success: false, error: 'Daily reward claim in progress. Try again.' });
+    }
+    throw err;
   }
 
-  const streak = await calculateStreak(userEmail);
-  const baseReward = 25;
-  const streakBonus = Math.min(streak * 5, 100);
-  const totalReward = baseReward + streakBonus;
-
-  await prisma.$transaction([
-    prisma.reward.create({
-      data: {
-        userEmail,
-        points: totalReward,
-        description: 'daily_reward',
-      },
-    }),
-    prisma.appUser.update({
-      where: { id: userId },
-      data: { points: { increment: totalReward } },
-    }),
-  ]);
-
-  // Notify SSE subscribers about new transaction
   publishEvent(userId, 'transaction.new', {
     type: 'reward',
-    amount: totalReward,
+    amount: claimed.totalReward,
     description: 'Daily Reward',
-  });
+  }).catch(() => {});
 
   return res.json({
     success: true,
     data: {
-      reward: totalReward,
-      streak: streak + 1,
+      reward: claimed.totalReward,
+      streak: claimed.streak,
       message: 'Daily reward claimed!',
       isAvailable: false,
       nextRewardIn: hoursUntilMidnightUtc(),
-      streakBonus,
+      streakBonus: claimed.streakBonus,
     },
   });
-});
+};
 
-// Redeem Rewards — convert points to cash/airtime via mobile money
-export const redeemRewards = asyncHandler(async (req, res) => {
+export const redeemRewards = async (req, res) => {
   const userId = req.user.id;
-  const { pointsToRedeem, cashValue: legacyCashValue, provider, phoneNumber, type, idempotencyKey } = req.body;
+  const {
+    pointsToRedeem: rawPointsToRedeem,
+    points: legacyPoints,
+    cashValue: legacyCashValue,
+    provider,
+    phoneNumber,
+    type: rawType,
+    redemptionType,
+    idempotencyKey,
+  } = req.body || {};
+  const pointsToRedeem = rawPointsToRedeem ?? legacyPoints;
+  const type = rawType ?? redemptionType;
 
-  // Idempotency check is performed inside the Phase 1 transaction to prevent
-  // race conditions where concurrent requests with the same key both pass.
-
-  // Validate inputs — accept pointsToRedeem (new) or cashValue (legacy fallback)
-  if (!pointsToRedeem && !legacyCashValue) {
+  if (pointsToRedeem === undefined && legacyCashValue === undefined) {
     return res.status(400).json({ success: false, error: 'MISSING_POINTS', message: 'Please enter the amount you want to redeem.' });
   }
   if (!provider || !phoneNumber || !type) {
@@ -322,20 +374,28 @@ export const redeemRewards = asyncHandler(async (req, res) => {
     return res.status(400).json({ success: false, error: 'INVALID_TYPE', message: 'Redemption type must be Cash or Airtime.' });
   }
 
-  // Load dynamic config
   const rewardConfig = await fetchRewardConfig();
+  const rawPoints = pointsToRedeem !== undefined ? Number(pointsToRedeem) : NaN;
+  const rawCash = legacyCashValue !== undefined ? Number(legacyCashValue) : NaN;
 
-  // Determine points and cash from config-driven rate
-  const pointsRequired = pointsToRedeem
-    ? Math.floor(Number(pointsToRedeem))
-    : Math.ceil((Number(legacyCashValue) * rewardConfig.pointsToCashDenominator) / rewardConfig.pointsToCashNumerator);
+  let pointsRequired;
+  if (pointsToRedeem !== undefined) {
+    if (!Number.isFinite(rawPoints) || rawPoints <= 0) {
+      return res.status(400).json({ success: false, error: 'INVALID_AMOUNT', message: 'Redemption amount must be a positive number.' });
+    }
+    pointsRequired = Math.floor(rawPoints);
+  } else {
+    if (!Number.isFinite(rawCash) || rawCash <= 0) {
+      return res.status(400).json({ success: false, error: 'INVALID_AMOUNT', message: 'Redemption amount must be a positive number.' });
+    }
+    pointsRequired = Math.ceil((rawCash * rewardConfig.pointsToCashDenominator) / rewardConfig.pointsToCashNumerator);
+  }
+
   const cashValue = pointsToUgx(pointsRequired, rewardConfig);
-
-  if (pointsRequired <= 0 || cashValue <= 0) {
+  if (!Number.isSafeInteger(pointsRequired) || pointsRequired <= 0 || !Number.isSafeInteger(cashValue) || cashValue <= 0) {
     return res.status(400).json({ success: false, error: 'INVALID_AMOUNT', message: 'Redemption amount must be positive.' });
   }
 
-  // Minimum withdrawal check
   if (pointsRequired < rewardConfig.minWithdrawalPoints) {
     return res.status(400).json({
       success: false,
@@ -344,52 +404,48 @@ export const redeemRewards = asyncHandler(async (req, res) => {
     });
   }
 
-  // Validate phone number format (Uganda: 9-13 digits, starts with valid prefix)
-  const cleanedPhone = phoneNumber.replace(/[^0-9]/g, '');
-  if (cleanedPhone.length < 9 || cleanedPhone.length > 13) {
-    return res.status(400).json({ success: false, error: 'INVALID_PHONE', message: 'Invalid phone number. Must be 9-13 digits.' });
-  }
-  // Normalize to local format for prefix check
-  let localPhone = cleanedPhone;
-  if (localPhone.startsWith('256') && localPhone.length >= 12) {
-    localPhone = '0' + localPhone.slice(3);
-  }
-  if (localPhone.startsWith('0')) {
-    const validPrefixes = /^(07[05678]|039)/; // MTN: 076/077/078/039, Airtel: 070/075
-    if (!validPrefixes.test(localPhone)) {
-      return res.status(400).json({ success: false, error: 'UNSUPPORTED_PREFIX', message: 'Phone number prefix does not match a supported provider (MTN or Airtel).' });
-    }
+  const rawDigits = String(phoneNumber).replace(/\D/g, '');
+  const normalizedPhone = normalizeUgandaPhone(phoneNumber);
+  if (!normalizedPhone) {
+    return res.status(400).json({ success: false, error: 'INVALID_PHONE', message: 'Invalid Uganda mobile money phone number.' });
   }
 
-  // Phase 0: Phone-ownership gate. First-time withdrawals to a given MSISDN
-  // require an OTP-verified record. We check (read-only) before opening the
-  // Phase-1 transaction to keep the transaction short.
+  const expectedProvider = detectProvider(normalizedPhone.local);
+  if (expectedProvider !== provider) {
+    return res.status(400).json({
+      success: false,
+      error: 'PROVIDER_PHONE_MISMATCH',
+      message: `Phone number does not match ${provider} prefix.`,
+    });
+  }
+
   const userPhoneState = await prisma.appUser.findUnique({
     where: { id: userId },
-    select: { verifiedMomoNumbers: true },
+    select: { verifiedMomoNumbers: true, deletedAt: true },
   });
-  if (!isPhoneVerified(userPhoneState?.verifiedMomoNumbers, cleanedPhone)) {
+  if (!userPhoneState || userPhoneState.deletedAt) {
+    return res.status(404).json({ success: false, error: 'USER_NOT_FOUND', message: 'Account not found.' });
+  }
+  if (!isPhoneVerified(userPhoneState.verifiedMomoNumbers, normalizedPhone.canonical, rawDigits)) {
     return res.status(412).json({
       success: false,
       error: 'PHONE_NOT_VERIFIED',
       message: 'Verify this MoMo number with a one-time code before your first withdrawal to it.',
       requiresVerification: true,
-      phoneNumber: maskPhone(cleanedPhone),
+      phoneNumber: maskPhone(normalizedPhone.canonical),
     });
   }
 
-  // Phase 1: Validate balance, deduct points, create PENDING record (transactional)
+  const scopedKey = typeof idempotencyKey === 'string' && idempotencyKey.trim()
+    ? idempotencyKey.trim().slice(0, 128)
+    : null;
+
   let redemption;
   try {
     redemption = await prisma.$transaction(async (tx) => {
-      // Velocity rules — return 429 quickly before the heavier idempotency
-      // and balance checks run.
-      await enforceVelocityLimits(tx, userId);
-
-      // Idempotency check inside transaction to prevent race conditions
-      if (idempotencyKey) {
+      if (scopedKey) {
         const existing = await tx.rewardRedemption.findFirst({
-          where: { userId, idempotencyKey },
+          where: { userId, idempotencyKey: scopedKey },
         });
         if (existing) {
           if (existing.status === 'SUCCESSFUL') {
@@ -409,129 +465,170 @@ export const redeemRewards = asyncHandler(async (req, res) => {
             err.statusCode = 409;
             throw err;
           }
-          // FAILED — allow retry with same key: delete the old record so we can create a fresh one
-          await tx.rewardRedemption.delete({ where: { id: existing.id } });
+          const err = new Error('A previous redemption with this key failed. Please retry with a new idempotency key.');
+          err.statusCode = 409;
+          err.code = 'IDEMPOTENCY_PREVIOUSLY_FAILED';
+          throw err;
         }
       }
 
-      const dbUser = await tx.appUser.findUnique({
-        where: { id: userId },
-        select: { id: true, points: true },
+      await enforceVelocityLimits(tx, userId);
+
+      const debited = await tx.appUser.updateMany({
+        where: { id: userId, deletedAt: null, points: { gte: pointsRequired } },
+        data: { points: { decrement: pointsRequired } },
       });
-
-      if (!dbUser) {
-        const err = new Error('User not found.');
-        err.statusCode = 404;
-        throw err;
-      }
-
-      if (dbUser.points < pointsRequired) {
-        const err = new Error(`Insufficient points. You have ${dbUser.points} points, need ${pointsRequired}.`);
+      if (debited.count !== 1) {
+        const err = new Error(`Insufficient points. Need ${pointsRequired} points.`);
         err.statusCode = 400;
         throw err;
       }
 
-      // Deduct points atomically
-      await tx.appUser.update({
-        where: { id: userId },
-        data: { points: { decrement: pointsRequired } },
-      });
-
-      // Create pending redemption record (store cleaned phone for consistency)
-      return tx.rewardRedemption.create({
+      const created = await tx.rewardRedemption.create({
         data: {
           userId,
           cashValue,
+          pointsDeducted: pointsRequired,
           provider,
-          phoneNumber: cleanedPhone,
+          phoneNumber: normalizedPhone.canonical,
           type,
           status: 'PENDING',
-          idempotencyKey: idempotencyKey || null,
-          transactionRef: null, // Set in Phase 3 from provider reference
+          idempotencyKey: scopedKey,
+          transactionRef: crypto.randomUUID(),
         },
       });
-    }, { timeout: 10000 });
+      const holdTx = await recordWithdrawalHold(tx, {
+        userId,
+        points: pointsRequired,
+        redemptionId: created.id,
+        idempotencyKey: `withdrawal:hold:${created.id}`,
+        metadata: { provider, cashValue, type },
+      });
+      await tx.rewardRedemption.update({
+        where: { id: created.id },
+        data: { ledgerTxId: holdTx.id },
+      });
+      return { ...created, ledgerTxId: holdTx.id };
+    }, { isolationLevel: 'Serializable', timeout: 10_000 });
   } catch (err) {
+    if (err.code === 'P2034') {
+      return res.status(409).json({
+        success: false,
+        error: 'CONCURRENT_WITHDRAWAL',
+        message: 'Another withdrawal is in progress. Please try again.',
+      });
+    }
+    if (err.code === 'P2002') {
+      return res.status(409).json({
+        success: false,
+        error: 'DUPLICATE_REQUEST',
+        message: 'A redemption with this idempotency key is already being processed.',
+      });
+    }
     const statusCode = err.statusCode || 500;
-    return res.status(statusCode).json({ success: false, error: err.message, message: err.message });
+    return res.status(statusCode).json({ success: false, error: err.code || err.message, message: err.message });
   }
 
-  // Handle idempotent duplicate — already processed successfully
   if (redemption._idempotent) {
     const { _idempotent, ...responseData } = redemption;
     return res.json(responseData);
   }
 
-  // Phase 2: Call payment provider (outside transaction to avoid long-held locks)
+  if (isQueueEnabled()) {
+    const enqueued = await enqueueRedemptionPayout(redemption.id, {
+      deduplicationId: `redemption-${redemption.id}`,
+    });
+    return res.status(202).json({
+      success: true,
+      queued: enqueued.queued,
+      message: `${cashValue.toLocaleString()} UGX withdrawal queued for processing. You'll be notified when complete.`,
+      redemptionId: redemption.id,
+      transactionRef: redemption.transactionRef,
+      pointsDeducted: pointsRequired,
+      cashValue,
+      provider,
+      status: 'PENDING',
+    });
+  }
+
   const { processMtnPayment, processAirtelPayment } = await import('./paymentController.mjs');
   let paymentResult;
   try {
-    if (provider === 'MTN') {
-      paymentResult = await processMtnPayment({
-        amount: cashValue,
-        phoneNumber,
-        userId,
-        reason: 'DelipuCash reward redemption',
-      });
-    } else {
-      paymentResult = await processAirtelPayment({
-        amount: cashValue,
-        phoneNumber,
-        userId,
-        reason: 'DelipuCash reward redemption',
-      });
-    }
+    paymentResult =
+      provider === 'MTN'
+        ? await processMtnPayment({
+            amount: cashValue,
+            phoneNumber: normalizedPhone.canonical,
+            userId,
+            reason: 'DelipuCash reward redemption',
+            referenceId: redemption.transactionRef,
+          })
+        : await processAirtelPayment({
+            amount: cashValue,
+            phoneNumber: normalizedPhone.canonical,
+            userId,
+            reason: 'DelipuCash reward redemption',
+            referenceId: redemption.transactionRef,
+          });
   } catch (paymentError) {
-    log.error('Payment provider error during redemption', {
-      redemptionId: redemption.id, provider, phone: maskPhone(phoneNumber), error: paymentError.message,
+    log.error('Ambiguous payment provider error during redemption — holding PENDING', {
+      redemptionId: redemption.id,
+      provider,
+      phone: maskPhone(normalizedPhone.canonical),
+      error: paymentError.message,
     });
-    paymentResult = { success: false, reference: null };
+    paymentResult = { success: false, pending: true, reference: redemption.transactionRef };
   }
 
-  // Phase 3: Update record + refund on terminal failure (transactional)
-  // Tri-state: SUCCESS / PENDING (provider still processing) / FAILED
-  // Wrapped in try-catch to prevent "lost transaction" — if Phase 2 succeeds
-  // but Phase 3 DB write fails, we still return success to the user.
-  const isProviderPending = !paymentResult.success && paymentResult.pending === true;
-  const finalStatus = paymentResult.success
-    ? 'SUCCESSFUL'
-    : isProviderPending
-      ? 'PENDING'
-      : 'FAILED';
+  const finalStatus = classifyDisbursementOutcome(paymentResult);
+  const isProviderPending = finalStatus === 'PENDING';
 
+  const heldPoints = redemption.pointsDeducted || pointsRequired;
   try {
     await prisma.$transaction(async (tx) => {
-      await tx.rewardRedemption.update({
-        where: { id: redemption.id },
+      const guarded = await tx.rewardRedemption.updateMany({
+        where: { id: redemption.id, status: 'PENDING' },
         data: {
           status: finalStatus,
-          transactionRef: paymentResult.reference ?? null,
-          errorMessage: paymentResult.success
+          transactionRef: paymentResult?.reference ?? redemption.transactionRef,
+          ledgerTxId: redemption.ledgerTxId ?? null,
+          errorMessage: paymentResult?.success
             ? null
             : isProviderPending
               ? 'Payment is being processed by the provider.'
               : 'Payment provider returned failure.',
-          completedAt: paymentResult.success ? new Date() : null,
+          completedAt: paymentResult?.success ? new Date() : null,
         },
       });
-
-      // Only refund points on terminal FAILED — NOT on PENDING
-      if (!paymentResult.success && !isProviderPending) {
+      if (guarded.count === 1 && finalStatus === 'SUCCESSFUL') {
+        await recordWithdrawalSettlement(tx, {
+          userId,
+          points: heldPoints,
+          redemptionId: redemption.id,
+          transactionRef: paymentResult?.reference ?? redemption.transactionRef,
+        });
+      } else if (guarded.count === 1 && finalStatus === 'FAILED') {
         await tx.appUser.update({
           where: { id: userId },
-          data: { points: { increment: pointsRequired } },
+          data: { points: { increment: heldPoints } },
+        });
+        await recordWithdrawalRelease(tx, {
+          userId,
+          points: heldPoints,
+          redemptionId: redemption.id,
+          reason: 'Payment provider returned definite failure',
         });
       }
     });
   } catch (phase3Error) {
     log.error('CRITICAL: Phase 3 DB update failed', {
-      redemptionId: redemption.id, phase3Error: phase3Error.message,
-      paymentSuccess: paymentResult.success, paymentRef: paymentResult.reference,
+      redemptionId: redemption.id,
+      error: phase3Error.message,
+      paymentSuccess: Boolean(paymentResult?.success),
+      paymentRef: paymentResult?.reference,
     });
 
-    // If payment succeeded but DB update failed, still tell user it worked
-    // The record stays PENDING — admin reconciliation needed
-    if (paymentResult.success) {
+    if (paymentResult?.success) {
       return res.json({
         success: true,
         transactionRef: paymentResult.reference,
@@ -543,50 +640,25 @@ export const redeemRewards = asyncHandler(async (req, res) => {
       });
     }
 
-    // If payment failed AND DB update failed, user's points are already deducted
-    // Attempt standalone refund
-    if (!isProviderPending) {
-      try {
-        await prisma.appUser.update({
-          where: { id: userId },
-          data: { points: { increment: pointsRequired } },
-        });
-      } catch (refundError) {
-        log.error('CRITICAL: Standalone refund also failed — manual reconciliation required', {
-          redemptionId: redemption.id, userId, pointsToRefund: pointsRequired, error: refundError.message,
-        });
-      }
-    }
-
-    // Tailor message based on whether payment is pending or terminal
-    const refundMessage = isProviderPending
-      ? "Payment is still being processed. Your points are on hold — you'll be notified of the outcome."
-      : 'Payment processing failed. Your points have been refunded.';
-
     return res.status(502).json({
       success: false,
-      error: isProviderPending ? 'PAYMENT_PENDING' : 'PAYMENT_PROCESSING_FAILED',
-      message: refundMessage,
+      error: 'PAYMENT_PENDING',
+      message: "Payment is still being reconciled. Your points are on hold — you'll be notified of the outcome.",
     });
   }
 
-  // Notify SSE subscribers about redemption status update
   publishEvent(userId, 'transaction.statusUpdate', {
     transactionId: redemption.id,
     status: finalStatus,
     amount: cashValue,
-  });
+  }).catch(() => {});
 
-  if (paymentResult.success) {
+  if (paymentResult?.success) {
     createNotificationFromTemplateHelper(userId, 'REWARD_REDEEMED', {
       amount: cashValue.toLocaleString(),
-      phoneNumber: maskPhone(phoneNumber),
+      phoneNumber: maskPhone(normalizedPhone.canonical),
     }).catch(() => {});
     checkAndUnlockAchievements(userId).catch(() => {});
-
-    // Referral qualification — first SUCCESSFUL redemption upgrades a PENDING
-    // referral row to QUALIFIED + credits both sides 500pts atomically.
-    // Fire-and-forget: failure here must NEVER fail the user-visible response.
     qualifyReferralOnFirstRedemption(userId, redemption.id).catch((err) =>
       log.warn('Referral qualification skipped', { userId, error: err.message }),
     );
@@ -603,9 +675,9 @@ export const redeemRewards = asyncHandler(async (req, res) => {
   }
 
   if (isProviderPending) {
-    return res.json({
+    return res.status(202).json({
       success: true,
-      transactionRef: paymentResult.reference,
+      transactionRef: paymentResult.reference || redemption.transactionRef,
       message: `${cashValue.toLocaleString()} UGX payment is being processed. You'll be notified when complete.`,
       pointsDeducted: pointsRequired,
       cashValue,
@@ -619,145 +691,189 @@ export const redeemRewards = asyncHandler(async (req, res) => {
     error: 'PAYMENT_FAILED',
     message: 'Payment processing failed. Your points have been refunded.',
   });
-});
+};
 
-// ---------- Referral qualification ----------
-//
-// Called from the redemption success path. If this is the user's FIRST
-// successful redemption AND they were referred by someone, mark the Referral
-// row QUALIFIED and credit both sides their bonus points. Atomic so we never
-// double-credit if the function runs twice from a race.
-async function qualifyReferralOnFirstRedemption(inviteeId, redemptionId) {
+export async function qualifyReferralOnFirstRedemption(inviteeId, redemptionId) {
   const referral = await prisma.referral.findUnique({
     where: { inviteeId },
     select: { id: true, inviterId: true, inviteeId: true, status: true, rewardPoints: true },
   });
   if (!referral || referral.status !== 'PENDING') return;
 
-  // Only qualify on the very first SUCCESSFUL redemption for this user.
   const successfulCount = await prisma.rewardRedemption.count({
     where: { userId: inviteeId, status: 'SUCCESSFUL' },
   });
-  if (successfulCount !== 1) return; // someone else's race already handled it, or not the first
+  if (successfulCount !== 1) return;
 
   const [inviter, invitee] = await Promise.all([
-    prisma.appUser.findUnique({ where: { id: referral.inviterId }, select: { email: true } }),
-    prisma.appUser.findUnique({ where: { id: referral.inviteeId }, select: { email: true } }),
+    prisma.appUser.findUnique({ where: { id: referral.inviterId }, select: { email: true, deletedAt: true } }),
+    prisma.appUser.findUnique({ where: { id: referral.inviteeId }, select: { email: true, deletedAt: true } }),
   ]);
-  if (!inviter || !invitee) return;
+  if (!inviter || inviter.deletedAt || !invitee || invitee.deletedAt) return;
 
   const bonus = referral.rewardPoints || 500;
   try {
-    await prisma.$transaction([
-      prisma.referral.update({
-        where: { id: referral.id },
+    const qualified = await prisma.$transaction(async (tx) => {
+      const updated = await tx.referral.updateMany({
+        where: { id: referral.id, status: 'PENDING' },
         data: { status: 'QUALIFIED', qualifiedAt: new Date(), paidAt: new Date() },
-      }),
-      prisma.appUser.update({
-        where: { id: referral.inviterId },
-        data: { points: { increment: bonus } },
-      }),
-      prisma.appUser.update({
-        where: { id: referral.inviteeId },
-        data: { points: { increment: bonus } },
-      }),
-      prisma.reward.create({
-        data: { userEmail: inviter.email, points: bonus, description: 'referral_qualified' },
-      }),
-      prisma.reward.create({
-        data: { userEmail: invitee.email, points: bonus, description: 'referral_qualified' },
-      }),
-    ]);
-    createNotificationFromTemplateHelper(referral.inviterId, 'REFERRAL_BONUS', { bonus }).catch(() => {});
-    createNotificationFromTemplateHelper(referral.inviteeId, 'REFERRAL_BONUS', { bonus }).catch(() => {});
+      });
+      if (updated.count !== 1) return false;
+      const inviterCredit = await recordPointsCredit(tx, {
+        userId: referral.inviterId,
+        points: bonus,
+        entryType: 'CREDIT_REFERRAL',
+        referenceType: 'Referral',
+        referenceId: referral.id,
+        idempotencyKey: `referral:qualified:inviter:${referral.id}`,
+        description: 'Referral qualified bonus (inviter)',
+      });
+      const inviteeCredit = await recordPointsCredit(tx, {
+        userId: referral.inviteeId,
+        points: bonus,
+        entryType: 'CREDIT_REFERRAL',
+        referenceType: 'Referral',
+        referenceId: referral.id,
+        idempotencyKey: `referral:qualified:invitee:${referral.id}`,
+        description: 'Referral qualified bonus (invitee)',
+      });
+      if (!inviterCredit.replayed) {
+        await tx.appUser.update({ where: { id: referral.inviterId }, data: { points: { increment: bonus } } });
+      }
+      if (!inviteeCredit.replayed) {
+        await tx.appUser.update({ where: { id: referral.inviteeId }, data: { points: { increment: bonus } } });
+      }
+      const rewardRows = [
+        ...(!inviterCredit.replayed ? [{ userEmail: inviter.email, points: bonus, description: 'referral_qualified' }] : []),
+        ...(!inviteeCredit.replayed ? [{ userEmail: invitee.email, points: bonus, description: 'referral_qualified' }] : []),
+      ];
+      if (rewardRows.length > 0) {
+        await tx.reward.createMany({ data: rewardRows });
+      }
+      return true;
+    });
+    if (qualified) {
+      createNotificationFromTemplateHelper(referral.inviterId, 'REFERRAL_BONUS', { bonus }).catch(() => {});
+      createNotificationFromTemplateHelper(referral.inviteeId, 'REFERRAL_BONUS', { bonus }).catch(() => {});
+    }
   } catch (err) {
     log.warn('Referral qualify transaction failed', { redemptionId, inviteeId, error: err.message });
   }
 }
 
-// ---------- MoMo phone-ownership OTP (per phone per user) ----------
-//
-// POST /api/rewards/verify-phone-send  { phoneNumber }
-// POST /api/rewards/verify-phone       { phoneNumber, code }
-//
-// Stores the verified MSISDN in AppUser.verifiedMomoNumbers (JSON array). The
-// withdrawal flow checks this list before allowing the first redemption to a
-// new phone.
-//
-// We reuse the existing 2FA OTP fields (twoFactorCode + twoFactorCodeExpiry)
-// as a transient slot — collision risk is acceptable because both flows are
-// short-lived (3 min) and the user is unlikely to hit them simultaneously.
-import crypto from 'crypto';
-import { send2FACode } from '../lib/emailService.mjs';
-
-function hashCodeForStorage(code) {
-  return crypto.createHash('sha256').update(code).digest('hex');
-}
-
-export const sendPhoneVerificationCode = asyncHandler(async (req, res) => {
+export const sendPhoneVerificationCode = async (req, res) => {
   const userId = req.user?.id;
   if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
-  const { phoneNumber } = req.body || {};
-  const cleanedPhone = String(phoneNumber || '').replace(/[^0-9]/g, '');
-  if (cleanedPhone.length < 9 || cleanedPhone.length > 13) {
-    return res.status(400).json({ success: false, message: 'Invalid phone number' });
+
+  const normalized = normalizeUgandaPhone(req.body?.phoneNumber);
+  if (!normalized) {
+    return res.status(400).json({ success: false, message: 'Invalid Uganda mobile money phone number' });
   }
-
-  const code = crypto.randomInt(100000, 999999).toString();
-  const codeHash = hashCodeForStorage(`momo:${cleanedPhone}:${code}`);
-  const expiry = new Date(Date.now() + 3 * 60 * 1000); // 3 min
-
-  await prisma.appUser.update({
-    where: { id: userId },
-    data: { twoFactorCode: codeHash, twoFactorCodeExpiry: expiry },
-  });
 
   const user = await prisma.appUser.findUnique({
     where: { id: userId },
-    select: { email: true, firstName: true },
+    select: { email: true, firstName: true, twoFactorLockedUntil: true, deletedAt: true },
   });
-  if (user?.email) {
+  if (!user || user.deletedAt) return res.status(404).json({ success: false, message: 'Account not found' });
+  if (user.twoFactorLockedUntil && new Date() < user.twoFactorLockedUntil) {
+    const waitSeconds = Math.ceil((user.twoFactorLockedUntil.getTime() - Date.now()) / 1000);
+    return res.status(429).json({ success: false, message: `Too many attempts. Try again in ${waitSeconds} seconds.` });
+  }
+
+  const code = crypto.randomInt(100000, 1_000_000).toString();
+  const codeHash = hashCodeForStorage(`momo:${normalized.canonical}:${code}`);
+  await prisma.appUser.update({
+    where: { id: userId },
+    data: {
+      twoFactorCode: codeHash,
+      twoFactorCodeExpiry: new Date(Date.now() + 3 * 60 * 1000),
+    },
+  });
+
+  if (user.email) {
     send2FACode(user.email, code, user.firstName || '', 3).catch(() => {});
   }
 
   return res.json({ success: true, message: 'Verification code sent', expiresIn: 180 });
-});
+};
 
-export const verifyPhone = asyncHandler(async (req, res) => {
+export const verifyPhone = async (req, res) => {
   const userId = req.user?.id;
   if (!userId) return res.status(401).json({ success: false, message: 'Unauthorized' });
-  const { phoneNumber, code } = req.body || {};
-  const cleanedPhone = String(phoneNumber || '').replace(/[^0-9]/g, '');
-  if (!code || cleanedPhone.length < 9) {
-    return res.status(400).json({ success: false, message: 'Phone and code required' });
+
+  const normalized = normalizeUgandaPhone(req.body?.phoneNumber);
+  const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+  if (!normalized || !/^\d{6}$/.test(code)) {
+    return res.status(400).json({ success: false, message: 'Valid phone number and 6-digit code required' });
   }
 
   const user = await prisma.appUser.findUnique({
     where: { id: userId },
-    select: { twoFactorCode: true, twoFactorCodeExpiry: true, verifiedMomoNumbers: true },
+    select: {
+      twoFactorCode: true,
+      twoFactorCodeExpiry: true,
+      twoFactorAttempts: true,
+      twoFactorLockedUntil: true,
+      verifiedMomoNumbers: true,
+      deletedAt: true,
+    },
   });
-  if (!user?.twoFactorCode || !user.twoFactorCodeExpiry || user.twoFactorCodeExpiry < new Date()) {
+  if (!user || user.deletedAt) return res.status(404).json({ success: false, message: 'Account not found' });
+
+  if (user.twoFactorLockedUntil && new Date() < user.twoFactorLockedUntil) {
+    const waitSeconds = Math.ceil((user.twoFactorLockedUntil.getTime() - Date.now()) / 1000);
+    return res.status(429).json({ success: false, message: `Too many attempts. Try again in ${waitSeconds} seconds.` });
+  }
+  if (!user.twoFactorCode || !user.twoFactorCodeExpiry || user.twoFactorCodeExpiry < new Date()) {
     return res.status(400).json({ success: false, message: 'Code expired — request a new one.' });
   }
 
-  const expected = hashCodeForStorage(`momo:${cleanedPhone}:${code}`);
+  const expected = hashCodeForStorage(`momo:${normalized.canonical}:${code}`);
   const expectedBuf = Buffer.from(expected, 'hex');
   const storedBuf = Buffer.from(user.twoFactorCode, 'hex');
   if (expectedBuf.length !== storedBuf.length || !crypto.timingSafeEqual(expectedBuf, storedBuf)) {
+    const updated = await prisma.appUser.update({
+      where: { id: userId },
+      data: { twoFactorAttempts: { increment: 1 } },
+      select: { twoFactorAttempts: true },
+    });
+    if (updated.twoFactorAttempts >= MAX_OTP_ATTEMPTS) {
+      await prisma.appUser.update({
+        where: { id: userId },
+        data: {
+          twoFactorLockedUntil: new Date(Date.now() + LOCKOUT_DURATION_MS),
+          twoFactorCode: null,
+          twoFactorCodeExpiry: null,
+        },
+      });
+    }
     return res.status(401).json({ success: false, message: 'Invalid code' });
   }
 
-  const existing = Array.isArray(user.verifiedMomoNumbers) ? user.verifiedMomoNumbers : [];
-  if (!existing.includes(cleanedPhone)) existing.push(cleanedPhone);
+  const existing = Array.isArray(user.verifiedMomoNumbers) ? [...user.verifiedMomoNumbers] : [];
+  if (!existing.includes(normalized.canonical)) existing.push(normalized.canonical);
 
-  await prisma.appUser.update({
-    where: { id: userId },
+  const consumed = await prisma.appUser.updateMany({
+    where: {
+      id: userId,
+      twoFactorCode: user.twoFactorCode,
+      twoFactorCodeExpiry: { gt: new Date() },
+    },
     data: {
       verifiedMomoNumbers: existing,
       twoFactorCode: null,
       twoFactorCodeExpiry: null,
+      twoFactorAttempts: 0,
+      twoFactorLockedUntil: null,
     },
   });
+  if (consumed.count !== 1) {
+    return res.status(400).json({ success: false, message: 'Code already used or expired.' });
+  }
 
-  return res.json({ success: true, message: 'Phone verified', verifiedNumber: maskPhone(cleanedPhone) });
-});
+  return res.json({
+    success: true,
+    message: 'Phone verified',
+    verifiedNumber: maskPhone(normalized.canonical),
+  });
+};

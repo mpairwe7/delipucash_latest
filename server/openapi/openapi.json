@@ -1,0 +1,1617 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "DelipuCash Backend API",
+    "version": "1.0.0",
+    "description": "High-stakes rewards, surveys, videos, ads, double-entry ledger, and Mobile Money payout API."
+  },
+  "servers": [
+    {
+      "url": "https://delipucash-latest.vercel.app",
+      "description": "Production (Vercel)"
+    },
+    {
+      "url": "http://localhost:3000",
+      "description": "Local development"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "HS256 access token carrying active session sid."
+      },
+      "playIntegrity": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Play-Integrity-Token",
+        "description": "Android Play Integrity token paired with single-use X-Play-Integrity-Nonce."
+      },
+      "appleAppAttest": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Apple-Attest-Assertion",
+        "description": "iOS Secure Enclave CBOR assertion paired with X-Apple-Attest-Key-Id, X-Apple-Attest-Client-Data, and X-Apple-Attest-Challenge."
+      },
+      "callbackHmac": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Callback-Signature",
+        "description": "HMAC-SHA256 hex digest over `${timestamp}.${rawBody}` paired with X-Callback-Timestamp."
+      },
+      "qstashSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Upstash-Signature",
+        "description": "Upstash QStash JWT signature verified against raw request body."
+      },
+      "cronBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Vercel Cron secret matched timing-safely against CRON_SECRET."
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": false
+          },
+          "code": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "success",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "SignInRequest": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "format": "email",
+            "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "additionalProperties": false
+      },
+      "SignUpRequest": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "format": "email",
+            "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 128,
+            "pattern": "(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)"
+          },
+          "firstName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "lastName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "phone": {
+            "type": "string",
+            "pattern": "^(?:0(?:7[05678]|39)\\d{7}|256(?:7[05678]|39)\\d{7})$"
+          },
+          "referralCode": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 16
+          }
+        },
+        "required": [
+          "email",
+          "password",
+          "firstName",
+          "lastName"
+        ],
+        "additionalProperties": false
+      },
+      "TwoFactorVerifyRequest": {
+        "type": "object",
+        "properties": {
+          "preAuthToken": {
+            "type": "string",
+            "minLength": 1
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^\\d{6}$"
+          }
+        },
+        "required": [
+          "preAuthToken",
+          "code"
+        ],
+        "additionalProperties": false
+      },
+      "WithdrawalRequest": {
+        "type": "object",
+        "properties": {
+          "pointsToRedeem": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "points": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cashValue": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "MTN",
+              "AIRTEL"
+            ]
+          },
+          "phoneNumber": {
+            "type": "string",
+            "pattern": "^(?:0(?:7[05678]|39)\\d{7}|256(?:7[05678]|39)\\d{7})$"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "CASH",
+              "AIRTIME"
+            ]
+          },
+          "redemptionType": {
+            "type": "string",
+            "enum": [
+              "CASH",
+              "AIRTIME"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "provider",
+          "phoneNumber"
+        ],
+        "additionalProperties": false
+      },
+      "PaymentInitiateRequest": {
+        "type": "object",
+        "properties": {
+          "phoneNumber": {
+            "type": "string",
+            "pattern": "^(?:0(?:7[05678]|39)\\d{7}|256(?:7[05678]|39)\\d{7})$"
+          },
+          "provider": {
+            "type": "string",
+            "enum": [
+              "MTN",
+              "AIRTEL"
+            ]
+          },
+          "subscriptionType": {
+            "type": "string",
+            "enum": [
+              "WEEKLY",
+              "MONTHLY"
+            ]
+          }
+        },
+        "required": [
+          "phoneNumber",
+          "provider",
+          "subscriptionType"
+        ],
+        "additionalProperties": false
+      },
+      "LedgerEntry": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "DEBIT",
+              "CREDIT"
+            ]
+          },
+          "amount": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+          },
+          "entryType": {
+            "type": "string",
+            "enum": [
+              "CREDIT_SURVEY",
+              "CREDIT_QUESTION",
+              "CREDIT_DAILY_REWARD",
+              "CREDIT_REWARD_QUESTION",
+              "CREDIT_REFERRAL",
+              "CREDIT_ADMIN",
+              "HOLD_WITHDRAWAL",
+              "SETTLE_WITHDRAWAL",
+              "RELEASE_WITHDRAWAL",
+              "INSTANT_PAYOUT_RECORD",
+              "ADJUSTMENT"
+            ]
+          },
+          "referenceType": {
+            "type": "string"
+          },
+          "referenceId": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transactionId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "id",
+          "direction",
+          "amount",
+          "createdAt",
+          "entryType",
+          "referenceType",
+          "referenceId",
+          "description",
+          "transactionId"
+        ],
+        "additionalProperties": false
+      },
+      "LedgerReconcileReport": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": true
+          },
+          "balanced": {
+            "type": "boolean"
+          },
+          "globalBalanced": {
+            "type": "boolean"
+          },
+          "totalDebits": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "totalCredits": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "totalAccounts": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "accountsChecked": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "discrepancies": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "userId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                },
+                "accountCode": {
+                  "type": "string"
+                },
+                "ledgerBalance": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "cachedPoints": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "delta": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "negativeBalance": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "userId",
+                "accountCode",
+                "ledgerBalance",
+                "cachedPoints",
+                "delta"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "success",
+          "balanced",
+          "globalBalanced",
+          "totalDebits",
+          "totalCredits",
+          "totalAccounts",
+          "accountsChecked",
+          "truncated",
+          "discrepancies"
+        ],
+        "additionalProperties": false
+      },
+      "AppleAttestRegisterRequest": {
+        "type": "object",
+        "properties": {
+          "keyId": {
+            "type": "string",
+            "minLength": 40,
+            "maxLength": 128
+          },
+          "attestationObject": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 32768
+          },
+          "challenge": {
+            "type": "string",
+            "minLength": 20,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "keyId",
+          "attestationObject",
+          "challenge"
+        ],
+        "additionalProperties": false
+      },
+      "InternalPayoutJobRequest": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "REDEMPTION",
+              "INSTANT_WINNER"
+            ]
+          },
+          "targetId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "required": [
+          "kind",
+          "targetId"
+        ],
+        "additionalProperties": false
+      },
+      "RewardQuestionCreateRequest": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "options": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "correctAnswer": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rewardAmount": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 1000000
+          },
+          "isInstantReward": {
+            "type": "boolean"
+          },
+          "maxWinners": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        },
+        "required": [
+          "text",
+          "options",
+          "correctAnswer",
+          "rewardAmount"
+        ],
+        "additionalProperties": false
+      },
+      "SurveySubmitRequest": {
+        "type": "object",
+        "properties": {
+          "responses": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "responses"
+        ],
+        "additionalProperties": false
+      },
+      "VideoCreateRequest": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 5000
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "AdCreateRequest": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "targetUrl": {
+            "type": "string",
+            "maxLength": 2048
+          },
+          "pricingModel": {
+            "type": "string",
+            "enum": [
+              "cpm",
+              "cpc",
+              "cpa",
+              "flat"
+            ]
+          },
+          "totalBudget": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "bidAmount": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "title",
+          "pricingModel",
+          "totalBudget",
+          "bidAmount"
+        ],
+        "additionalProperties": false
+      },
+      "R2PresignUploadRequest": {
+        "type": "object",
+        "properties": {
+          "fileName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "mimeType": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "video",
+              "thumbnail"
+            ]
+          },
+          "fileSize": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "fileName",
+          "mimeType"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Liveness probe",
+        "responses": {
+          "200": {
+            "description": "Service alive"
+          }
+        }
+      }
+    },
+    "/api/health/ready": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Readiness probe including PostgreSQL latency check",
+        "responses": {
+          "200": {
+            "description": "Ready"
+          },
+          "503": {
+            "description": "Database unavailable"
+          }
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "tags": [
+          "Meta"
+        ],
+        "summary": "OpenAPI 3.1.0 contract (admin-gated in production unless ENABLE_OPENAPI_SPEC=true)",
+        "responses": {
+          "200": {
+            "description": "OpenAPI JSON document"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/signup": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Register user account with optional referral code",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignUpRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Registered with access/refresh token pair"
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/signin": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Sign in (returns preAuthToken when 2FA is enabled)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token pair or twoFactorRequired + preAuthToken"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/two-factor/verify-login": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Complete 2FA login with preAuthToken and 6-digit OTP",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TwoFactorVerifyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token pair issued"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/delete-account": {
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "Schedule soft deletion (returns 409 PENDING_WITHDRAWAL while withdrawals are pending)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Scheduled for deletion"
+          },
+          "409": {
+            "description": "Pending withdrawal blocks deletion"
+          }
+        }
+      }
+    },
+    "/api/payments/initiate": {
+      "post": {
+        "tags": [
+          "Payments"
+        ],
+        "summary": "Initiate Mobile Money subscription collection",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaymentInitiateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Collection succeeded"
+          },
+          "202": {
+            "description": "Collection pending"
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/payments/withdraw": {
+      "post": {
+        "tags": [
+          "Payments"
+        ],
+        "summary": "Redeem points for MoMo payout (Play Integrity on Android, App Attest on iOS)",
+        "security": [
+          {
+            "bearerAuth": [],
+            "playIntegrity": []
+          },
+          {
+            "bearerAuth": [],
+            "appleAppAttest": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Withdrawal settled"
+          },
+          "202": {
+            "description": "Withdrawal queued via QStash or pending provider confirmation"
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Concurrent or duplicate withdrawal"
+          }
+        }
+      }
+    },
+    "/api/payments/disburse": {
+      "post": {
+        "tags": [
+          "Payments"
+        ],
+        "summary": "Admin-only direct disbursement (requires UUID X-Idempotency-Key when supplied)",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Disbursed"
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/payments/callback": {
+      "post": {
+        "tags": [
+          "Payments"
+        ],
+        "summary": "MoMo provider webhook callback verified via HMAC-SHA256 over rawBody",
+        "security": [
+          {
+            "callbackHmac": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handled"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Provider re-query failed"
+          }
+        }
+      }
+    },
+    "/api/rewards/redeem": {
+      "post": {
+        "tags": [
+          "Rewards"
+        ],
+        "summary": "Redeem reward points (unified device attestation enforced)",
+        "security": [
+          {
+            "bearerAuth": [],
+            "playIntegrity": []
+          },
+          {
+            "bearerAuth": [],
+            "appleAppAttest": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Settled"
+          },
+          "202": {
+            "description": "Queued/Pending"
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/quiz/redeem": {
+      "post": {
+        "tags": [
+          "Quiz"
+        ],
+        "summary": "Redeem quiz points (unified device attestation enforced)",
+        "security": [
+          {
+            "bearerAuth": [],
+            "playIntegrity": []
+          },
+          {
+            "bearerAuth": [],
+            "appleAppAttest": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Settled"
+          },
+          "202": {
+            "description": "Queued/Pending"
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/quiz/disburse": {
+      "post": {
+        "tags": [
+          "Quiz"
+        ],
+        "summary": "Admin-only quiz disbursement",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Disbursed"
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ledger/me": {
+      "get": {
+        "tags": [
+          "Ledger"
+        ],
+        "summary": "Paginated append-only double-entry ledger entries for authenticated user",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ledger entries list"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ledger/reconcile": {
+      "get": {
+        "tags": [
+          "Ledger"
+        ],
+        "summary": "Admin-only global double-entry balance and cached-points reconciliation report",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reconciliation report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LedgerReconcileReport"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/attestation/challenge": {
+      "get": {
+        "tags": [
+          "Attestation"
+        ],
+        "summary": "Issue single-use App Attest challenge and Play Integrity nonce",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Challenge and nonce issued"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/attestation/apple/register": {
+      "post": {
+        "tags": [
+          "Attestation"
+        ],
+        "summary": "Verify Apple App Attest CBOR attestation object and bind P-256 hardware key",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppleAttestRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Hardware key bound"
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "APPLE_TEAM_ID missing"
+          }
+        }
+      }
+    },
+    "/api/internal/jobs/payout": {
+      "post": {
+        "tags": [
+          "Internal Jobs"
+        ],
+        "summary": "Durable QStash payout worker endpoint",
+        "security": [
+          {
+            "qstashSignature": []
+          },
+          {
+            "cronBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalPayoutJobRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Processed"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/jobs/reconcile-one": {
+      "post": {
+        "tags": [
+          "Internal Jobs"
+        ],
+        "summary": "Durable QStash delayed reconciliation check for a single payout",
+        "security": [
+          {
+            "qstashSignature": []
+          },
+          {
+            "cronBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InternalPayoutJobRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reconciled"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/internal/jobs/reconcile-sweep": {
+      "get": {
+        "tags": [
+          "Internal Jobs"
+        ],
+        "summary": "Scheduled reconciliation sweep (Vercel Cron or QStash)",
+        "security": [
+          {
+            "qstashSignature": []
+          },
+          {
+            "cronBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sweep summary"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Internal Jobs"
+        ],
+        "summary": "Scheduled reconciliation sweep (QStash Schedule)",
+        "security": [
+          {
+            "qstashSignature": []
+          },
+          {
+            "cronBearer": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sweep summary"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/surveys/{surveyId}/responses": {
+      "post": {
+        "tags": [
+          "Surveys"
+        ],
+        "summary": "Submit survey response with atomic maxResponses guard and ledger credit",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SurveySubmitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Submitted"
+          },
+          "409": {
+            "description": "Already submitted"
+          },
+          "410": {
+            "description": "Survey full or expired"
+          }
+        }
+      }
+    },
+    "/api/reward-questions/create": {
+      "post": {
+        "tags": [
+          "Reward Questions"
+        ],
+        "summary": "Moderator/Admin create reward question",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RewardQuestionCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/r2/presign/upload": {
+      "post": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Generate size-constrained presigned R2 upload URL",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/R2PresignUploadRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Presigned URL generated"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/r2/delete/{key}": {
+      "delete": {
+        "tags": [
+          "Storage"
+        ],
+        "summary": "Delete caller-owned R2 object under allowed media prefixes",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted"
+          },
+          "400": {
+            "description": "Validation error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/login-session": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Deprecated endpoint returning 410 Gone",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "410": {
+            "description": "Endpoint disabled"
+          }
+        }
+      }
+    },
+    "/api/videos": {
+      "post": {
+        "tags": [
+          "Videos"
+        ],
+        "summary": "Create video record",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VideoCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ads": {
+      "post": {
+        "tags": [
+          "Ads"
+        ],
+        "summary": "Create ad campaign",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created"
+          },
+          "401": {
+            "description": "Authentication required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/config/rewards": {
+      "put": {
+        "tags": [
+          "Config"
+        ],
+        "summary": "Admin-only update of reward bounds and exchange ratio",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated"
+          },
+          "403": {
+            "description": "Forbidden / integrity verification failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

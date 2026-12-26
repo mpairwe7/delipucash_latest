@@ -1,8 +1,9 @@
-import { randomUUID } from 'crypto';
+import { randomUUID } from 'node:crypto';
 import prisma from '../lib/prisma.mjs';
-import asyncHandler from 'express-async-handler';
 import { getSignedDownloadUrl, URL_EXPIRY } from '../lib/r2.mjs';
 import { getStore, mediaCacheMaxMs } from '../lib/memoryCache.mjs';
+import { serializeJsonSafe } from '../lib/jsonSafe.ts';
+import { isSafeHttpUrl, isValidUuid } from '../lib/validation.ts';
 
 // In-process cache for the public ad feed. The response is fully global (no
 // per-user state), so it is safe to cache by query params. 5 min TTL — well
@@ -21,8 +22,8 @@ async function signAdUrls(ad) {
     ad.r2VideoKey
       ? getSignedDownloadUrl(ad.r2VideoKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
       : Promise.resolve(ad.videoUrl),
-    ad.thumbnailUrl && ad.r2ImageKey
-      ? getSignedDownloadUrl(ad.r2ImageKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
+    ad.r2ThumbnailKey
+      ? getSignedDownloadUrl(ad.r2ThumbnailKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
       : Promise.resolve(ad.thumbnailUrl),
   ]);
   return { imageUrl, videoUrl, thumbnailUrl };
@@ -32,19 +33,7 @@ async function signAdUrls(ad) {
 // HELPER: Serialize BigInt values for JSON response
 // ============================================================================
 
-function serializeBigInt(obj) {
-  if (obj === null || obj === undefined) return obj;
-  if (typeof obj === 'bigint') return obj.toString();
-  if (Array.isArray(obj)) return obj.map(serializeBigInt);
-  if (typeof obj === 'object') {
-    const result = {};
-    for (const key in obj) {
-      result[key] = serializeBigInt(obj[key]);
-    }
-    return result;
-  }
-  return obj;
-}
+const serializeBigInt = serializeJsonSafe;
 
 // ============================================================================
 // CONSTANTS - Industry Standard Ad Configuration
@@ -69,10 +58,6 @@ const UPDATABLE_AD_FIELDS = new Set([
   'type', 'placement', 'sponsored', 'startDate', 'endDate', 'priority', 'frequency',
   'callToAction', 'pricingModel', 'totalBudget', 'bidAmount', 'dailyBudgetLimit',
   'targetAgeRanges', 'targetGender', 'targetLocations', 'targetInterests', 'enableRetargeting',
-  // R2 media metadata (set when media is replaced)
-  'r2ImageKey', 'r2VideoKey', 'r2ThumbnailKey', 'r2ImageEtag', 'r2VideoEtag', 'r2ThumbnailEtag',
-  'imageMimeType', 'videoMimeType', 'thumbnailMimeType', 'imageSizeBytes', 'videoSizeBytes',
-  'thumbnailSizeBytes', 'storageProvider',
 ]);
 
 /**
@@ -236,10 +221,13 @@ async function recordBillableEvent(adId, { counterField, computeCost, eventModel
 // CREATE AD - Enhanced with industry-standard fields
 // ============================================================================
 
-export const createAd = asyncHandler(async (req, res) => {
+export const createAd = async (req, res) => {
     try {
-      const { 
-        // Basic Info
+      const userId = req.user?.id;
+      if (!userId) {
+        return res.status(401).json({ success: false, message: 'Authentication required' });
+      }
+      const {
         title,
         description,
         headline,
@@ -247,35 +235,24 @@ export const createAd = asyncHandler(async (req, res) => {
         videoUrl,
         thumbnailUrl,
         targetUrl,
-        type = "regular",
-        placement = "feed",
+        type = 'regular',
+        placement = 'feed',
         sponsored = false,
         isActive = true,
         startDate,
         endDate,
-        userId,
-        
-        // Call-to-Action
-        callToAction = "learn_more",
-        
-        // Budget & Bidding
-        pricingModel = "cpm",
+        callToAction = 'learn_more',
+        pricingModel = 'cpm',
         totalBudget = 0,
         bidAmount = 0,
         dailyBudgetLimit,
-        
-        // Targeting
-        targetAgeRanges = ["18-24", "25-34"],
-        targetGender = "all",
+        targetAgeRanges = ['18-24', '25-34'],
+        targetGender = 'all',
         targetLocations = [],
         targetInterests = [],
         enableRetargeting = false,
-        
-        // Advanced
         priority = 5,
         frequency,
-        
-        // R2 Storage Metadata (Cloudflare R2 / S3-compatible)
         r2ImageKey,
         r2VideoKey,
         r2ThumbnailKey,
@@ -288,19 +265,19 @@ export const createAd = asyncHandler(async (req, res) => {
         imageSizeBytes,
         videoSizeBytes,
         thumbnailSizeBytes,
-        storageProvider = "r2",
-      } = req.body;
-  
-      console.log("Creating ad campaign with data:", req.body);
-  
-      // ========== VALIDATION ==========
-      
-      // Required fields
-      if (!title || !description || !userId) {
-        return res.status(400).json({ 
+        storageProvider = 'r2',
+      } = req.body || {};
+
+      if (!title || !description) {
+        return res.status(400).json({
           success: false,
-          message: "Title, description and userId are required" 
+          message: 'Title and description are required',
         });
+      }
+      for (const [label, url] of [['imageUrl', imageUrl], ['videoUrl', videoUrl], ['thumbnailUrl', thumbnailUrl], ['targetUrl', targetUrl]]) {
+        if (url && !isSafeHttpUrl(url)) {
+          return res.status(400).json({ success: false, message: `${label} must be a valid http(s) URL` });
+        }
       }
   
       // Media validation
@@ -452,6 +429,7 @@ export const createAd = asyncHandler(async (req, res) => {
         placement
       });
   
+      adsCache.clear();
       res.status(201).json({
         success: true,
         message: "Ad campaign created successfully. Pending review.",
@@ -460,18 +438,11 @@ export const createAd = asyncHandler(async (req, res) => {
           estimatedReach
         })
       });
-      
-      console.log("Ad campaign created:", ad.id);
-  
     } catch (error) {
       console.error("Error creating ad:", error);
-      res.status(500).json({ 
-        success: false,
-        message: "Something went wrong",
-        error: error.message 
-      });
+      res.status(500).json({ success: false, message: "Something went wrong" });
     }
-  });
+  };
 
 // ============================================================================
 // HELPER FUNCTIONS
@@ -528,7 +499,7 @@ function calculateEstimatedReach({ targetAgeRanges, targetGender, targetLocation
 // ============================================================================
 
 // Get all ads
-export const getAllAds = asyncHandler(async (req, res) => {
+export const getAllAds = async (req, res) => {
   try {
     const {
       type,
@@ -565,7 +536,7 @@ export const getAllAds = asyncHandler(async (req, res) => {
       ],
       take: parseInt(limit),
       skip: parseInt(offset),
-      include: { user: { select: { firstName: true, lastName: true, email: true } } },
+      include: { user: { select: { firstName: true, lastName: true } } },
     });
 
     // Get total count for pagination
@@ -644,22 +615,25 @@ export const getAllAds = asyncHandler(async (req, res) => {
     };
     adsCache.set(cacheKey, payload, ADS_TTL_MS);
     res.json(payload);
-
   } catch (error) {
     console.error("Error fetching ads:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// Get ads by user
-export const getAdsByUser = asyncHandler(async (req, res) => {
+export const getAdsByUser = async (req, res) => {
   try {
     const { userId } = req.params;
+    if (!isValidUuid(userId)) {
+      return res.status(400).json({ success: false, message: 'Invalid user ID' });
+    }
+    const isPrivileged = req.user?.role === 'ADMIN' || req.user?.role === 'MODERATOR';
+    if (userId !== req.user?.id && !isPrivileged) {
+      return res.status(403).json({ success: false, message: 'Forbidden' });
+    }
     const { status, limit = 20, offset = 0 } = req.query;
+    const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit) || 20)), 100);
+    const safeOffset = Math.max(0, Math.trunc(Number(offset) || 0));
     
     const where = { userId };
     if (status) where.status = status;
@@ -667,46 +641,37 @@ export const getAdsByUser = asyncHandler(async (req, res) => {
     const ads = await prisma.ad.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: parseInt(limit),
-      skip: parseInt(offset),
+      take: safeLimit,
+      skip: safeOffset,
     });
 
     const total = await prisma.ad.count({ where });
 
-    // Format ads with analytics
-    const formattedAds = ads.map(ad => ({
+    const formattedAds = serializeBigInt(ads.map(ad => ({
       ...ad,
       ctr: ad.impressions > 0 ? ((ad.clicks / ad.impressions) * 100).toFixed(2) : 0,
       costPerClick: ad.clicks > 0 ? (ad.amountSpent / ad.clicks).toFixed(2) : 0,
       budgetRemaining: ad.totalBudget - ad.amountSpent,
       budgetUtilization: ad.totalBudget > 0 ? ((ad.amountSpent / ad.totalBudget) * 100).toFixed(1) : 0,
-    }));
+    })));
 
     res.json({
       success: true,
       data: formattedAds,
       pagination: {
         total,
-        limit: parseInt(limit),
-        offset: parseInt(offset),
-        hasMore: parseInt(offset) + parseInt(limit) < total,
+        limit: safeLimit,
+        offset: safeOffset,
+        hasMore: safeOffset + safeLimit < total,
       }
     });
   } catch (error) {
     console.error("Error fetching user ads:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// ============================================================================
-// UPDATE AD - Enhanced with validation
-// ============================================================================
-
-export const updateAd = asyncHandler(async (req, res) => {
+export const updateAd = async (req, res) => {
   try {
     // Only the ad's owner (or an admin/moderator) may update it.
     const ad = await loadOwnedAd(req, res);
@@ -759,174 +724,106 @@ export const updateAd = asyncHandler(async (req, res) => {
 
     updateData.updatedAt = new Date();
 
+    for (const [label, url] of [['imageUrl', updateData.imageUrl], ['videoUrl', updateData.videoUrl], ['thumbnailUrl', updateData.thumbnailUrl], ['targetUrl', updateData.targetUrl]]) {
+      if (url && !isSafeHttpUrl(url)) {
+        return res.status(400).json({ success: false, message: `${label} must be a valid http(s) URL` });
+      }
+    }
+
     const updatedAd = await prisma.ad.update({
       where: { id: ad.id },
       data: updateData
     });
+    adsCache.clear();
 
     res.json({
       success: true,
       message: "Ad updated successfully",
-      data: updatedAd
+      data: serializeBigInt(updatedAd)
     });
-    console.log("Ad updated:", updatedAd.id);
   } catch (error) {
     console.error("Error updating ad:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// ============================================================================
-// ADMIN FUNCTIONS - Approval, Rejection, Status Management
-// ============================================================================
-
-// Approve an ad (Admin only)
-export const approveAd = asyncHandler(async (req, res) => {
+export const approveAd = async (req, res) => {
   try {
     const { adId } = req.params;
-    const { adminUserId } = req.body;
-
     const ad = await prisma.ad.update({
       where: { id: adId },
       data: {
         status: 'approved',
         approvedAt: new Date(),
-        approvedBy: adminUserId,
+        approvedBy: req.user.id,
         rejectionReason: null,
         updatedAt: new Date()
       }
     });
-
-    res.json({
-      success: true,
-      message: "Ad approved successfully",
-      data: ad
-    });
-    console.log("Ad approved:", adId);
+    adsCache.clear();
+    res.json({ success: true, message: "Ad approved successfully", data: serializeBigInt(ad) });
   } catch (error) {
     console.error("Error approving ad:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// Reject an ad (Admin only)
-export const rejectAd = asyncHandler(async (req, res) => {
+export const rejectAd = async (req, res) => {
   try {
     const { adId } = req.params;
     const { reason } = req.body;
-
-    if (!reason) {
-      return res.status(400).json({
-        success: false,
-        message: "Rejection reason is required"
-      });
-    }
-
+    if (!reason) return res.status(400).json({ success: false, message: "Rejection reason is required" });
     const ad = await prisma.ad.update({
       where: { id: adId },
-      data: {
-        status: 'rejected',
-        rejectionReason: reason,
-        isActive: false,
-        updatedAt: new Date()
-      }
+      data: { status: 'rejected', rejectionReason: reason, isActive: false, updatedAt: new Date() }
     });
-
-    res.json({
-      success: true,
-      message: "Ad rejected",
-      data: ad
-    });
-    console.log("Ad rejected:", adId, "Reason:", reason);
+    adsCache.clear();
+    res.json({ success: true, message: "Ad rejected", data: serializeBigInt(ad) });
   } catch (error) {
     console.error("Error rejecting ad:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// Pause an ad campaign
-export const pauseAd = asyncHandler(async (req, res) => {
+export const pauseAd = async (req, res) => {
   try {
-    // Only the ad's owner (or an admin/moderator) may pause it.
     const owned = await loadOwnedAd(req, res);
     if (!owned) return;
-
     const ad = await prisma.ad.update({
       where: { id: owned.id },
-      data: {
-        status: 'paused',
-        isActive: false,
-        updatedAt: new Date()
-      }
+      data: { status: 'paused', isActive: false, updatedAt: new Date() }
     });
-
-    res.json({
-      success: true,
-      message: "Ad campaign paused",
-      data: ad
-    });
+    adsCache.clear();
+    res.json({ success: true, message: "Ad campaign paused", data: serializeBigInt(ad) });
   } catch (error) {
     console.error("Error pausing ad:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// Resume an ad campaign
-export const resumeAd = asyncHandler(async (req, res) => {
+export const resumeAd = async (req, res) => {
   try {
-    // Only the ad's owner (or an admin/moderator) may resume it.
     const ad = await loadOwnedAd(req, res);
     if (!ad) return;
-
-    if (ad.status === 'rejected') {
+    if (ad.status !== 'paused') {
       return res.status(400).json({
         success: false,
-        message: "Cannot resume a rejected ad. Please create a new campaign."
+        message: "Only paused ads can be resumed."
       });
     }
-
     const updatedAd = await prisma.ad.update({
       where: { id: ad.id },
-      data: {
-        status: 'approved',
-        isActive: true,
-        updatedAt: new Date()
-      }
+      data: { status: 'approved', isActive: true, updatedAt: new Date() }
     });
-
-    res.json({
-      success: true,
-      message: "Ad campaign resumed",
-      data: updatedAd
-    });
+    adsCache.clear();
+    res.json({ success: true, message: "Ad campaign resumed", data: serializeBigInt(updatedAd) });
   } catch (error) {
     console.error("Error resuming ad:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// Get pending ads for admin review
-export const getPendingAds = asyncHandler(async (req, res) => {
+export const getPendingAds = async (req, res) => {
   try {
     const { limit = 20, offset = 0 } = req.query;
 
@@ -946,7 +843,7 @@ export const getPendingAds = asyncHandler(async (req, res) => {
 
     res.json({
       success: true,
-      data: ads,
+      data: serializeBigInt(ads),
       pagination: {
         total,
         limit: parseInt(limit),
@@ -956,29 +853,15 @@ export const getPendingAds = asyncHandler(async (req, res) => {
     });
   } catch (error) {
     console.error("Error fetching pending ads:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
 // Get ad analytics
-export const getAdAnalytics = asyncHandler(async (req, res) => {
+export const getAdAnalytics = async (req, res) => {
   try {
-    const { adId } = req.params;
-
-    const ad = await prisma.ad.findUnique({
-      where: { id: adId }
-    });
-
-    if (!ad) {
-      return res.status(404).json({
-        success: false,
-        message: "Ad not found"
-      });
-    }
+    const ad = await loadOwnedAd(req, res);
+    if (!ad) return;
 
     const analytics = {
       id: ad.id,
@@ -1023,70 +906,45 @@ export const getAdAnalytics = asyncHandler(async (req, res) => {
       error: error.message 
     });
   }
-});
+};
 
 // ============================================================================
 // DELETE AD
 // ============================================================================
 
 // Delete an ad
-export const deleteAd = asyncHandler(async (req, res) => {
+export const deleteAd = async (req, res) => {
   try {
-    // Only the ad's owner (or an admin/moderator) may delete it.
     const ad = await loadOwnedAd(req, res);
     if (!ad) return;
-
-    await prisma.ad.delete({
-      where: { id: ad.id }
-    });
-
-    res.json({
-      success: true,
-      message: "Ad deleted successfully"
-    });
-    console.log("Ad deleted:", ad.id);
+    await prisma.ad.delete({ where: { id: ad.id } });
+    adsCache.clear();
+    res.json({ success: true, message: "Ad deleted successfully" });
   } catch (error) {
     console.error("Error deleting ad:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Something went wrong",
-      error: error.message 
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// ============================================================================
-// TRACKING FUNCTIONS - Enhanced with budget tracking
-// ============================================================================
-
-// Track ad view (non-billable — only counts for a live ad)
-export const trackAdView = asyncHandler(async (req, res) => {
+export const trackAdView = async (req, res) => {
   try {
     const { adId } = req.params;
-
+    const now = new Date();
     const result = await prisma.ad.updateMany({
-      where: { id: adId, isActive: true },
-      data: {
-        views: { increment: 1 },
-        lastShown: new Date()
-      }
+      where: { id: adId, ...servableAdWhere(now) },
+      data: { views: { increment: 1 }, lastShown: now }
     });
-
     if (result.count === 0) {
       return res.status(409).json({ success: false, message: "Ad not servable" });
     }
     res.json({ success: true, message: "View tracked" });
   } catch (error) {
     console.error("Error tracking ad view:", error);
-    res.status(500).json({
-      success: false,
-      message: "Something went wrong"
-    });
+    res.status(500).json({ success: false, message: "Something went wrong" });
   }
-});
+};
 
-// Track ad impression (atomic, with CPM budget deduction)
-export const trackAdImpression = asyncHandler(async (req, res) => {
+export const trackAdImpression = async (req, res) => {
   try {
     const { adId } = req.params;
     const outcome = await recordBillableEvent(adId, {
@@ -1105,10 +963,10 @@ export const trackAdImpression = asyncHandler(async (req, res) => {
       message: "Something went wrong"
     });
   }
-});
+};
 
 // Track ad click (atomic, with CPC budget deduction)
-export const trackAdClick = asyncHandler(async (req, res) => {
+export const trackAdClick = async (req, res) => {
   try {
     const { adId } = req.params;
     const outcome = await recordBillableEvent(adId, {
@@ -1127,10 +985,10 @@ export const trackAdClick = asyncHandler(async (req, res) => {
       message: "Something went wrong"
     });
   }
-});
+};
 
 // Track conversion (atomic, with CPA budget deduction)
-export const trackAdConversion = asyncHandler(async (req, res) => {
+export const trackAdConversion = async (req, res) => {
   try {
     const { adId } = req.params;
     const outcome = await recordBillableEvent(adId, {
@@ -1148,65 +1006,4 @@ export const trackAdConversion = asyncHandler(async (req, res) => {
       message: "Something went wrong"
     });
   }
-});
-
-// Track ad interaction (comprehensive tracking)
-export const trackAdInteraction = asyncHandler(async (req, res) => {
-  try {
-    const { adId } = req.params;
-    const {
-      position,
-      index,
-      action,
-      userId,
-      deviceInfo,
-    } = req.body;
-
-    console.log("Tracking ad interaction:", {
-      adId,
-      position,
-      index,
-      action,
-      userId,
-      deviceInfo
-    });
-
-    // Update the ad based on action type
-    let updateData = {};
-    if (action === 'view') {
-      updateData = { views: { increment: 1 } };
-    } else if (action === 'click') {
-      updateData = { clicks: { increment: 1 } };
-    } else if (action === 'impression') {
-      // For impressions, we might want to track differently
-      updateData = { views: { increment: 1 } };
-    }
-
-    // Update the ad
-    const ad = await prisma.ad.update({
-      where: { id: adId },
-      data: updateData
-    });
-
-    // Log the interaction for analytics
-    console.log(`Ad ${action} tracked for ad: ${adId} at position: ${position}`);
-
-    res.json({ 
-      success: true,
-      message: `${action} tracked successfully`,
-      adId,
-      action,
-      position,
-      views: ad.views,
-      clicks: ad.clicks
-    });
-
-  } catch (error) {
-    console.error("Error tracking ad interaction:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Failed to track ad interaction",
-      error: error.message 
-    });
-  }
-});
+};

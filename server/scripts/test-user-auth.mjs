@@ -9,7 +9,6 @@
  */
 
 import prisma from '../lib/prisma.mjs';
-import fetch from 'node-fetch';
 import crypto from 'crypto';
 
 const BASE_URL = process.env.BASE_API_URL || 'http://localhost:3000';

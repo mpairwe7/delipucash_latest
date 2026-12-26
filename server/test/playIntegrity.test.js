@@ -1,9 +1,6 @@
 /**
- * Unit tests for the Play Integrity nonce + middleware shape.
- * Network calls (Google APIs) are intentionally NOT exercised here — those
- * are integration tests that need real credentials.
+ * Unit tests for Play Integrity nonce replay protection and fail-closed middleware.
  */
-
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -24,17 +21,40 @@ test('verifyIntegrityToken returns missing_token without input', async () => {
 });
 
 test('verifyIntegrityToken rejects unknown nonces (replay protection)', async () => {
-  // No env configured; if we DO supply a nonce that isn't in cache, the call
-  // short-circuits before the network attempt. We pass a junk token + a bogus
-  // nonce and expect replayed_or_unknown_nonce because the nonce was never
-  // issued by generateIntegrityNonce.
   const r = await verifyIntegrityToken('junk', { expectedNonce: 'never-issued-nonce' });
-  // If env is configured we'd hit a network path; if not, we'd get not_configured.
-  // Either way, the nonce cache should have rejected this first.
-  assert.notEqual(r.reason, 'not_configured', 'nonce check must run before env check');
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'replayed_or_unknown_nonce');
 });
 
-test('requireIntegrity middleware skips iOS clients', async () => {
+test('verifyIntegrityToken rejects missing nonce in production', async () => {
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const r = await verifyIntegrityToken('some-token');
+    assert.equal(r.ok, false);
+    assert.equal(r.reason, 'missing_nonce');
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+});
+
+test('verifyIntegrityToken rejects empty nonce string', async () => {
+  const r = await verifyIntegrityToken('some-token', { expectedNonce: '' });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'replayed_or_unknown_nonce');
+});
+
+test('verifyIntegrityToken rejects nonce replay after first consumption', async () => {
+  const nonce = await generateIntegrityNonce();
+  const first = await verifyIntegrityToken('tok', { expectedNonce: nonce });
+  // Without Google credentials in test mode, first call consumes nonce and returns not_configured (skipped).
+  assert.equal(first.reason, 'not_configured');
+  const second = await verifyIntegrityToken('tok', { expectedNonce: nonce });
+  assert.equal(second.ok, false);
+  assert.equal(second.reason, 'replayed_or_unknown_nonce');
+});
+
+test('requireIntegrity middleware skips iOS clients when explicitly enabled', async () => {
   const middleware = requireIntegrity({ skipOnIos: true });
   let nextCalled = false;
   await middleware(
@@ -45,20 +65,42 @@ test('requireIntegrity middleware skips iOS clients', async () => {
   assert.equal(nextCalled, true);
 });
 
+test('requireIntegrity defaults closed on iOS when ALLOW_UNVERIFIED_IOS_PAYOUTS is unset', async () => {
+  const prevFlag = process.env.ALLOW_UNVERIFIED_IOS_PAYOUTS;
+  delete process.env.ALLOW_UNVERIFIED_IOS_PAYOUTS;
+  try {
+    const middleware = requireIntegrity();
+    let statusCode = null;
+    let payload = null;
+    let nextCalled = false;
+    await middleware(
+      { get: (h) => (h === 'X-Client-Platform' ? 'expo-react-native-ios' : null) },
+      {
+        status(code) {
+          statusCode = code;
+          return { json(body) { payload = body; } };
+        },
+      },
+      () => { nextCalled = true; },
+    );
+    assert.equal(nextCalled, false);
+    assert.equal(statusCode, 403);
+    assert.equal(payload?.error, 'INTEGRITY_FAILED');
+  } finally {
+    if (prevFlag !== undefined) process.env.ALLOW_UNVERIFIED_IOS_PAYOUTS = prevFlag;
+  }
+});
+
 test('requireIntegrity middleware fails closed when token missing on Android', async () => {
   const middleware = requireIntegrity({ skipOnIos: true });
   let statusCode = null;
   let payload = null;
   await middleware(
-    { get: () => null }, // no headers at all
+    { get: () => null },
     {
       status(code) {
         statusCode = code;
-        return {
-          json(body) {
-            payload = body;
-          },
-        };
+        return { json(body) { payload = body; } };
       },
     },
     () => {},

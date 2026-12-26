@@ -1,30 +1,19 @@
 import prisma from '../lib/prisma.mjs';
-import asyncHandler from 'express-async-handler';
 import { publishEvent } from '../lib/eventBus.mjs';
+import { isValidUuid } from '../lib/validation.ts';
 
-// ============================================================================
-// FOLLOW CREATOR — Creates explicit follow + increments denormalized counters
-// POST /api/follows/:creatorId/follow
-// ============================================================================
-
-export const followCreator = asyncHandler(async (req, res) => {
+export const followCreator = async (req, res) => {
   const userId = req.user.id;
   const { creatorId } = req.params;
+  if (!isValidUuid(creatorId)) return res.status(400).json({ message: 'Invalid creator ID' });
+  if (userId === creatorId) return res.status(400).json({ message: 'Cannot follow yourself' });
 
-  if (userId === creatorId) {
-    return res.status(400).json({ message: 'Cannot follow yourself' });
-  }
-
-  // Verify creator exists
   const creator = await prisma.appUser.findUnique({
     where: { id: creatorId },
-    select: { id: true, firstName: true, lastName: true },
+    select: { id: true, deletedAt: true },
   });
-  if (!creator) {
-    return res.status(404).json({ message: 'Creator not found' });
-  }
+  if (!creator || creator.deletedAt) return res.status(404).json({ message: 'Creator not found' });
 
-  // Check if blocked
   const block = await prisma.userBlock.findFirst({
     where: {
       OR: [
@@ -32,161 +21,103 @@ export const followCreator = asyncHandler(async (req, res) => {
         { blockerId: creatorId, blockedId: userId },
       ],
     },
+    select: { id: true },
   });
-  if (block) {
-    return res.status(403).json({ message: 'Cannot follow a blocked user' });
-  }
+  if (block) return res.status(403).json({ message: 'Cannot follow a blocked user' });
 
-  // Idempotent: check if already following
-  const existing = await prisma.creatorFollow.findUnique({
-    where: { followerId_followingId: { followerId: userId, followingId: creatorId } },
-  });
-  if (existing) {
-    return res.status(200).json({
-      success: true,
-      message: 'Already following',
-      data: { isFollowing: true, followId: existing.id },
+  try {
+    const follow = await prisma.$transaction(async (tx) => {
+      const created = await tx.creatorFollow.create({
+        data: { followerId: userId, followingId: creatorId },
+      });
+      await tx.appUser.update({ where: { id: userId }, data: { followingCount: { increment: 1 } } });
+      await tx.appUser.update({ where: { id: creatorId }, data: { followersCount: { increment: 1 } } });
+      return created;
     });
+
+    publishEvent(creatorId, 'creator.new_follower', { followerId: userId, followId: follow.id }).catch(() => {});
+    return res.status(201).json({
+      success: true,
+      message: 'Followed successfully',
+      data: { isFollowing: true, followId: follow.id },
+    });
+  } catch (err) {
+    if (err.code === 'P2002') {
+      return res.status(200).json({ success: true, message: 'Already following', data: { isFollowing: true } });
+    }
+    throw err;
   }
+};
 
-  // Create follow + increment counters atomically
-  const [follow] = await prisma.$transaction([
-    prisma.creatorFollow.create({
-      data: { followerId: userId, followingId: creatorId },
-    }),
-    prisma.appUser.update({
-      where: { id: userId },
-      data: { followingCount: { increment: 1 } },
-    }),
-    prisma.appUser.update({
-      where: { id: creatorId },
-      data: { followersCount: { increment: 1 } },
-    }),
-  ]);
-
-  // SSE: Notify creator of new follower
-  publishEvent(creatorId, 'creator.new_follower', {
-    followerId: userId,
-    followId: follow.id,
-  }).catch(() => {});
-
-  res.status(201).json({
-    success: true,
-    message: 'Followed successfully',
-    data: { isFollowing: true, followId: follow.id },
-  });
-});
-
-// ============================================================================
-// UNFOLLOW CREATOR — Removes follow + decrements counters
-// DELETE /api/follows/:creatorId/unfollow
-// ============================================================================
-
-export const unfollowCreator = asyncHandler(async (req, res) => {
+export const unfollowCreator = async (req, res) => {
   const userId = req.user.id;
   const { creatorId } = req.params;
+  if (!isValidUuid(creatorId)) return res.status(400).json({ message: 'Invalid creator ID' });
 
-  const existing = await prisma.creatorFollow.findUnique({
-    where: { followerId_followingId: { followerId: userId, followingId: creatorId } },
+  const removed = await prisma.$transaction(async (tx) => {
+    const del = await tx.creatorFollow.deleteMany({
+      where: { followerId: userId, followingId: creatorId },
+    });
+    if (del.count === 0) return false;
+    await tx.appUser.updateMany({
+      where: { id: userId, followingCount: { gt: 0 } },
+      data: { followingCount: { decrement: 1 } },
+    });
+    await tx.appUser.updateMany({
+      where: { id: creatorId, followersCount: { gt: 0 } },
+      data: { followersCount: { decrement: 1 } },
+    });
+    return true;
   });
 
-  if (!existing) {
-    return res.status(200).json({
-      success: true,
-      message: 'Not following',
-      data: { isFollowing: false },
-    });
-  }
-
-  await prisma.$transaction([
-    prisma.creatorFollow.delete({
-      where: { followerId_followingId: { followerId: userId, followingId: creatorId } },
-    }),
-    prisma.appUser.update({
-      where: { id: userId },
-      data: { followingCount: { decrement: 1 } },
-    }),
-    prisma.appUser.update({
-      where: { id: creatorId },
-      data: { followersCount: { decrement: 1 } },
-    }),
-  ]);
-
-  res.json({
+  return res.json({
     success: true,
-    message: 'Unfollowed successfully',
+    message: removed ? 'Unfollowed successfully' : 'Not following',
     data: { isFollowing: false },
   });
-});
+};
 
-// ============================================================================
-// GET FOLLOW STATUS — Check if current user follows a creator
-// GET /api/follows/:creatorId/status
-// ============================================================================
-
-export const getFollowStatus = asyncHandler(async (req, res) => {
-  const userId = req.user.id;
+export const getFollowStatus = async (req, res) => {
   const { creatorId } = req.params;
+  if (!isValidUuid(creatorId)) return res.status(400).json({ message: 'Invalid creator ID' });
 
   const follow = await prisma.creatorFollow.findUnique({
-    where: { followerId_followingId: { followerId: userId, followingId: creatorId } },
+    where: { followerId_followingId: { followerId: req.user.id, followingId: creatorId } },
   });
-
-  res.json({
+  return res.json({
     success: true,
-    data: {
-      isFollowing: !!follow,
-      notificationsEnabled: follow?.notificationsEnabled ?? false,
-    },
+    data: { isFollowing: Boolean(follow), notificationsEnabled: follow?.notificationsEnabled ?? false },
   });
-});
+};
 
-// ============================================================================
-// GET FOLLOW COUNTS — Public follower/following counts
-// GET /api/follows/:userId/counts
-// ============================================================================
-
-export const getFollowCounts = asyncHandler(async (req, res) => {
+export const getFollowCounts = async (req, res) => {
   const { userId } = req.params;
+  if (!isValidUuid(userId)) return res.status(400).json({ message: 'Invalid user ID' });
 
   const user = await prisma.appUser.findUnique({
     where: { id: userId },
     select: { followersCount: true, followingCount: true },
   });
+  if (!user) return res.status(404).json({ message: 'User not found' });
 
-  if (!user) {
-    return res.status(404).json({ message: 'User not found' });
-  }
-
-  res.json({
+  return res.json({
     success: true,
-    data: {
-      followersCount: user.followersCount,
-      followingCount: user.followingCount,
-    },
+    data: { followersCount: user.followersCount, followingCount: user.followingCount },
   });
-});
+};
 
-// ============================================================================
-// GET FOLLOWERS — Paginated list of users who follow a given user
-// GET /api/follows/:userId/followers
-// ============================================================================
-
-export const getFollowers = asyncHandler(async (req, res) => {
+export const getFollowers = async (req, res) => {
   const { userId } = req.params;
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+  if (!isValidUuid(userId)) return res.status(400).json({ message: 'Invalid user ID' });
+  const page = Math.max(1, Math.trunc(Number(req.query.page) || 1));
+  const limit = Math.min(50, Math.max(1, Math.trunc(Number(req.query.limit) || 20)));
   const skip = (page - 1) * limit;
   const authUserId = req.user?.id;
 
   const [followers, total] = await Promise.all([
     prisma.creatorFollow.findMany({
       where: { followingId: userId },
-      include: {
-        follower: {
-          select: { id: true, firstName: true, lastName: true, avatar: true },
-        },
-      },
+      include: { follower: { select: { id: true, firstName: true, lastName: true, avatar: true } } },
       orderBy: { createdAt: 'desc' },
       skip,
       take: limit,
@@ -194,24 +125,19 @@ export const getFollowers = asyncHandler(async (req, res) => {
     prisma.creatorFollow.count({ where: { followingId: userId } }),
   ]);
 
-  // If authed, check which of these followers the current user also follows
   let followingSet = new Set();
-  if (authUserId) {
+  if (authUserId && followers.length > 0) {
     const myFollowing = await prisma.creatorFollow.findMany({
-      where: {
-        followerId: authUserId,
-        followingId: { in: followers.map(f => f.followerId) },
-      },
+      where: { followerId: authUserId, followingId: { in: followers.map((f) => f.followerId) } },
       select: { followingId: true },
     });
-    followingSet = new Set(myFollowing.map(f => f.followingId));
+    followingSet = new Set(myFollowing.map((f) => f.followingId));
   }
 
   const totalPages = Math.ceil(total / limit);
-
-  res.json({
+  return res.json({
     success: true,
-    data: followers.map(f => ({
+    data: followers.map((f) => ({
       id: f.follower.id,
       firstName: f.follower.firstName,
       lastName: f.follower.lastName,
@@ -221,28 +147,20 @@ export const getFollowers = asyncHandler(async (req, res) => {
     })),
     pagination: { page, limit, total, totalPages, hasMore: page < totalPages },
   });
-});
+};
 
-// ============================================================================
-// GET FOLLOWING — Paginated list of users a given user follows
-// GET /api/follows/:userId/following
-// ============================================================================
-
-export const getFollowing = asyncHandler(async (req, res) => {
+export const getFollowing = async (req, res) => {
   const { userId } = req.params;
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+  if (!isValidUuid(userId)) return res.status(400).json({ message: 'Invalid user ID' });
+  const page = Math.max(1, Math.trunc(Number(req.query.page) || 1));
+  const limit = Math.min(50, Math.max(1, Math.trunc(Number(req.query.limit) || 20)));
   const skip = (page - 1) * limit;
   const authUserId = req.user?.id;
 
   const [following, total] = await Promise.all([
     prisma.creatorFollow.findMany({
       where: { followerId: userId },
-      include: {
-        following: {
-          select: { id: true, firstName: true, lastName: true, avatar: true },
-        },
-      },
+      include: { following: { select: { id: true, firstName: true, lastName: true, avatar: true } } },
       orderBy: { createdAt: 'desc' },
       skip,
       take: limit,
@@ -250,24 +168,19 @@ export const getFollowing = asyncHandler(async (req, res) => {
     prisma.creatorFollow.count({ where: { followerId: userId } }),
   ]);
 
-  // If authed, check which the current user also follows
   let followingSet = new Set();
-  if (authUserId) {
+  if (authUserId && following.length > 0) {
     const myFollowing = await prisma.creatorFollow.findMany({
-      where: {
-        followerId: authUserId,
-        followingId: { in: following.map(f => f.followingId) },
-      },
+      where: { followerId: authUserId, followingId: { in: following.map((f) => f.followingId) } },
       select: { followingId: true },
     });
-    followingSet = new Set(myFollowing.map(f => f.followingId));
+    followingSet = new Set(myFollowing.map((f) => f.followingId));
   }
 
   const totalPages = Math.ceil(total / limit);
-
-  res.json({
+  return res.json({
     success: true,
-    data: following.map(f => ({
+    data: following.map((f) => ({
       id: f.following.id,
       firstName: f.following.firstName,
       lastName: f.following.lastName,
@@ -277,106 +190,78 @@ export const getFollowing = asyncHandler(async (req, res) => {
     })),
     pagination: { page, limit, total, totalPages, hasMore: page < totalPages },
   });
-});
+};
 
-// ============================================================================
-// BLOCK USER — Creates block + auto-unfollows both directions
-// POST /api/follows/:userId/block
-// ============================================================================
-
-export const blockUser = asyncHandler(async (req, res) => {
+export const blockUser = async (req, res) => {
   const blockerId = req.user.id;
   const { userId: blockedId } = req.params;
+  if (!isValidUuid(blockedId)) return res.status(400).json({ message: 'Invalid user ID' });
+  if (blockerId === blockedId) return res.status(400).json({ message: 'Cannot block yourself' });
 
-  if (blockerId === blockedId) {
-    return res.status(400).json({ message: 'Cannot block yourself' });
+  const target = await prisma.appUser.findUnique({ where: { id: blockedId }, select: { id: true, deletedAt: true } });
+  if (!target || target.deletedAt) return res.status(404).json({ message: 'User not found' });
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.userBlock.create({ data: { blockerId, blockedId } });
+
+      const delA = await tx.creatorFollow.deleteMany({
+        where: { followerId: blockerId, followingId: blockedId },
+      });
+      if (delA.count > 0) {
+        await tx.appUser.updateMany({
+          where: { id: blockerId, followingCount: { gt: 0 } },
+          data: { followingCount: { decrement: 1 } },
+        });
+        await tx.appUser.updateMany({
+          where: { id: blockedId, followersCount: { gt: 0 } },
+          data: { followersCount: { decrement: 1 } },
+        });
+      }
+
+      const delB = await tx.creatorFollow.deleteMany({
+        where: { followerId: blockedId, followingId: blockerId },
+      });
+      if (delB.count > 0) {
+        await tx.appUser.updateMany({
+          where: { id: blockedId, followingCount: { gt: 0 } },
+          data: { followingCount: { decrement: 1 } },
+        });
+        await tx.appUser.updateMany({
+          where: { id: blockerId, followersCount: { gt: 0 } },
+          data: { followersCount: { decrement: 1 } },
+        });
+      }
+    });
+  } catch (err) {
+    if (err.code === 'P2002') {
+      return res.status(200).json({ success: true, message: 'Already blocked' });
+    }
+    throw err;
   }
 
-  // Check if already blocked
-  const existing = await prisma.userBlock.findUnique({
-    where: { blockerId_blockedId: { blockerId, blockedId } },
-  });
-  if (existing) {
-    return res.status(200).json({ success: true, message: 'Already blocked' });
-  }
+  return res.json({ success: true, message: 'User blocked' });
+};
 
-  // Block + remove follows in both directions atomically
-  const operations = [
-    prisma.userBlock.create({ data: { blockerId, blockedId } }),
-  ];
-
-  // Remove follow: blocker -> blocked
-  const followA = await prisma.creatorFollow.findUnique({
-    where: { followerId_followingId: { followerId: blockerId, followingId: blockedId } },
-  });
-  if (followA) {
-    operations.push(
-      prisma.creatorFollow.delete({ where: { id: followA.id } }),
-      prisma.appUser.update({ where: { id: blockerId }, data: { followingCount: { decrement: 1 } } }),
-      prisma.appUser.update({ where: { id: blockedId }, data: { followersCount: { decrement: 1 } } }),
-    );
-  }
-
-  // Remove follow: blocked -> blocker
-  const followB = await prisma.creatorFollow.findUnique({
-    where: { followerId_followingId: { followerId: blockedId, followingId: blockerId } },
-  });
-  if (followB) {
-    operations.push(
-      prisma.creatorFollow.delete({ where: { id: followB.id } }),
-      prisma.appUser.update({ where: { id: blockedId }, data: { followingCount: { decrement: 1 } } }),
-      prisma.appUser.update({ where: { id: blockerId }, data: { followersCount: { decrement: 1 } } }),
-    );
-  }
-
-  await prisma.$transaction(operations);
-
-  res.json({ success: true, message: 'User blocked' });
-});
-
-// ============================================================================
-// UNBLOCK USER
-// DELETE /api/follows/:userId/unblock
-// ============================================================================
-
-export const unblockUser = asyncHandler(async (req, res) => {
+export const unblockUser = async (req, res) => {
   const blockerId = req.user.id;
   const { userId: blockedId } = req.params;
+  if (!isValidUuid(blockedId)) return res.status(400).json({ message: 'Invalid user ID' });
 
-  const existing = await prisma.userBlock.findUnique({
-    where: { blockerId_blockedId: { blockerId, blockedId } },
-  });
+  const del = await prisma.userBlock.deleteMany({ where: { blockerId, blockedId } });
+  return res.json({ success: true, message: del.count > 0 ? 'User unblocked' : 'Not blocked' });
+};
 
-  if (!existing) {
-    return res.status(200).json({ success: true, message: 'Not blocked' });
-  }
-
-  await prisma.userBlock.delete({
-    where: { blockerId_blockedId: { blockerId, blockedId } },
-  });
-
-  res.json({ success: true, message: 'User unblocked' });
-});
-
-// ============================================================================
-// GET BLOCKED USERS — Paginated list
-// GET /api/follows/blocked
-// ============================================================================
-
-export const getBlockedUsers = asyncHandler(async (req, res) => {
+export const getBlockedUsers = async (req, res) => {
   const userId = req.user.id;
-  const page = Math.max(1, Number(req.query.page) || 1);
-  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+  const page = Math.max(1, Math.trunc(Number(req.query.page) || 1));
+  const limit = Math.min(50, Math.max(1, Math.trunc(Number(req.query.limit) || 20)));
   const skip = (page - 1) * limit;
 
   const [blocks, total] = await Promise.all([
     prisma.userBlock.findMany({
       where: { blockerId: userId },
-      include: {
-        blocked: {
-          select: { id: true, firstName: true, lastName: true, avatar: true },
-        },
-      },
+      include: { blocked: { select: { id: true, firstName: true, lastName: true, avatar: true } } },
       orderBy: { createdAt: 'desc' },
       skip,
       take: limit,
@@ -385,10 +270,9 @@ export const getBlockedUsers = asyncHandler(async (req, res) => {
   ]);
 
   const totalPages = Math.ceil(total / limit);
-
-  res.json({
+  return res.json({
     success: true,
-    data: blocks.map(b => ({
+    data: blocks.map((b) => ({
       id: b.blocked.id,
       firstName: b.blocked.firstName,
       lastName: b.blocked.lastName,
@@ -397,4 +281,4 @@ export const getBlockedUsers = asyncHandler(async (req, res) => {
     })),
     pagination: { page, limit, total, totalPages, hasMore: page < totalPages },
   });
-});
+};

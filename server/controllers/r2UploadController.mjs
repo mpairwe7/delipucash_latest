@@ -19,8 +19,8 @@
  * - Multipart upload for large files
  */
 
-import asyncHandler from 'express-async-handler';
 import prisma from '../lib/prisma.mjs';
+import { isValidUuid } from '../lib/validation.ts';
 import {
   uploadVideo,
   uploadThumbnail,
@@ -35,13 +35,33 @@ import {
   getFileMetadata,
   validateFileType,
   validateFileSize,
+  isSafeR2Key,
+  isValidSessionId,
   STORAGE_PATHS,
   FILE_LIMITS,
 } from '../lib/r2.mjs';
 
-// ============================================================================
-// HELPER: Check user premium status
-// ============================================================================
+function normalizeWildcardKey(rawKey) {
+  if (Array.isArray(rawKey)) return rawKey.join('/');
+  return typeof rawKey === 'string' ? rawKey : '';
+}
+
+function parseSafeDuration(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 86_400) return null;
+  return Math.trunc(n);
+}
+
+function isOwnedStorageKey(key, userId) {
+  if (!isSafeR2Key(key)) return false;
+  return (
+    key.startsWith(`${STORAGE_PATHS.VIDEOS}/${userId}/`) ||
+    key.startsWith(`${STORAGE_PATHS.THUMBNAILS}/${userId}/`) ||
+    key.startsWith(`${STORAGE_PATHS.AVATARS}/${userId}/`) ||
+    key.startsWith(`${STORAGE_PATHS.LIVESTREAMS}/${userId}/`)
+  );
+}
 
 async function getUserPremiumStatus(userId) {
   try {
@@ -49,19 +69,18 @@ async function getUserPremiumStatus(userId) {
       where: { id: userId },
       select: {
         id: true,
+        role: true,
+        deletedAt: true,
         subscriptionStatus: true,
+        videoSubscriptionStatus: true,
       },
     });
-    
-    if (!user) {
-      return { exists: false, isPremium: false };
-    }
-    
-    const isPremium = user.subscriptionStatus === 'ACTIVE';
-    return { exists: true, isPremium };
+    if (!user || user.deletedAt) return { exists: false, isPremium: false, role: 'USER' };
+    const isPremium = user.videoSubscriptionStatus === 'ACTIVE' || user.subscriptionStatus === 'ACTIVE';
+    return { exists: true, isPremium, role: user.role || 'USER' };
   } catch (error) {
     console.error('[R2Controller] Error checking user status:', error);
-    return { exists: false, isPremium: false };
+    return { exists: false, isPremium: false, role: 'USER' };
   }
 }
 
@@ -73,7 +92,7 @@ async function getUserPremiumStatus(userId) {
  * Upload a video file to R2
  * Supports both single file upload and combined video+thumbnail
  */
-export const uploadVideoToR2 = asyncHandler(async (req, res) => {
+export const uploadVideoToR2 = async (req, res) => {
   const startTime = Date.now();
   
   // Get file(s) from request
@@ -174,7 +193,7 @@ export const uploadVideoToR2 = asyncHandler(async (req, res) => {
           videoUrl: videoResult.url,
           thumbnail: thumbnailResult?.url || '',
           userId,
-          duration: duration ? parseInt(duration, 10) : null,
+          duration: parseSafeDuration(duration),
           likes: 0,
           views: 0,
           commentsCount: 0,
@@ -244,46 +263,33 @@ export const uploadVideoToR2 = asyncHandler(async (req, res) => {
       message: error.message || 'Failed to upload video',
     });
   }
-});
-
-// ============================================================================
-// THUMBNAIL UPLOAD
+};
 // ============================================================================
 
 /**
  * Upload a thumbnail image to R2
  * Can be standalone or associated with an existing video
  */
-export const uploadThumbnailToR2 = asyncHandler(async (req, res) => {
+export const uploadThumbnailToR2 = async (req, res) => {
   const thumbnailFile = req.file;
-  
   if (!thumbnailFile) {
-    return res.status(400).json({
-      success: false,
-      error: 'NO_FILE',
-      message: 'No thumbnail file provided',
-    });
+    return res.status(400).json({ success: false, error: 'NO_FILE', message: 'No thumbnail file provided' });
   }
-  
-  const { userId, videoId } = req.body;
-  
+  const userId = req.user?.id;
   if (!userId) {
-    return res.status(400).json({
-      success: false,
-      error: 'MISSING_USER_ID',
-      message: 'User ID is required',
-    });
+    return res.status(401).json({ success: false, error: 'AUTH_REQUIRED', message: 'Authentication required' });
   }
-  
-  // Verify user exists
-  const { exists } = await getUserPremiumStatus(userId);
-  
+  const { videoId } = req.body || {};
+  const { exists, role } = await getUserPremiumStatus(userId);
   if (!exists) {
-    return res.status(404).json({
-      success: false,
-      error: 'USER_NOT_FOUND',
-      message: 'User not found',
-    });
+    return res.status(404).json({ success: false, error: 'USER_NOT_FOUND', message: 'User not found' });
+  }
+  if (videoId) {
+    const video = await prisma.video.findUnique({ where: { id: videoId }, select: { userId: true } });
+    if (!video) return res.status(404).json({ success: false, error: 'VIDEO_NOT_FOUND', message: 'Video not found' });
+    if (video.userId !== userId && role !== 'ADMIN' && role !== 'MODERATOR') {
+      return res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'You do not own this video' });
+    }
   }
   
   try {
@@ -330,25 +336,16 @@ export const uploadThumbnailToR2 = asyncHandler(async (req, res) => {
       message: error.message || 'Failed to upload thumbnail',
     });
   }
-});
+};
 
-// ============================================================================
-// PRESIGNED URL GENERATION
-// ============================================================================
-
-/**
- * Generate a presigned URL for direct upload from client
- * Useful for large files to avoid server memory usage
- */
-export const getPresignedUploadUrl = asyncHandler(async (req, res) => {
-  const { fileName, mimeType, userId, type = 'video', fileSize } = req.body;
-  
-  if (!fileName || !mimeType || !userId) {
-    return res.status(400).json({
-      success: false,
-      error: 'MISSING_PARAMS',
-      message: 'fileName, mimeType, and userId are required',
-    });
+export const getPresignedUploadUrl = async (req, res) => {
+  const { fileName, mimeType, type = 'video', fileSize } = req.body || {};
+  const userId = req.user?.id;
+  if (!userId) {
+    return res.status(401).json({ success: false, error: 'AUTH_REQUIRED', message: 'Authentication required' });
+  }
+  if (!fileName || !mimeType) {
+    return res.status(400).json({ success: false, error: 'MISSING_PARAMS', message: 'fileName and mimeType are required' });
   }
   
   // Verify user and get premium status
@@ -372,10 +369,18 @@ export const getPresignedUploadUrl = asyncHandler(async (req, res) => {
     });
   }
   
-  // Validate file size if provided
-  if (fileSize) {
+  let parsedContentLength;
+  if (fileSize !== undefined && fileSize !== null && fileSize !== '') {
+    parsedContentLength = parseInt(fileSize, 10);
+    if (!Number.isFinite(parsedContentLength) || parsedContentLength <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'INVALID_FILE_SIZE',
+        message: 'fileSize must be a positive integer',
+      });
+    }
     const sizeValidation = validateFileSize(
-      parseInt(fileSize, 10),
+      parsedContentLength,
       type === 'video' ? 'video' : 'thumbnail',
       isPremium
     );
@@ -386,7 +391,7 @@ export const getPresignedUploadUrl = asyncHandler(async (req, res) => {
         error: 'FILE_TOO_LARGE',
         message: sizeValidation.error,
         maxSize: sizeValidation.maxSize,
-        fileSize: parseInt(fileSize, 10),
+        fileSize: parsedContentLength,
         isPremium,
         upgradeRequired: !isPremium && type === 'video',
       });
@@ -397,7 +402,12 @@ export const getPresignedUploadUrl = asyncHandler(async (req, res) => {
     const prefix = type === 'video' ? STORAGE_PATHS.VIDEOS : STORAGE_PATHS.THUMBNAILS;
     const key = generateObjectKey(prefix, fileName, userId);
     
-    const { url } = await getSignedUploadUrl(key, mimeType);
+    const { url } = await getSignedUploadUrl(
+      key,
+      mimeType,
+      undefined,
+      parsedContentLength ? { contentLength: parsedContentLength } : {},
+    );
     
     res.json({
       success: true,
@@ -415,56 +425,39 @@ export const getPresignedUploadUrl = asyncHandler(async (req, res) => {
       message: error.message || 'Failed to generate upload URL',
     });
   }
-});
+};
 
-/**
- * Generate a presigned URL for private content access
- */
-export const getPresignedDownloadUrl = asyncHandler(async (req, res) => {
-  const { key, expiresIn = 3600 } = req.body;
-  
-  if (!key) {
-    return res.status(400).json({
-      success: false,
-      error: 'MISSING_KEY',
-      message: 'Object key is required',
-    });
+export const getPresignedDownloadUrl = async (req, res) => {
+  const { key, expiresIn = 3600 } = req.body || {};
+  const userId = req.user?.id;
+  if (!userId) {
+    return res.status(401).json({ success: false, error: 'AUTH_REQUIRED', message: 'Authentication required' });
   }
-  
+  if (!key || !isSafeR2Key(key)) {
+    return res.status(400).json({ success: false, error: 'INVALID_KEY', message: 'Valid object key is required' });
+  }
+  const safeExpiresIn = Math.min(Math.max(60, Math.trunc(Number(expiresIn) || 3600)), 86400);
+  if (!isOwnedStorageKey(key, userId) && req.user?.role !== 'ADMIN' && req.user?.role !== 'MODERATOR') {
+    const publicVideo = await prisma.video.findFirst({ where: { r2VideoKey: key }, select: { id: true } });
+    const publicThumb = !publicVideo ? await prisma.video.findFirst({ where: { r2ThumbnailKey: key }, select: { id: true } }) : null;
+    if (!publicVideo && !publicThumb) {
+      return res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'Access denied for this object key' });
+    }
+  }
   try {
-    const url = await getSignedDownloadUrl(key, expiresIn);
-    
-    res.json({
-      success: true,
-      url,
-      expiresIn,
-    });
+    const url = await getSignedDownloadUrl(key, safeExpiresIn);
+    return res.json({ success: true, url, expiresIn: safeExpiresIn });
   } catch (error) {
     console.error('[R2Controller] Signed download URL error:', error);
-    
-    res.status(500).json({
-      success: false,
-      error: 'URL_GENERATION_FAILED',
-      message: error.message || 'Failed to generate download URL',
-    });
+    return res.status(500).json({ success: false, error: 'URL_GENERATION_FAILED', message: 'Failed to generate download URL' });
   }
-});
+};
 
-// ============================================================================
-// FINALIZE PRESIGNED VIDEO UPLOAD
-// ============================================================================
-
-/**
- * Finalize a video upload done via presigned URL.
- * Verifies the file exists in R2, then creates the Video DB record.
- */
-export const finalizePresignedVideoUpload = asyncHandler(async (req, res) => {
+export const finalizePresignedVideoUpload = async (req, res) => {
   const {
     r2VideoKey,
-    videoUrl,
     videoMimeType,
     r2ThumbnailKey,
-    thumbnailUrl,
     thumbnailMimeType,
     title,
     description,
@@ -481,16 +474,15 @@ export const finalizePresignedVideoUpload = asyncHandler(async (req, res) => {
     });
   }
 
-  if (!r2VideoKey) {
+  if (!r2VideoKey || !isSafeR2Key(r2VideoKey) || !r2VideoKey.startsWith(`${STORAGE_PATHS.VIDEOS}/${userId}/`)) {
     return res.status(400).json({
       success: false,
-      error: 'MISSING_PARAMS',
-      message: 'r2VideoKey is required',
+      error: 'INVALID_KEY',
+      message: 'Valid user-scoped r2VideoKey is required',
     });
   }
 
-  // Verify user exists
-  const { exists } = await getUserPremiumStatus(userId);
+  const { exists, isPremium } = await getUserPremiumStatus(userId);
   if (!exists) {
     return res.status(404).json({
       success: false,
@@ -544,7 +536,6 @@ export const finalizePresignedVideoUpload = asyncHandler(async (req, res) => {
       });
     }
 
-    // Verify the video file actually exists in R2
     const videoMeta = await getFileMetadata(r2VideoKey);
     if (!videoMeta) {
       return res.status(404).json({
@@ -554,11 +545,23 @@ export const finalizePresignedVideoUpload = asyncHandler(async (req, res) => {
       });
     }
 
-    // Verify thumbnail if key provided
+    const sizeCheck = validateFileSize(videoMeta.size, 'video', isPremium);
+    if (!sizeCheck.valid) {
+      await deleteFile(r2VideoKey).catch(() => {});
+      return res.status(413).json({ success: false, error: 'FILE_TOO_LARGE', message: sizeCheck.error });
+    }
+    const mimeCheck = validateFileType(videoMeta.mimeType, 'video');
+    if (!mimeCheck.valid) {
+      await deleteFile(r2VideoKey).catch(() => {});
+      return res.status(400).json({ success: false, error: 'INVALID_FILE_TYPE', message: mimeCheck.error });
+    }
+
     let thumbnailMeta = null;
     if (r2ThumbnailKey) {
+      if (!isSafeR2Key(r2ThumbnailKey) || !r2ThumbnailKey.startsWith(`${STORAGE_PATHS.THUMBNAILS}/${userId}/`)) {
+        return res.status(400).json({ success: false, error: 'INVALID_KEY', message: 'Invalid r2ThumbnailKey' });
+      }
       thumbnailMeta = await getFileMetadata(r2ThumbnailKey);
-      // Thumbnail missing is non-fatal — proceed without it
       if (!thumbnailMeta) {
         console.warn(`[R2Controller] Thumbnail key ${r2ThumbnailKey} not found in R2, proceeding without`);
       }
@@ -570,10 +573,10 @@ export const finalizePresignedVideoUpload = asyncHandler(async (req, res) => {
         data: {
           title: title || 'Untitled Video',
           description: description || '',
-          videoUrl: videoUrl || getPublicUrl(r2VideoKey),
-          thumbnail: (thumbnailMeta ? (thumbnailUrl || getPublicUrl(r2ThumbnailKey)) : ''),
+          videoUrl: getPublicUrl(r2VideoKey),
+          thumbnail: thumbnailMeta ? getPublicUrl(r2ThumbnailKey) : '',
           userId,
-          duration: duration ? parseInt(duration, 10) : null,
+          duration: parseSafeDuration(duration),
           likes: 0,
           views: 0,
           commentsCount: 0,
@@ -639,17 +642,9 @@ export const finalizePresignedVideoUpload = asyncHandler(async (req, res) => {
       message: error.message || 'Failed to finalize video upload',
     });
   }
-});
+};
 
-// ============================================================================
-// VALIDATE UPLOAD REQUEST
-// ============================================================================
-
-/**
- * Validate an upload request before uploading
- * Check file size and type against user's limits
- */
-export const validateUploadRequest = asyncHandler(async (req, res) => {
+export const validateUploadRequest = async (req, res) => {
   const { userId: bodyUserId, fileSize, mimeType, type = 'video' } = req.body;
   const authUserId = req.user?.id ? String(req.user.id).trim() : '';
   const requestedUserId = bodyUserId ? String(bodyUserId).trim() : '';
@@ -725,92 +720,60 @@ export const validateUploadRequest = asyncHandler(async (req, res) => {
     fileSize: parseInt(fileSize, 10),
     isPremium,
   });
-});
+};
 
-// ============================================================================
-// LIVESTREAM CHUNK UPLOAD
-// ============================================================================
-
-/**
- * Upload a livestream recording chunk
- */
-export const uploadLivestreamChunk = asyncHandler(async (req, res) => {
+export const uploadLivestreamChunk = async (req, res) => {
   const chunkFile = req.file;
-  
   if (!chunkFile) {
-    return res.status(400).json({
-      success: false,
-      error: 'NO_FILE',
-      message: 'No chunk data provided',
-    });
+    return res.status(400).json({ success: false, error: 'NO_FILE', message: 'No chunk data provided' });
   }
-  
-  const { sessionId, chunkIndex, userId } = req.body;
-  
-  if (!sessionId) {
-    return res.status(400).json({
-      success: false,
-      error: 'MISSING_SESSION_ID',
-      message: 'Livestream session ID is required',
-    });
+  const userId = req.user?.id;
+  const { sessionId, chunkIndex } = req.body || {};
+  if (!userId) return res.status(401).json({ success: false, error: 'AUTH_REQUIRED', message: 'Authentication required' });
+  if (!sessionId || !isValidSessionId(sessionId)) {
+    return res.status(400).json({ success: false, error: 'INVALID_SESSION_ID', message: 'Valid livestream session ID is required' });
   }
-  
+  const session = await prisma.livestream.findUnique({ where: { sessionId }, select: { userId: true } });
+  if (!session) return res.status(404).json({ success: false, error: 'SESSION_NOT_FOUND', message: 'Livestream session not found' });
+  if (session.userId !== userId && req.user?.role !== 'ADMIN') {
+    return res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'You do not own this livestream session' });
+  }
   try {
+    const parsedIndex = chunkIndex !== undefined ? parseInt(chunkIndex, 10) : 0;
     const result = await uploadLivestreamRecording(
       chunkFile.buffer,
       sessionId,
-      chunkIndex ? parseInt(chunkIndex, 10) : null,
-      chunkFile.mimetype || 'video/mp4'
+      Number.isInteger(parsedIndex) && parsedIndex >= 0 ? parsedIndex : null,
+      chunkFile.mimetype || 'video/mp4',
     );
-    
-    console.log(`[R2Controller] Livestream chunk uploaded: ${result.key}`);
-    
-    // Update livestream record if it exists
-    if (userId) {
-      await prisma.livestream.updateMany({
-        where: { sessionId },
-        data: {
-          r2RecordingKey: result.key,
-          recordingSizeBytes: {
-            increment: BigInt(chunkFile.size),
-          },
-        },
-      });
-    }
-    
-    res.status(201).json({
+    await prisma.livestream.updateMany({
+      where: { sessionId, userId: session.userId },
+      data: { r2RecordingKey: result.key, recordingSizeBytes: { increment: BigInt(chunkFile.size) } },
+    });
+    return res.status(201).json({
       success: true,
       message: 'Chunk uploaded successfully',
-      chunk: {
-        key: result.key,
-        size: result.size,
-        chunkIndex: chunkIndex ? parseInt(chunkIndex, 10) : 0,
-      },
+      chunk: { key: result.key, size: result.size, chunkIndex: Number.isInteger(parsedIndex) ? parsedIndex : 0 },
     });
   } catch (error) {
     console.error('[R2Controller] Livestream chunk upload error:', error);
-    
-    res.status(500).json({
-      success: false,
-      error: 'UPLOAD_FAILED',
-      message: error.message || 'Failed to upload chunk',
-    });
+    return res.status(500).json({ success: false, error: 'UPLOAD_FAILED', message: 'Failed to upload chunk' });
   }
-});
+};
 
-/**
- * Finalize a livestream recording
- * Combines chunks and creates final video record
- */
-export const finalizeLivestreamRecording = asyncHandler(async (req, res) => {
-  const { sessionId, userId, title, description } = req.body;
-  
-  if (!sessionId || !userId) {
-    return res.status(400).json({
-      success: false,
-      error: 'MISSING_PARAMS',
-      message: 'sessionId and userId are required',
-    });
+export const finalizeLivestreamRecording = async (req, res) => {
+  const userId = req.user?.id;
+  const { sessionId, title, description } = req.body || {};
+  if (!userId) return res.status(401).json({ success: false, error: 'AUTH_REQUIRED', message: 'Authentication required' });
+  if (!sessionId || !isValidSessionId(sessionId)) {
+    return res.status(400).json({ success: false, error: 'INVALID_SESSION_ID', message: 'Valid sessionId is required' });
+  }
+  const existingSession = await prisma.livestream.findUnique({ where: { sessionId }, select: { userId: true } });
+  if (!existingSession) {
+    return res.status(404).json({ success: false, error: 'SESSION_NOT_FOUND', message: 'Livestream session not found' });
+  }
+  if (existingSession.userId !== userId && req.user?.role !== 'ADMIN') {
+    return res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'You do not own this livestream session' });
   }
   
   try {
@@ -888,49 +851,25 @@ export const finalizeLivestreamRecording = asyncHandler(async (req, res) => {
       message: error.message || 'Failed to finalize livestream',
     });
   }
-});
+};
 
-// ============================================================================
-// AD MEDIA UPLOAD
-// ============================================================================
-
-/**
- * Upload ad media (image or video) to R2
- * Supports both images and videos for ad campaigns
- */
-export const uploadAdMediaToR2 = asyncHandler(async (req, res) => {
+export const uploadAdMediaToR2 = async (req, res) => {
   const startTime = Date.now();
-
-  // Get file from request (can be image or video)
   const mediaFile = req.file;
-
   if (!mediaFile) {
-    return res.status(400).json({
-      success: false,
-      error: 'NO_FILE',
-      message: 'No media file provided',
-    });
+    return res.status(400).json({ success: false, error: 'NO_FILE', message: 'No media file provided' });
   }
-
-  const { userId, adId } = req.body;
-
-  if (!userId) {
-    return res.status(400).json({
-      success: false,
-      error: 'MISSING_USER_ID',
-      message: 'User ID is required',
-    });
-  }
-
-  // Verify user exists
-  const { exists, isPremium } = await getUserPremiumStatus(userId);
-
-  if (!exists) {
-    return res.status(404).json({
-      success: false,
-      error: 'USER_NOT_FOUND',
-      message: 'User not found',
-    });
+  const userId = req.user?.id;
+  const { adId } = req.body || {};
+  if (!userId) return res.status(401).json({ success: false, error: 'AUTH_REQUIRED', message: 'Authentication required' });
+  const { exists, isPremium, role } = await getUserPremiumStatus(userId);
+  if (!exists) return res.status(404).json({ success: false, error: 'USER_NOT_FOUND', message: 'User not found' });
+  if (adId) {
+    const ad = await prisma.ad.findUnique({ where: { id: adId }, select: { userId: true } });
+    if (!ad) return res.status(404).json({ success: false, error: 'AD_NOT_FOUND', message: 'Ad not found' });
+    if (ad.userId !== userId && role !== 'ADMIN' && role !== 'MODERATOR') {
+      return res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'You do not own this ad' });
+    }
   }
 
   // Determine if this is an image or video
@@ -989,8 +928,18 @@ export const uploadAdMediaToR2 = asyncHandler(async (req, res) => {
 
     console.log(`[R2Controller] Ad media uploaded to R2: ${result.key}`);
 
-    // If adId is provided, update the ad record with R2 metadata (similar to Video model)
     if (adId) {
+      if (!isValidUuid(adId)) {
+        return res.status(400).json({ success: false, error: 'INVALID_AD_ID', message: 'Invalid adId' });
+      }
+      const ad = await prisma.ad.findUnique({ where: { id: adId }, select: { id: true, userId: true } });
+      if (!ad) {
+        return res.status(404).json({ success: false, error: 'AD_NOT_FOUND', message: 'Ad not found' });
+      }
+      const isPrivileged = req.user?.role === 'ADMIN' || req.user?.role === 'MODERATOR';
+      if (ad.userId !== userId && !isPrivileged) {
+        return res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'You do not own this ad' });
+      }
       const updateData = isVideo
         ? { 
             videoUrl: result.url, 
@@ -1043,63 +992,35 @@ export const uploadAdMediaToR2 = asyncHandler(async (req, res) => {
       message: error.message || 'Failed to upload ad media',
     });
   }
-});
+};
 
-// ============================================================================
-// DELETE VIDEO
-// ============================================================================
-
-/**
- * Delete a video file from R2
- */
-export const deleteVideoFromR2 = asyncHandler(async (req, res) => {
-  const { key } = req.params;
-  
-  if (!key) {
-    return res.status(400).json({
-      success: false,
-      error: 'MISSING_KEY',
-      message: 'Object key is required',
-    });
+export const deleteVideoFromR2 = async (req, res) => {
+  const key = normalizeWildcardKey(req.params.key);
+  const userId = req.user?.id;
+  if (!userId) {
+    return res.status(401).json({ success: false, error: 'AUTH_REQUIRED', message: 'Authentication required' });
   }
-  
+  if (!key || !isSafeR2Key(key)) {
+    return res.status(400).json({ success: false, error: 'INVALID_KEY', message: 'Valid object key is required' });
+  }
+  const isPrivileged = req.user?.role === 'ADMIN' || req.user?.role === 'MODERATOR';
+  if (!isPrivileged && !isOwnedStorageKey(key, userId)) {
+    return res.status(403).json({ success: false, error: 'FORBIDDEN', message: 'You can only delete your own files' });
+  }
   try {
     await deleteFile(key);
-    
-    // Update database record if this is a video
     await prisma.video.updateMany({
-      where: { r2VideoKey: key },
-      data: {
-        videoUrl: '',
-        r2VideoKey: null,
-        processingStatus: 'deleted',
-      },
+      where: isPrivileged ? { r2VideoKey: key } : { r2VideoKey: key, userId },
+      data: { videoUrl: '', r2VideoKey: null, processingStatus: 'deleted' },
     });
-    
-    res.json({
-      success: true,
-      message: 'File deleted successfully',
-    });
+    return res.json({ success: true, message: 'File deleted successfully' });
   } catch (error) {
     console.error('[R2Controller] Delete error:', error);
-    
-    res.status(500).json({
-      success: false,
-      error: 'DELETE_FAILED',
-      message: error.message || 'Failed to delete file',
-    });
+    return res.status(500).json({ success: false, error: 'DELETE_FAILED', message: 'Failed to delete file' });
   }
-});
+};
 
-// ============================================================================
-// AVATAR UPLOAD
-// ============================================================================
-
-/**
- * Upload a user avatar to R2 and update the user record atomically.
- * Uses req.user.id from JWT — avatars are always self-uploads.
- */
-export const uploadAvatarToR2 = asyncHandler(async (req, res) => {
+export const uploadAvatarToR2 = async (req, res) => {
   const avatarFile = req.file;
 
   if (!avatarFile) {
@@ -1168,7 +1089,7 @@ export const uploadAvatarToR2 = asyncHandler(async (req, res) => {
       message: error.message || 'Failed to upload avatar',
     });
   }
-});
+};
 
 export default {
   uploadVideoToR2,

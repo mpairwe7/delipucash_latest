@@ -22,6 +22,8 @@ export class TTLCache {
     this.max = max;
     /** @type {Map<string, { val: any, exp: number }>} */
     this.map = new Map();
+    /** @type {Map<string, Promise<any>>} */
+    this.inFlight = new Map();
   }
 
   get(key) {
@@ -38,6 +40,7 @@ export class TTLCache {
   }
 
   set(key, val, ttlMs) {
+    if (typeof ttlMs !== 'number' || !Number.isFinite(ttlMs) || ttlMs <= 0) return;
     if (this.map.has(key)) this.map.delete(key);
     this.map.set(key, { val, exp: Date.now() + ttlMs });
     while (this.map.size > this.max) {
@@ -97,11 +100,25 @@ export function getStore(namespace, max = 500) {
 export async function cached(store, key, ttlMs, producer) {
   const hit = store.get(key);
   if (hit !== undefined) return hit;
-  const val = await producer();
-  if (val !== undefined && val !== null) {
-    store.set(key, val, ttlMs);
+
+  if (store.inFlight?.has(key)) {
+    return store.inFlight.get(key);
   }
-  return val;
+
+  const promise = (async () => {
+    try {
+      const val = await producer();
+      if (val !== undefined && val !== null) {
+        store.set(key, val, ttlMs);
+      }
+      return val;
+    } finally {
+      store.inFlight?.delete(key);
+    }
+  })();
+
+  store.inFlight?.set(key, promise);
+  return promise;
 }
 
 /**

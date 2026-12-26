@@ -36,6 +36,12 @@ const MILESTONES = [
 // ---------------------------------------------------------------------------
 
 async function fetchAchievementStats(userId, opts = {}) {
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { email: true, deletedAt: true },
+  });
+  if (!user || user.deletedAt) return null;
+
   const [
     surveysCompleted,
     questionsAnswered,
@@ -44,8 +50,8 @@ async function fetchAchievementStats(userId, opts = {}) {
     videosWatched,
   ] = await Promise.all([
     prisma.surveyResponse.count({ where: { userId } }),
-    prisma.questionAttempt.count({ where: { user: { id: userId } } }),
-    prisma.reward.aggregate({ where: { user: { id: userId } }, _sum: { points: true } }),
+    prisma.questionAttempt.count({ where: { userEmail: user.email } }),
+    prisma.reward.aggregate({ where: { userEmail: user.email }, _sum: { points: true } }),
     prisma.rewardRedemption.count({ where: { userId } }),
     prisma.videoEvent.count({ where: { userId, eventType: 'play_3s' } }),
   ]);
@@ -56,31 +62,17 @@ async function fetchAchievementStats(userId, opts = {}) {
     totalEarnings: totalEarningsAgg._sum.points || 0,
     redemptionsCount,
     videosWatched,
-    currentStreak: opts.currentStreak ?? 0, // Caller can pass pre-computed streak
+    currentStreak: opts.currentStreak ?? 0,
   };
 }
 
-// ---------------------------------------------------------------------------
-// Main checker
-// ---------------------------------------------------------------------------
-
-/**
- * Check all milestones for a user and create ACHIEVEMENT notifications
- * for any newly crossed thresholds.
- *
- * @param {string} userId
- * @param {object} [opts]
- * @param {number} [opts.currentStreak] - Pre-computed streak (avoids re-query)
- * @returns {Promise<string[]>} Array of newly unlocked achievement keys
- */
 export async function checkAndUnlockAchievements(userId, opts = {}) {
   const stats = await fetchAchievementStats(userId, opts);
+  if (!stats) return [];
 
-  // Find milestones where threshold is met
   const eligible = MILESTONES.filter((m) => (stats[m.field] ?? 0) >= m.threshold);
   if (eligible.length === 0) return [];
 
-  // Batch-check which achievement notifications already exist for this user
   const existingNotifications = await prisma.notification.findMany({
     where: {
       userId,
@@ -95,21 +87,22 @@ export async function checkAndUnlockAchievements(userId, opts = {}) {
       .filter(Boolean),
   );
 
-  // Create notifications for new achievements only
   const newlyUnlocked = [];
   for (const milestone of eligible) {
     if (existingKeys.has(milestone.key)) continue;
 
-    await createNotificationFromTemplateHelper(userId, 'ACHIEVEMENT', {
-      achievement: milestone.name,
-      achievementKey: milestone.key,
-    }).catch(() => {});
-
-    newlyUnlocked.push(milestone.key);
-  }
-
-  if (newlyUnlocked.length > 0) {
-    console.log(`[achievements] User ${userId} unlocked: ${newlyUnlocked.join(', ')}`);
+    try {
+      const created = await createNotificationFromTemplateHelper(userId, 'ACHIEVEMENT', {
+        achievement: milestone.name,
+        achievementKey: milestone.key,
+      });
+      if (created) {
+        existingKeys.add(milestone.key);
+        newlyUnlocked.push(milestone.key);
+      }
+    } catch {
+      // Do not record achievement as unlocked when notification write fails.
+    }
   }
 
   return newlyUnlocked;

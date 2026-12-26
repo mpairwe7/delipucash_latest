@@ -1,35 +1,24 @@
 /**
  * Phase 2 view-integrity regression tests for videoController.
- *
- * Locks:
- *  - A view logs a deduped VideoViewEvent row + bumps Video.views in ONE transaction;
- *    attribution (userId) comes from the verified token, NOT the request body.
- *  - A duplicate (same viewer, video, kind, UTC day → P2002) is idempotent — the
- *    counter is NOT incremented again, and the endpoint still returns 200.
- *  - Anonymous viewers dedup on the client session id, falling back to an ip+ua hash.
- *  - Completions follow the same dedup with their own kind/counter.
- *  - The views response is slim ({ success, views }) — no signed URLs on the hot path.
- *  - ingestVideoEvents clamps client-controlled sessionId/payload sizes.
  */
-import { test, expect, mock, beforeEach } from 'bun:test';
+import test, { mock, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 
 const txMock = {
-  videoViewEvent: { create: mock(async () => ({})) },
-  video: { update: mock(async () => ({})) },
+  videoViewEvent: { create: mock.fn(async () => ({})) },
+  video: { update: mock.fn(async () => ({})) },
 };
 const prismaMock = {
   video: {
-    findUnique: mock(async () => ({ id: 'vid-1', views: 7 })),
+    findUnique: mock.fn(async () => ({ id: 'vid-1', views: 7 })),
   },
   videoEvent: {
-    createMany: mock(async () => ({ count: 0 })),
+    createMany: mock.fn(async () => ({ count: 0 })),
   },
-  $transaction: mock(async (fn) => fn(txMock)),
+  $transaction: mock.fn(async (fn) => fn(txMock)),
 };
 
-// Only prisma is mocked — see the note in adSecurity.test.js. A partial r2/memoryCache
-// mock would leak (process-global) and drop their other exports for other test files.
-mock.module('../lib/prisma.mjs', () => ({ default: prismaMock }));
+mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
 
 const { incrementVideoViews, recordVideoCompletion, ingestVideoEvents } =
   await import('../controllers/videoController.mjs');
@@ -44,21 +33,17 @@ function makeRes() {
 }
 
 beforeEach(() => {
-  prismaMock.video.findUnique = mock(async () => ({ id: 'vid-1', views: 7 }));
-  prismaMock.videoEvent.createMany = mock(async () => ({ count: 0 }));
-  prismaMock.$transaction = mock(async (fn) => fn(txMock));
-  txMock.videoViewEvent.create = mock(async () => ({}));
-  txMock.video.update = mock(async () => ({}));
+  prismaMock.video.findUnique = mock.fn(async () => ({ id: 'vid-1', views: 7 }));
+  prismaMock.videoEvent.createMany = mock.fn(async () => ({ count: 0 }));
+  prismaMock.$transaction = mock.fn(async (fn) => fn(txMock));
+  txMock.videoViewEvent.create = mock.fn(async () => ({}));
+  txMock.video.update = mock.fn(async () => ({}));
 });
-
-// ---------------------------------------------------------------------------
-// incrementVideoViews — dedup + attribution + slim response
-// ---------------------------------------------------------------------------
 
 test('a first view logs a deduped event row + increments, attributed to the TOKEN user', async () => {
   let eventArgs, updateArgs;
-  txMock.videoViewEvent.create = mock(async (args) => { eventArgs = args; return {}; });
-  txMock.video.update = mock(async (args) => { updateArgs = args; return {}; });
+  txMock.videoViewEvent.create = mock.fn(async (args) => { eventArgs = args; return {}; });
+  txMock.video.update = mock.fn(async (args) => { updateArgs = args; return {}; });
 
   const res = makeRes();
   await incrementVideoViews(
@@ -66,33 +51,31 @@ test('a first view logs a deduped event row + increments, attributed to the TOKE
       params: { id: 'vid-1' },
       body: { sessionId: 'sess-1', userId: 'SPOOFED' },
       user: { id: 'real-user' },
-      headers: { 'user-agent': 'bun-test' },
+      headers: { 'user-agent': 'node-test' },
       ip: '1.2.3.4',
     },
     res, () => {},
   );
 
-  expect(res.statusCode).toBe(200);
-  expect(prismaMock.$transaction.mock.calls.length).toBe(1);
-  expect(eventArgs.data.videoId).toBe('vid-1');
-  expect(eventArgs.data.kind).toBe('view');
-  expect(eventArgs.data.userId).toBe('real-user'); // token, not body.userId === 'SPOOFED'
-  expect(eventArgs.data.viewerKey).toBe('real-user'); // verified user wins the dedup key
-  // dayBucket is UTC midnight
-  expect(eventArgs.data.dayBucket.getUTCHours()).toBe(0);
-  expect(eventArgs.data.dayBucket.getUTCMinutes()).toBe(0);
-  expect(updateArgs.data.views).toEqual({ increment: 1 });
-  // slim response: { success, views } — no signed URLs / full video object
-  expect(res.body.success).toBe(true);
-  expect(res.body.views).toBe(8);
-  expect(res.body.video).toBeUndefined();
+  assert.equal(res.statusCode, 200);
+  assert.equal(prismaMock.$transaction.mock.callCount(), 1);
+  assert.equal(eventArgs.data.videoId, 'vid-1');
+  assert.equal(eventArgs.data.kind, 'view');
+  assert.equal(eventArgs.data.userId, 'real-user');
+  assert.equal(eventArgs.data.viewerKey, 'real-user');
+  assert.equal(eventArgs.data.dayBucket.getUTCHours(), 0);
+  assert.equal(eventArgs.data.dayBucket.getUTCMinutes(), 0);
+  assert.deepEqual(updateArgs.data.views, { increment: 1 });
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.views, 8);
+  assert.equal(res.body.video, undefined);
 });
 
 test('a duplicate view (same viewer/day → P2002) is idempotent — counter NOT incremented', async () => {
-  txMock.videoViewEvent.create = mock(async () => {
+  txMock.videoViewEvent.create = mock.fn(async () => {
     const e = new Error('dup'); e.code = 'P2002'; throw e;
   });
-  const updateSpy = mock(async () => ({}));
+  const updateSpy = mock.fn(async () => ({}));
   txMock.video.update = updateSpy;
 
   const res = makeRes();
@@ -101,14 +84,14 @@ test('a duplicate view (same viewer/day → P2002) is idempotent — counter NOT
     res, () => {},
   );
 
-  expect(res.statusCode).toBe(200);
-  expect(updateSpy.mock.calls.length).toBe(0);
-  expect(res.body.views).toBe(7); // unchanged
+  assert.equal(res.statusCode, 200);
+  assert.equal(updateSpy.mock.callCount(), 0);
+  assert.equal(res.body.views, 7);
 });
 
 test('an anonymous view dedups on the client session id', async () => {
   let eventArgs;
-  txMock.videoViewEvent.create = mock(async (args) => { eventArgs = args; return {}; });
+  txMock.videoViewEvent.create = mock.fn(async (args) => { eventArgs = args; return {}; });
 
   const res = makeRes();
   await incrementVideoViews(
@@ -116,42 +99,38 @@ test('an anonymous view dedups on the client session id', async () => {
     res, () => {},
   );
 
-  expect(eventArgs.data.userId).toBe(null);
-  expect(eventArgs.data.viewerKey).toBe('s:anon-sess');
+  assert.equal(eventArgs.data.userId, null);
+  assert.equal(eventArgs.data.viewerKey, 's:anon-sess');
 });
 
 test('an anonymous view without a session id falls back to an ip+ua hash key', async () => {
   let eventArgs;
-  txMock.videoViewEvent.create = mock(async (args) => { eventArgs = args; return {}; });
+  txMock.videoViewEvent.create = mock.fn(async (args) => { eventArgs = args; return {}; });
 
   const res = makeRes();
   await incrementVideoViews(
-    { params: { id: 'vid-1' }, body: {}, headers: { 'user-agent': 'bun-test' }, ip: '1.2.3.4' },
+    { params: { id: 'vid-1' }, body: {}, headers: { 'user-agent': 'node-test' }, ip: '1.2.3.4' },
     res, () => {},
   );
 
-  expect(eventArgs.data.viewerKey.startsWith('a:')).toBe(true);
-  expect(eventArgs.data.viewerKey.length).toBeGreaterThan(2);
+  assert.equal(eventArgs.data.viewerKey.startsWith('a:'), true);
+  assert.ok(eventArgs.data.viewerKey.length > 2);
 });
 
 test('a missing video returns 404 without recording anything', async () => {
-  prismaMock.video.findUnique = mock(async () => null);
+  prismaMock.video.findUnique = mock.fn(async () => null);
 
   const res = makeRes();
   await incrementVideoViews({ params: { id: 'nope' }, body: {}, headers: {}, ip: '1.2.3.4' }, res, () => {});
 
-  expect(res.statusCode).toBe(404);
-  expect(prismaMock.$transaction.mock.calls.length).toBe(0);
+  assert.equal(res.statusCode, 404);
+  assert.equal(prismaMock.$transaction.mock.callCount(), 0);
 });
-
-// ---------------------------------------------------------------------------
-// recordVideoCompletion — same dedup, its own kind + counter
-// ---------------------------------------------------------------------------
 
 test('a completion logs kind=completion and increments completionsCount', async () => {
   let eventArgs, updateArgs;
-  txMock.videoViewEvent.create = mock(async (args) => { eventArgs = args; return {}; });
-  txMock.video.update = mock(async (args) => { updateArgs = args; return {}; });
+  txMock.videoViewEvent.create = mock.fn(async (args) => { eventArgs = args; return {}; });
+  txMock.video.update = mock.fn(async (args) => { updateArgs = args; return {}; });
 
   const res = makeRes();
   await recordVideoCompletion(
@@ -159,17 +138,18 @@ test('a completion logs kind=completion and increments completionsCount', async 
     res, () => {},
   );
 
-  expect(res.statusCode).toBe(200);
-  expect(eventArgs.data.kind).toBe('completion');
-  expect(updateArgs.data.completionsCount).toEqual({ increment: 1 });
-  expect(res.body).toMatchObject({ success: true, counted: true });
+  assert.equal(res.statusCode, 200);
+  assert.equal(eventArgs.data.kind, 'completion');
+  assert.deepEqual(updateArgs.data.completionsCount, { increment: 1 });
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.counted, true);
 });
 
-test('a repeat completion (feed fires on every loop end) is absorbed by the dedup', async () => {
-  txMock.videoViewEvent.create = mock(async () => {
+test('a repeat completion is absorbed by the dedup', async () => {
+  txMock.videoViewEvent.create = mock.fn(async () => {
     const e = new Error('dup'); e.code = 'P2002'; throw e;
   });
-  const updateSpy = mock(async () => ({}));
+  const updateSpy = mock.fn(async () => ({}));
   txMock.video.update = updateSpy;
 
   const res = makeRes();
@@ -178,18 +158,14 @@ test('a repeat completion (feed fires on every loop end) is absorbed by the dedu
     res, () => {},
   );
 
-  expect(res.statusCode).toBe(200);
-  expect(updateSpy.mock.calls.length).toBe(0);
-  expect(res.body.counted).toBe(false);
+  assert.equal(res.statusCode, 200);
+  assert.equal(updateSpy.mock.callCount(), 0);
+  assert.equal(res.body.counted, false);
 });
-
-// ---------------------------------------------------------------------------
-// ingestVideoEvents — clamps on client-controlled fields
-// ---------------------------------------------------------------------------
 
 test('ingestVideoEvents clamps oversized payloads to {} and long session ids to 128 chars', async () => {
   let captured;
-  prismaMock.videoEvent.createMany = mock(async (args) => { captured = args; return { count: 2 }; });
+  prismaMock.videoEvent.createMany = mock.fn(async (args) => { captured = args; return { count: 2 }; });
 
   const res = makeRes();
   await ingestVideoEvents(
@@ -206,8 +182,9 @@ test('ingestVideoEvents clamps oversized payloads to {} and long session ids to 
     res, () => {},
   );
 
-  expect(res.body).toMatchObject({ success: true, ingested: 2 });
-  expect(captured.data[0].payload).toEqual({}); // oversized → dropped, not rejected
-  expect(captured.data[1].payload).toEqual({ ok: true });
-  expect(captured.data[0].sessionId.length).toBe(128);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.ingested, 2);
+  assert.deepEqual(captured.data[0].payload, {});
+  assert.deepEqual(captured.data[1].payload, { ok: true });
+  assert.equal(captured.data[0].sessionId.length, 128);
 });

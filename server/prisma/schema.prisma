@@ -96,6 +96,16 @@ model AppUser {
   // Last-known device fingerprint for fraud signals
   lastDeviceId             String?
 
+  // Apple App Attest hardware key binding (iOS device attestation)
+  appleAttestKeyId         String?   @unique
+  appleAttestPublicKey     String?
+  appleAttestSignCount     Int       @default(0)
+  appleAttestVerifiedAt    DateTime?
+  appleAttestEnvironment   String?
+
+  livestreams              Livestream[]
+  ledgerAccounts           LedgerAccount[]
+
   @@index([deletedAt])
   @@index([expoPushToken])
 }
@@ -279,6 +289,8 @@ model Livestream {
   
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
+
+  user              AppUser   @relation(fields: [userId], references: [id])
 
   @@index([userId])
   @@index([sessionId])
@@ -618,6 +630,11 @@ model InstantRewardWinner {
   paymentProvider  String?
   phoneNumber      String?
   paidAt           DateTime?
+  attemptCount     Int            @default(0)
+  nextRetryAt      DateTime?
+  lastAttemptAt    DateTime?
+  qstashMessageId  String?
+  ledgerTxId       String?        @db.Uuid
   createdAt        DateTime       @default(now())
   updatedAt        DateTime       @updatedAt
   rewardQuestion   RewardQuestion @relation(fields: [rewardQuestionId], references: [id])
@@ -627,6 +644,7 @@ model InstantRewardWinner {
   @@index([rewardQuestionId])
   @@index([userEmail])
   @@index([paymentStatus])
+  @@index([paymentStatus, nextRetryAt])
 }
 
 model Question {
@@ -678,6 +696,7 @@ model Response {
   likes        ResponseLike[]
   replies      ResponseReply[]
 
+  @@unique([userId, questionId])
   @@index([userId, questionId])
   @@index([userId, createdAt])
   @@index([questionId])
@@ -764,24 +783,32 @@ model Reward {
 }
 
 model RewardRedemption {
-  id             String        @id @default(uuid()) @db.Uuid
-  userId         String        @db.Uuid
-  cashValue      Int
-  provider       String
-  phoneNumber    String
-  type           String
-  status         PaymentStatus @default(PENDING)
-  transactionRef String?
-  idempotencyKey String?       @unique
-  errorMessage   String?
-  requestedAt    DateTime      @default(now())
-  completedAt    DateTime?
-  createdAt      DateTime      @default(now())
-  updatedAt      DateTime      @updatedAt
-  user           AppUser       @relation(fields: [userId], references: [id])
+  id              String        @id @default(uuid()) @db.Uuid
+  userId          String        @db.Uuid
+  cashValue       Int
+  pointsDeducted  Int           @default(0)
+  provider        String
+  phoneNumber     String
+  type            String
+  status          PaymentStatus @default(PENDING)
+  transactionRef  String?
+  idempotencyKey  String?
+  ledgerTxId      String?       @db.Uuid
+  attemptCount    Int           @default(0)
+  nextRetryAt     DateTime?
+  lastAttemptAt   DateTime?
+  qstashMessageId String?
+  errorMessage    String?
+  requestedAt     DateTime      @default(now())
+  completedAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  user            AppUser       @relation(fields: [userId], references: [id])
 
+  @@unique([userId, idempotencyKey])
   @@index([userId, status])
   @@index([status])
+  @@index([status, nextRetryAt])
 }
 
 model Payment {
@@ -790,7 +817,7 @@ model Payment {
   phoneNumber      String
   provider         String
   TransactionId    String           @unique
-  idempotencyKey   String?          @unique
+  idempotencyKey   String?
   status           PaymentStatus    @default(PENDING)
   subscriptionType SubscriptionType
   featureType      FeatureType      @default(SURVEY)
@@ -801,8 +828,10 @@ model Payment {
   userId           String           @db.Uuid
   user             AppUser          @relation(fields: [userId], references: [id])
 
+  @@unique([userId, idempotencyKey])
   @@index([userId, status])
   @@index([userId, featureType, status])
+  @@index([userId, featureType, status, endDate])
 }
 
 model Notification {
@@ -907,12 +936,6 @@ enum SubscriptionStatus {
   PENDING
 }
 
-enum surveysubscriptionStatus {
-  ACTIVE
-  INACTIVE
-  PENDING
-}
-
 enum FeatureType {
   SURVEY
   VIDEO
@@ -975,6 +998,7 @@ model VideoEvent {
   user  AppUser? @relation(fields: [userId], references: [id])
 
   @@index([videoId, eventType])
+  @@index([userId, eventType])
   @@index([userId])
   @@index([sessionId])
   @@index([createdAt])
@@ -1044,4 +1068,102 @@ model SSEEvent {
 
   @@index([userId, seq])
   @@index([createdAt])
+}
+
+enum LedgerAccountType {
+  SYSTEM_TREASURY
+  USER_POINTS
+  ESCROW_WITHDRAWAL
+  BURN_REDEEMED
+}
+
+enum LedgerEntryType {
+  CREDIT_SURVEY
+  CREDIT_QUESTION
+  CREDIT_DAILY_REWARD
+  CREDIT_REWARD_QUESTION
+  CREDIT_REFERRAL
+  CREDIT_ADMIN
+  HOLD_WITHDRAWAL
+  SETTLE_WITHDRAWAL
+  RELEASE_WITHDRAWAL
+  INSTANT_PAYOUT_RECORD
+  ADJUSTMENT
+}
+
+enum PayoutJobKind {
+  REDEMPTION
+  INSTANT_WINNER
+}
+
+enum PayoutJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  DEAD_LETTER
+}
+
+model LedgerAccount {
+  id          String            @id @default(uuid()) @db.Uuid
+  code        String            @unique
+  accountType LedgerAccountType
+  userId      String?           @db.Uuid
+  currency    String            @default("PTS")
+  createdAt   DateTime          @default(now())
+
+  user    AppUser?      @relation(fields: [userId], references: [id])
+  entries LedgerEntry[]
+
+  @@index([userId])
+  @@index([accountType])
+}
+
+model LedgerTransaction {
+  id             String          @id @default(uuid()) @db.Uuid
+  idempotencyKey String          @unique
+  entryType      LedgerEntryType
+  referenceType  String
+  referenceId    String
+  description    String?
+  metadata       Json?
+  createdAt      DateTime        @default(now())
+
+  entries LedgerEntry[]
+
+  @@index([referenceType, referenceId])
+  @@index([entryType, createdAt])
+}
+
+model LedgerEntry {
+  id            String   @id @default(uuid()) @db.Uuid
+  transactionId String   @db.Uuid
+  accountId     String   @db.Uuid
+  direction     String
+  amount        Int
+  createdAt     DateTime @default(now())
+
+  transaction LedgerTransaction @relation(fields: [transactionId], references: [id])
+  account     LedgerAccount     @relation(fields: [accountId], references: [id])
+
+  @@index([accountId, createdAt])
+  @@index([transactionId])
+}
+
+model PayoutJob {
+  id              String          @id @default(uuid()) @db.Uuid
+  kind            PayoutJobKind
+  targetId        String          @db.Uuid
+  status          PayoutJobStatus @default(QUEUED)
+  attempts        Int             @default(0)
+  maxAttempts     Int             @default(5)
+  scheduledFor    DateTime        @default(now())
+  lastAttemptAt   DateTime?
+  completedAt     DateTime?
+  lastError       String?
+  qstashMessageId String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@unique([kind, targetId])
+  @@index([status, scheduledFor])
 }

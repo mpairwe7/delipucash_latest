@@ -1,5 +1,4 @@
 import express from 'express';
-import rateLimit from 'express-rate-limit';
 import {
   addReward,
   getRewardsByUser,
@@ -10,48 +9,28 @@ import {
   sendPhoneVerificationCode,
   verifyPhone,
 } from '../controllers/rewardController.mjs';
-import { verifyToken } from '../utils/verifyUser.mjs';
-import { requireIntegrity, generateIntegrityNonce } from '../lib/playIntegrity.mjs';
+import { verifyToken, requireAdmin } from '../utils/verifyUser.mjs';
+import { generateIntegrityNonce } from '../lib/playIntegrity.mjs';
+import { requireDeviceAttestation } from '../lib/deviceAttestation.ts';
+import {
+  withdrawLimiter,
+  otpSendLimiter,
+  otpVerifyLimiter,
+  statusLimiter,
+} from '../lib/rateLimit.ts';
 
 const router = express.Router();
 
-/** Redemption: 3 requests per minute per IP */
-const redeemLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 3,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Too many redemption requests. Please try again in a minute.' },
-});
-
-/** OTP send: 60-second cooldown to mitigate email spam */
-const otpSendLimiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 1,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { error: 'Please wait a minute before requesting another code.' },
-});
-
-// Static/prefixed routes FIRST to prevent /:phoneNumber from swallowing them
 router.get('/daily', verifyToken, getDailyRewardStatus);
 router.post('/daily', verifyToken, claimDailyReward);
 router.get('/user/:userId', verifyToken, getRewardsByUserId);
-router.post('/add', verifyToken, addReward);
-
-// Play Integrity nonce — client requests this immediately before redemption
-// and includes the resulting integrity token in the redeem call.
-router.get('/integrity-nonce', verifyToken, async (req, res) => {
+router.post('/add', verifyToken, requireAdmin, addReward);
+router.get('/integrity-nonce', verifyToken, statusLimiter, async (_req, res) => {
   res.json({ nonce: await generateIntegrityNonce() });
 });
-
-// MoMo phone verification (gates first-time withdrawals to a new MSISDN)
 router.post('/verify-phone-send', verifyToken, otpSendLimiter, sendPhoneVerificationCode);
-router.post('/verify-phone', verifyToken, verifyPhone);
-
-// Redemption: rate-limit + JWT + Play Integrity (Android) before the controller.
-router.post('/redeem', redeemLimiter, verifyToken, requireIntegrity(), redeemRewards);
-
+router.post('/verify-phone', verifyToken, otpVerifyLimiter, verifyPhone);
+router.post('/redeem', verifyToken, withdrawLimiter, requireDeviceAttestation(), redeemRewards);
 router.get('/:phoneNumber', verifyToken, getRewardsByUser);
 
 export default router;

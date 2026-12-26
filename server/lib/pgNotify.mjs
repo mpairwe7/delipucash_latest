@@ -44,7 +44,8 @@ const subscribers = new Map();
 /** @type {pg.Client | null} */
 let listenerClient = null;
 let isConnected = false;
-let isConnecting = false; // Mutex guard to prevent concurrent initListener calls
+let isConnecting = false;
+let isShuttingDown = false;
 let reconnectTimer = null;
 let reconnectAttempts = 0;
 
@@ -56,7 +57,7 @@ let reconnectAttempts = 0;
  * Uses an isConnecting mutex to prevent concurrent connection attempts.
  */
 export async function initListener() {
-  if (isConnected || isConnecting) return;
+  if (isConnected || isConnecting || isShuttingDown) return;
 
   if (!DIRECT_URL) {
     console.warn('[PgNotify] No DIRECT_DATABASE_URL — LISTEN/NOTIFY disabled, SSE falls back to polling');
@@ -90,6 +91,12 @@ export async function initListener() {
     listenerClient.on('notification', handleNotification);
 
     await listenerClient.connect();
+    if (isShuttingDown) {
+      listenerClient.removeAllListeners();
+      Promise.resolve(listenerClient.end()).catch(() => {});
+      listenerClient = null;
+      return;
+    }
 
     await listenerClient.query(`LISTEN ${CHANNEL_SSE_EVENTS}`);
     await listenerClient.query(`LISTEN ${CHANNEL_DB_CHANGES}`);
@@ -99,10 +106,9 @@ export async function initListener() {
     console.log(`[PgNotify] LISTEN active on channels: ${CHANNEL_SSE_EVENTS}, ${CHANNEL_DB_CHANGES}`);
   } catch (error) {
     console.error('[PgNotify] Failed to connect:', error.message);
-    // Clean up partially-initialized client to prevent connection leak
     if (listenerClient) {
       listenerClient.removeAllListeners();
-      try { listenerClient.end(); } catch { /* ignore */ }
+      Promise.resolve(listenerClient.end()).catch(() => {});
       listenerClient = null;
     }
     scheduleReconnect();
@@ -169,6 +175,7 @@ export function getUniqueUserCount() {
  * Graceful shutdown. Call on process exit / SIGTERM.
  */
 export async function shutdownListener() {
+  isShuttingDown = true;
   isConnected = false;
   isConnecting = false;
 
@@ -239,9 +246,8 @@ function handleDisconnect() {
   isConnected = false;
 
   if (listenerClient) {
-    // Remove listeners FIRST to prevent re-entrant calls from 'end' after 'error'
     listenerClient.removeAllListeners();
-    try { listenerClient.end(); } catch { /* ignore */ }
+    Promise.resolve(listenerClient.end()).catch(() => {});
     listenerClient = null;
   }
 
@@ -253,7 +259,7 @@ function handleDisconnect() {
  * Jitter prevents thundering herd when multiple instances reconnect simultaneously.
  */
 function scheduleReconnect() {
-  if (reconnectTimer) return;
+  if (reconnectTimer || isShuttingDown) return;
 
   if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
     console.error(`[PgNotify] Max reconnect attempts (${MAX_RECONNECT_ATTEMPTS}) reached — LISTEN permanently disabled. Restart server to retry.`);
@@ -272,6 +278,7 @@ function scheduleReconnect() {
 
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    await initListener();
+    if (!isShuttingDown) await initListener();
   }, delay);
+  reconnectTimer.unref?.();
 }

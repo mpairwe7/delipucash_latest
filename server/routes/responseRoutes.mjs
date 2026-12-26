@@ -1,27 +1,19 @@
 import express from 'express';
-import { 
-  likeResponse, 
-  dislikeResponse, 
-  submitReply, 
+import {
+  likeResponse,
+  dislikeResponse,
+  submitReply,
   getRepliesForResponse,
-  getResponseWithCounts 
+  getResponseWithCounts,
 } from '../controllers/responseController.mjs';
+import { verifyToken, softAuth } from '../utils/verifyUser.mjs';
 
 const router = express.Router();
 
-// Like/Unlike a response
-router.post('/:responseId/like', likeResponse);
-
-// Dislike/Remove dislike from a response
-router.post('/:responseId/dislike', dislikeResponse);
-
-// Submit a reply to a response
-router.post('/:responseId/replies', submitReply);
-
-// Get all replies for a response
-router.get('/:responseId/replies', getRepliesForResponse);
-
-// Get response with counts and user status
-router.get('/:responseId', getResponseWithCounts);
+router.post('/:responseId/like', verifyToken, likeResponse);
+router.post('/:responseId/dislike', verifyToken, dislikeResponse);
+router.post('/:responseId/replies', verifyToken, submitReply);
+router.get('/:responseId/replies', softAuth, getRepliesForResponse);
+router.get('/:responseId', softAuth, getResponseWithCounts);
 
 export default router;

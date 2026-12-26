@@ -1,22 +1,14 @@
-/**
- * Reward Configuration Helper
- *
- * Reads the AppConfig singleton and caches it in-memory for 1 minute.
- * Provides conversion helpers between points and UGX using integer
- * numerator/denominator to avoid floating-point precision issues.
- */
-
 import prisma from './prisma.mjs';
+import { redisEnabled, rGet, rSet, rDel } from './redis.mjs';
+import { createLogger } from './logger.ts';
 
-// ---------------------------------------------------------------------------
-// In-memory cache (1-minute TTL)
-// ---------------------------------------------------------------------------
+const log = createLogger('reward-config');
 
 let cachedConfig = null;
 let cacheTimestamp = 0;
 const CACHE_TTL_MS = 60_000;
+const REDIS_KEY = 'cfg:reward';
 
-/** Fallback defaults matching the Prisma schema defaults */
 const DEFAULTS = {
   surveyCompletionPoints: 10,
   pointsToCashNumerator: 2000,
@@ -27,49 +19,95 @@ const DEFAULTS = {
   referralBonusPoints: 60,
 };
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
+function sanitizeConfig(row) {
+  if (!row) return { ...DEFAULTS };
+  return {
+    surveyCompletionPoints:
+      Number.isInteger(row.surveyCompletionPoints) && row.surveyCompletionPoints > 0
+        ? row.surveyCompletionPoints
+        : DEFAULTS.surveyCompletionPoints,
+    pointsToCashNumerator:
+      Number.isInteger(row.pointsToCashNumerator) && row.pointsToCashNumerator > 0
+        ? row.pointsToCashNumerator
+        : DEFAULTS.pointsToCashNumerator,
+    pointsToCashDenominator:
+      Number.isInteger(row.pointsToCashDenominator) && row.pointsToCashDenominator > 0
+        ? row.pointsToCashDenominator
+        : DEFAULTS.pointsToCashDenominator,
+    minWithdrawalPoints:
+      Number.isInteger(row.minWithdrawalPoints) && row.minWithdrawalPoints > 0
+        ? row.minWithdrawalPoints
+        : DEFAULTS.minWithdrawalPoints,
+    defaultRegularRewardAmount:
+      Number.isInteger(row.defaultRegularRewardAmount) && row.defaultRegularRewardAmount > 0
+        ? row.defaultRegularRewardAmount
+        : DEFAULTS.defaultRegularRewardAmount,
+    defaultInstantRewardAmount:
+      Number.isInteger(row.defaultInstantRewardAmount) && row.defaultInstantRewardAmount > 0
+        ? row.defaultInstantRewardAmount
+        : DEFAULTS.defaultInstantRewardAmount,
+    referralBonusPoints:
+      Number.isInteger(row.referralBonusPoints) && row.referralBonusPoints > 0
+        ? row.referralBonusPoints
+        : DEFAULTS.referralBonusPoints,
+  };
+}
 
-/**
- * Fetch the reward config singleton. Returns a cached value if
- * it was fetched within the last minute.
- */
 export async function getRewardConfig() {
   if (cachedConfig && Date.now() - cacheTimestamp < CACHE_TTL_MS) {
-    return cachedConfig;
+    return { ...cachedConfig };
+  }
+
+  if (redisEnabled) {
+    const shared = await rGet(REDIS_KEY, 500);
+    if (shared && typeof shared === 'object') {
+      cachedConfig = sanitizeConfig(shared);
+      cacheTimestamp = Date.now();
+      return { ...cachedConfig };
+    }
   }
 
   try {
     const row = await prisma.appConfig.findUnique({ where: { id: 'singleton' } });
-    cachedConfig = row ?? { ...DEFAULTS };
+    cachedConfig = sanitizeConfig(row);
+    cacheTimestamp = Date.now();
+    if (redisEnabled) {
+      void rSet(REDIS_KEY, cachedConfig, { ex: Math.floor(CACHE_TTL_MS / 1000) });
+    }
   } catch (err) {
-    console.error('[rewardConfig] DB read failed, using defaults:', err.message);
-    cachedConfig = { ...DEFAULTS };
+    log.error({ err: err.message }, 'DB read failed for rewardConfig — keeping last known good or defaults');
+    if (!cachedConfig) {
+      return { ...DEFAULTS };
+    }
   }
 
-  cacheTimestamp = Date.now();
-  return cachedConfig;
+  return { ...cachedConfig };
 }
 
-/** Force the next `getRewardConfig()` call to hit the DB. */
-export function invalidateRewardConfigCache() {
+export async function invalidateRewardConfigCache() {
   cachedConfig = null;
   cacheTimestamp = 0;
+  if (redisEnabled) {
+    await rDel(REDIS_KEY);
+  }
 }
 
-/**
- * Convert a points amount to UGX.
- * Formula: floor(points * numerator / denominator)
- */
 export function pointsToUgx(points, config) {
-  return Math.floor((points * config.pointsToCashNumerator) / config.pointsToCashDenominator);
+  const p = Number(points);
+  const num = Number(config?.pointsToCashNumerator);
+  const den = Number(config?.pointsToCashDenominator);
+  if (!Number.isFinite(p) || p <= 0 || !Number.isFinite(num) || num <= 0 || !Number.isFinite(den) || den <= 0) {
+    return 0;
+  }
+  return Math.floor((p * num) / den);
 }
 
-/**
- * Convert a UGX amount to the number of points required.
- * Formula: ceil(ugx * denominator / numerator)
- */
 export function ugxToPoints(ugx, config) {
-  return Math.ceil((ugx * config.pointsToCashDenominator) / config.pointsToCashNumerator);
+  const u = Number(ugx);
+  const num = Number(config?.pointsToCashNumerator);
+  const den = Number(config?.pointsToCashDenominator);
+  if (!Number.isFinite(u) || u <= 0 || !Number.isFinite(num) || num <= 0 || !Number.isFinite(den) || den <= 0) {
+    return 0;
+  }
+  return Math.ceil((u * den) / num);
 }

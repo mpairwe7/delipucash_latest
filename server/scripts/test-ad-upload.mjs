@@ -8,10 +8,9 @@
 
 import prisma from '../lib/prisma.mjs';
 import bcrypt from 'bcryptjs';
-import fetch from 'node-fetch';
+// Remove node-fetch and form-data imports; use native fetch / FormData
 import fs from 'fs';
 import path from 'path';
-import FormData from 'form-data';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -29,14 +28,18 @@ async function main() {
     console.log('\n📌 Step 1: Setting up admin user...');
     
     let user = await prisma.appUser.findUnique({ 
-      where: { email: 'admin@delipucash.com' } 
+      where: { email: process.env.SEED_ADMIN_EMAIL || 'admin@delipucash.com' } 
     });
     
     if (!user) {
-      const hashedPwd = await bcrypt.hash('admin123456', 10);
+      const adminPassword = process.env.SEED_ADMIN_PASSWORD;
+      if (!adminPassword || adminPassword.length < 12) {
+        throw new Error('Set SEED_ADMIN_PASSWORD (min 12 chars) before running this script.');
+      }
+      const hashedPwd = await bcrypt.hash(adminPassword, 12);
       user = await prisma.appUser.create({
         data: {
-          email: 'admin@delipucash.com',
+          email: process.env.SEED_ADMIN_EMAIL || 'admin@delipucash.com',
           password: hashedPwd,
           firstName: 'Admin',
           lastName: 'User',
@@ -74,16 +77,17 @@ async function main() {
     console.log('\n📌 Step 3: Uploading media to Cloudflare R2...');
     
     const formData = new FormData();
-    formData.append('media', fs.createReadStream(testImagePath), {
-      filename: 'test-ad-image.png',
-      contentType: 'image/png'
-    });
+    formData.append('media', new Blob([pngHeader], { type: 'image/png' }), 'test-ad-image.png');
     formData.append('userId', userId);
-    
+
+    const authHeaders = process.env.TEST_BEARER_TOKEN
+      ? { Authorization: `Bearer ${process.env.TEST_BEARER_TOKEN}` }
+      : {};
+
     const uploadResponse = await fetch(`${BASE_URL}/api/r2/upload/ad-media`, {
       method: 'POST',
       body: formData,
-      headers: formData.getHeaders(),
+      headers: authHeaders,
     });
     
     const uploadResult = await uploadResponse.json();
@@ -144,6 +148,7 @@ async function main() {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...authHeaders,
       },
       body: JSON.stringify(adPayload),
     });

@@ -1,9 +1,10 @@
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import prisma from '../lib/prisma.mjs';
-import asyncHandler from 'express-async-handler';
 import { publishEvent } from '../lib/eventBus.mjs';
 import { getSignedDownloadUrl, deleteFile, URL_EXPIRY } from '../lib/r2.mjs';
 import { getStore, cached, mediaCacheMaxMs } from '../lib/memoryCache.mjs';
+import { serializeJsonSafe } from '../lib/jsonSafe.ts';
+import { isSafeHttpUrl, isValidUuid } from '../lib/validation.ts';
 
 // In-process caches for video feeds. Media payloads embed signed R2 URLs (24h
 // expiry), so these short TTLs sit far under the safe ceiling. getAllVideos uses
@@ -170,7 +171,7 @@ async function recordViewEventOnce(videoId, kind, ctx) {
 }
 
 // Create a Video
-export const createVideo = asyncHandler(async (req, res) => {
+export const createVideo = async (req, res) => {
   try {
     console.log("Received request data:", req.body);
 
@@ -194,6 +195,9 @@ export const createVideo = asyncHandler(async (req, res) => {
     }
 
     // Create video record
+    if (!isSafeHttpUrl(videoUrl) || !isSafeHttpUrl(thumbnail)) {
+      return res.status(400).json({ message: 'videoUrl and thumbnail must be valid http(s) URLs' });
+    }
     const video = await prisma.video.create({
       data: {
         title,
@@ -220,27 +224,28 @@ export const createVideo = asyncHandler(async (req, res) => {
       }
     });
 
-    console.log("Video created successfully:", video);
-    res.status(201).json({ 
-      message: "Video created successfully", 
-      video: {
+    videoCache.clear();
+    trendingCache.clear();
+    res.status(201).json({
+      message: 'Video created successfully',
+      video: serializeJsonSafe({
         ...video,
         user: {
           id: video.user.id,
           firstName: video.user.firstName,
           lastName: video.user.lastName,
-          avatar: video.user.avatar
-        }
-      }
+          avatar: video.user.avatar,
+        },
+      }),
     });
   } catch (error) {
     console.error("Error creating video:", error);
     res.status(500).json({ message: "Something went wrong" });
   }
-});
+};
 
 // Post a Comment on a Video
-export const commentPost = asyncHandler(async (req, res) => {
+export const commentPost = async (req, res) => {
   try {
     const { id: videoId } = req.params;
     const { text, media, created_at } = req.body;
@@ -294,32 +299,27 @@ export const commentPost = asyncHandler(async (req, res) => {
       ? new Date()
       : parsedCreatedAt;
 
-    // Create comment
-    const comment = await prisma.comment.create({
-      data: {
-        text: text || "",
-        mediaUrls: media || [],
-        userId: effectiveUserId,
-        videoId: videoId,
-        createdAt: commentCreatedAt,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            avatar: true
-          },
+    const comment = await prisma.$transaction(async (tx) => {
+      const created = await tx.comment.create({
+        data: {
+          text: text || '',
+          mediaUrls: media || [],
+          userId: effectiveUserId,
+          videoId,
+          createdAt: commentCreatedAt,
         },
-      },
+        include: {
+          user: { select: { id: true, firstName: true, lastName: true, avatar: true } },
+        },
+      });
+      await tx.video.update({
+        where: { id: videoId },
+        data: { commentsCount: { increment: 1 } },
+      });
+      return created;
     });
-
-    // Update video's comment count
-    await prisma.video.update({
-      where: { id: videoId },
-      data: { commentsCount: { increment: 1 } },
-    });
+    videoCache.clear();
+    trendingCache.clear();
 
     // SSE: Notify video owner of new comment
     if (video.userId !== effectiveUserId) {
@@ -351,39 +351,34 @@ export const commentPost = asyncHandler(async (req, res) => {
     console.error("Error posting comment:", error);
     res.status(500).json({ message: "Failed to post comment" });
   }
-});
+};
 
-// Get Videos Uploaded by a User
-export const getVideosByUser = asyncHandler(async (req, res) => {
+export const getVideosByUser = async (req, res) => {
   try {
     const { userId } = req.params;
+    if (!isValidUuid(userId)) return res.status(400).json({ message: 'Invalid user ID' });
+    const page = Math.max(1, Math.trunc(Number(req.query.page) || 1));
+    const limit = Math.min(50, Math.max(1, Math.trunc(Number(req.query.limit) || 20)));
+    const skip = (page - 1) * limit;
 
-    // Global: a user's video list is identical for every viewer (no per-user
-    // overlay), so cache by userId. Embeds signed URLs (24h) → short TTL is safe.
-    const cacheKey = `byuser:${userId}`;
+    const cacheKey = `byuser:${userId}:${page}:${limit}`;
     const cachedPayload = videoCache.get(cacheKey);
     if (cachedPayload) return res.json(cachedPayload);
 
-    const videos = await prisma.video.findMany({
-      where: { userId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            avatar: true
-          }
-        }
-      },
-      orderBy: {
-        createdAt: 'desc'
-      },
-    });
+    const [videos, total] = await Promise.all([
+      prisma.video.findMany({
+        where: { userId },
+        include: { user: { select: { id: true, firstName: true, lastName: true, avatar: true } } },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      prisma.video.count({ where: { userId } }),
+    ]);
 
     const signedVideos = await Promise.all(videos.map(async (video) => {
       const signed = await signVideoUrls(video);
-      return {
+      return serializeJsonSafe({
         ...video,
         videoUrl: signed.videoUrl,
         thumbnail: signed.thumbnail,
@@ -391,14 +386,15 @@ export const getVideosByUser = asyncHandler(async (req, res) => {
           id: video.user.id,
           firstName: video.user.firstName,
           lastName: video.user.lastName,
-          avatar: video.user.avatar
-        }
-      };
+          avatar: video.user.avatar,
+        },
+      });
     }));
 
     const payload = {
       message: 'Videos fetched successfully',
       videos: signedVideos,
+      pagination: { page, limit, total, hasMore: skip + signedVideos.length < total },
     };
     videoCache.set(cacheKey, payload, VIDEO_TTL_MS);
     res.json(payload);
@@ -406,10 +402,10 @@ export const getVideosByUser = asyncHandler(async (req, res) => {
     console.error('Error fetching user videos:', error);
     res.status(500).json({ message: 'Failed to fetch videos' });
   }
-});
+};
 
 // Get All Videos (for Streaming or Browsing) — paginated
-export const getAllVideos = asyncHandler(async (req, res) => {
+export const getAllVideos = async (req, res) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
@@ -473,13 +469,14 @@ export const getAllVideos = asyncHandler(async (req, res) => {
     // mutate the cached objects — spread into new ones. ---
     let likedSet = new Set();
     let bookmarkedSet = new Set();
-    if (authUserId) {
+    if (authUserId && base.videos.length > 0) {
+      const pageIds = base.videos.map((v) => v.id);
       const [userLikes, userBookmarks] = await Promise.all([
-        prisma.videoLike.findMany({ where: { userId: authUserId }, select: { videoId: true } }),
-        prisma.videoBookmark.findMany({ where: { userId: authUserId }, select: { videoId: true } }),
+        prisma.videoLike.findMany({ where: { userId: authUserId, videoId: { in: pageIds } }, select: { videoId: true } }),
+        prisma.videoBookmark.findMany({ where: { userId: authUserId, videoId: { in: pageIds } }, select: { videoId: true } }),
       ]);
-      likedSet = new Set(userLikes.map(l => l.videoId));
-      bookmarkedSet = new Set(userBookmarks.map(b => b.videoId));
+      likedSet = new Set(userLikes.map((l) => l.videoId));
+      bookmarkedSet = new Set(userBookmarks.map((b) => b.videoId));
     }
 
     const data = base.videos.map((v) => ({
@@ -504,14 +501,14 @@ export const getAllVideos = asyncHandler(async (req, res) => {
     console.error('VideoController: getAllVideos - Error occurred:', error);
     res.status(500).json({ message: 'Failed to fetch videos' });
   }
-});
+};
 
 // ============================================================================
 // GET SINGLE VIDEO BY ID — returns fresh signed URLs for playback
 // Used by the client to refresh expired signed URLs on playback error
 // ============================================================================
 
-export const getVideoById = asyncHandler(async (req, res) => {
+export const getVideoById = async (req, res) => {
   try {
     const { id } = req.params;
     const authUserId = req.user?.id;
@@ -565,7 +562,7 @@ export const getVideoById = asyncHandler(async (req, res) => {
     console.error('VideoController: getVideoById - Error occurred:', error);
     res.status(500).json({ success: false, message: 'Failed to fetch video' });
   }
-});
+};
 
 // ============================================================================
 // TRENDING — Enhanced engagement-velocity scoring with time-decay
@@ -576,7 +573,7 @@ export const getVideoById = asyncHandler(async (req, res) => {
 const MIN_TRENDING_VIEWS = 10; // Quality gate: minimum views to be trending-eligible
 const MAX_VIDEOS_PER_CREATOR_TRENDING = 3; // Abuse prevention: cap per creator
 
-export const getTrendingVideos = asyncHandler(async (req, res) => {
+export const getTrendingVideos = async (req, res) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
@@ -647,70 +644,60 @@ export const getTrendingVideos = asyncHandler(async (req, res) => {
 
     const now = Date.now();
 
-    // Score and filter
-    const scored = await Promise.all(videos
-      .filter(video => {
-        // Safety: exclude blocked creators
+    const scored = videos
+      .filter((video) => {
         if (blockedSet.has(video.userId)) return false;
-        // Safety: exclude hidden videos (not_interested)
         if (hiddenVideoIds.has(video.id)) return false;
-        // Safety: exclude creators the user chose to hide
         if (hiddenCreatorIds.has(video.userId)) return false;
         return true;
       })
-      .map(async (video) => {
+      .map((video) => {
         const hoursAge = (now - video.createdAt.getTime()) / (1000 * 60 * 60);
         const shareRate = video.views > 0 ? (video.sharesCount || 0) / video.views : 0;
         const completionRate = video.views > 0 ? (video.completionsCount || 0) / video.views : 0;
         const followerCount = video.user?.followersCount || 1;
-
         const engagementScore =
           (video.likes * 2) +
           video.views +
           (video.commentsCount * 3) +
           (shareRate * 50) +
           (completionRate * 40);
-
-        // Velocity normalization: divide by sqrt(followers) to prevent spam
         const normalizedEngagement = engagementScore / Math.sqrt(followerCount + 1);
         const trendingScore = normalizedEngagement / Math.pow(hoursAge + 2, 1.5);
-
-        // Determine trending reason
         let trendingReason = 'popular_this_week';
         if (shareRate > 0.1) trendingReason = 'viral_shares';
         else if (completionRate > 0.5) trendingReason = 'high_completion';
         else if (hoursAge < 12 && engagementScore > 50) trendingReason = 'rapid_engagement';
         else if (followerCount < 50 && trendingScore > 5) trendingReason = 'rising_creator';
+        return { video, trendingScore, trendingReason };
+      });
 
-        const signed = await signVideoUrls(video);
-        return {
-          ...formatVideoResponse(video, signed, {
-            isLiked: likedSet.has(video.id),
-            isBookmarked: bookmarkedSet.has(video.id),
-            isLive: liveUserMap.has(video.userId),
-            livestreamSessionId: liveUserMap.get(video.userId) || null,
-            trendingReason,
-          }),
-          _trendingScore: trendingScore, // Internal: used for sorting only, stripped before response
-        };
-      }));
+    scored.sort((a, b) => b.trendingScore - a.trendingScore);
 
-    scored.sort((a, b) => b._trendingScore - a._trendingScore);
-
-    // Per-creator cap: max MAX_VIDEOS_PER_CREATOR_TRENDING videos per creator
     const creatorCounts = new Map();
-    const capped = scored.filter(video => {
+    const capped = scored.filter(({ video }) => {
       const count = creatorCounts.get(video.userId) || 0;
       if (count >= MAX_VIDEOS_PER_CREATOR_TRENDING) return false;
       creatorCounts.set(video.userId, count + 1);
       return true;
     });
 
-    const paged = capped.slice(skip, skip + limit);
+    const pagedSlice = capped.slice(skip, skip + limit);
     const totalPages = Math.ceil(Math.min(capped.length, total) / limit);
 
-    // Strip internal scoring field before sending to client
-    const cleanPaged = paged.map(({ _trendingScore, ...video }) => video);
+    // Presign ONLY the sliced page (not all 250 candidates).
+    const cleanPaged = await Promise.all(
+      pagedSlice.map(async ({ video, trendingReason }) => {
+        const signed = await signVideoUrls(video);
+        return formatVideoResponse(video, signed, {
+          isLiked: likedSet.has(video.id),
+          isBookmarked: bookmarkedSet.has(video.id),
+          isLive: liveUserMap.has(video.userId),
+          livestreamSessionId: liveUserMap.get(video.userId) || null,
+          trendingReason,
+        });
+      }),
+    );
 
     const payload = {
       success: true,
@@ -724,7 +711,7 @@ export const getTrendingVideos = asyncHandler(async (req, res) => {
     console.error('VideoController: getTrendingVideos - Error:', error);
     res.status(500).json({ message: 'Failed to fetch trending videos' });
   }
-});
+};
 
 // ============================================================================
 // FOLLOWING — Real follow graph with engagement-proxy fallback
@@ -732,7 +719,7 @@ export const getTrendingVideos = asyncHandler(async (req, res) => {
 // who haven't explicitly followed anyone yet (migration bridge).
 // ============================================================================
 
-export const getFollowingVideos = asyncHandler(async (req, res) => {
+export const getFollowingVideos = async (req, res) => {
   try {
     const authUserId = req.user?.id;
     if (!authUserId) {
@@ -835,10 +822,10 @@ export const getFollowingVideos = asyncHandler(async (req, res) => {
     console.error('VideoController: getFollowingVideos - Error:', error);
     res.status(500).json({ message: 'Failed to fetch following videos' });
   }
-});
+};
 
 // Update Video Information
-export const updateVideo = asyncHandler(async (req, res) => {
+export const updateVideo = async (req, res) => {
   try {
     const video = await loadOwnedVideo(req, res);
     if (!video) return;
@@ -865,10 +852,12 @@ export const updateVideo = asyncHandler(async (req, res) => {
       }
     });
 
+    videoCache.clear();
+    trendingCache.clear();
     const signed = await signVideoUrls(updatedVideo);
     res.json({
       message: 'Video updated successfully',
-      video: {
+      video: serializeJsonSafe({
         ...updatedVideo,
         videoUrl: signed.videoUrl,
         thumbnail: signed.thumbnail,
@@ -876,18 +865,18 @@ export const updateVideo = asyncHandler(async (req, res) => {
           id: updatedVideo.user.id,
           firstName: updatedVideo.user.firstName,
           lastName: updatedVideo.user.lastName,
-          avatar: updatedVideo.user.avatar
-        }
-      }
+          avatar: updatedVideo.user.avatar,
+        },
+      }),
     });
   } catch (error) {
     console.error('Error updating video:', error);
     res.status(500).json({ message: 'Failed to update video' });
   }
-});
+};
 
 // Delete a Video
-export const deleteVideo = asyncHandler(async (req, res) => {
+export const deleteVideo = async (req, res) => {
   try {
     const video = await loadOwnedVideo(req, res);
     if (!video) return;
@@ -910,15 +899,17 @@ export const deleteVideo = asyncHandler(async (req, res) => {
       }
     }
 
+    videoCache.clear();
+    trendingCache.clear();
     res.json({ message: 'Video deleted successfully' });
   } catch (error) {
     console.error('Error deleting video:', error);
     res.status(500).json({ message: 'Failed to delete video' });
   }
-});
+};
 
 // Like a Video — per-user with idempotency
-export const likeVideo = asyncHandler(async (req, res) => {
+export const likeVideo = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.user.id;
@@ -951,7 +942,7 @@ export const likeVideo = asyncHandler(async (req, res) => {
     const signed = await signVideoUrls(updatedVideo);
     res.json({
       message: 'Video liked successfully',
-      video: { ...updatedVideo, videoUrl: signed.videoUrl, thumbnail: signed.thumbnail, isLiked: true },
+      video: serializeJsonSafe({ ...updatedVideo, videoUrl: signed.videoUrl, thumbnail: signed.thumbnail, isLiked: true }),
     });
   } catch (error) {
     // P2002: Unique constraint violation — already liked (race condition / double-tap)
@@ -966,16 +957,16 @@ export const likeVideo = asyncHandler(async (req, res) => {
       const signed = await signVideoUrls(current);
       return res.json({
         message: 'Video already liked',
-        video: { ...current, videoUrl: signed.videoUrl, thumbnail: signed.thumbnail, isLiked: true },
+        video: serializeJsonSafe({ ...current, videoUrl: signed.videoUrl, thumbnail: signed.thumbnail, isLiked: true }),
       });
     }
     console.error('Error liking video:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // Bookmark a Video — per-user toggle (idempotent)
-export const bookmarkVideo = asyncHandler(async (req, res) => {
+export const bookmarkVideo = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.user.id;
@@ -1015,10 +1006,10 @@ export const bookmarkVideo = asyncHandler(async (req, res) => {
     console.error('Error bookmarking video:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // Get per-user like/bookmark status for a video
-export const getVideoStatus = asyncHandler(async (req, res) => {
+export const getVideoStatus = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.user.id;
@@ -1040,10 +1031,10 @@ export const getVideoStatus = asyncHandler(async (req, res) => {
     console.error('Error fetching video status:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // Increment Video Views
-export const incrementVideoViews = asyncHandler(async (req, res) => {
+export const incrementVideoViews = async (req, res) => {
   try {
     const { id } = req.params;
 
@@ -1072,10 +1063,10 @@ export const incrementVideoViews = asyncHandler(async (req, res) => {
     console.error('Error incrementing video views:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // Share a Video (Track share action for analytics)
-export const shareVideo = asyncHandler(async (req, res) => {
+export const shareVideo = async (req, res) => {
   try {
     const { id } = req.params;
     const { platform } = req.body;
@@ -1126,10 +1117,10 @@ export const shareVideo = asyncHandler(async (req, res) => {
     console.error('Error sharing video:', error);
     res.status(500).json({ message: 'Failed to track share action' });
   }
-});
+};
 
 // Get Video Comments
-export const getVideoComments = asyncHandler(async (req, res) => {
+export const getVideoComments = async (req, res) => {
   try {
     const { id: videoId } = req.params;
     const { page = 1, limit = 20 } = req.query;
@@ -1197,10 +1188,10 @@ export const getVideoComments = asyncHandler(async (req, res) => {
     console.error('Error fetching video comments:', error);
     res.status(500).json({ message: 'Failed to fetch comments' });
   }
-});
+};
 
 // Unlike a Video — per-user with idempotency
-export const unlikeVideo = asyncHandler(async (req, res) => {
+export const unlikeVideo = async (req, res) => {
   try {
     const { id } = req.params;
     const userId = req.user.id;
@@ -1227,7 +1218,7 @@ export const unlikeVideo = asyncHandler(async (req, res) => {
     const signed = await signVideoUrls(updatedVideo);
     res.json({
       message: 'Video unliked successfully',
-      video: { ...updatedVideo, videoUrl: signed.videoUrl, thumbnail: signed.thumbnail, isLiked: false },
+      video: serializeJsonSafe({ ...updatedVideo, videoUrl: signed.videoUrl, thumbnail: signed.thumbnail, isLiked: false }),
     });
   } catch (error) {
     // P2025: Record not found — already unliked (race condition / double-tap)
@@ -1235,13 +1226,13 @@ export const unlikeVideo = asyncHandler(async (req, res) => {
       const current = await prisma.video.findUnique({ where: { id: req.params.id } });
       return res.json({
         message: 'Video already unliked',
-        video: { ...current, isLiked: false },
+        video: serializeJsonSafe({ ...current, isLiked: false }),
       });
     }
     console.error('Error unliking video:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // ============================================================================
 // VIDEO PREMIUM & LIMITS ENDPOINTS
@@ -1262,33 +1253,28 @@ const VIDEO_LIMITS = {
 };
 
 // Get user's video premium status and limits
-export const getVideoLimits = asyncHandler(async (req, res) => {
+export const getVideoLimits = async (req, res) => {
   try {
     const { userId } = req.params;
-
-    // Validate user ID
-    if (!userId) {
-      return res.status(400).json({ message: 'User ID is required' });
+    if (!isValidUuid(userId)) {
+      return res.status(400).json({ message: 'Invalid user ID' });
+    }
+    const isPrivileged = req.user?.role === 'ADMIN' || req.user?.role === 'MODERATOR';
+    if (userId !== req.user?.id && !isPrivileged) {
+      return res.status(403).json({ message: 'Forbidden' });
     }
 
-    // Get user with subscription status
     const user = await prisma.appUser.findUnique({
       where: { id: userId },
       select: {
         id: true,
         subscriptionStatus: true,
-        surveysubscriptionStatus: true,
-        currentSubscriptionId: true,
+        videoSubscriptionStatus: true,
       },
     });
+    if (!user) return res.status(404).json({ message: 'User not found' });
 
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-
-    // Check if user has video premium (could be based on subscription or specific entitlement)
-    // For now, we check if they have an active subscription
-    const hasVideoPremium = user.subscriptionStatus === 'ACTIVE';
+    const hasVideoPremium = user.videoSubscriptionStatus === 'ACTIVE' || user.subscriptionStatus === 'ACTIVE';
 
     const limits = hasVideoPremium ? VIDEO_LIMITS.PREMIUM : VIDEO_LIMITS.FREE;
 
@@ -1309,19 +1295,15 @@ export const getVideoLimits = asyncHandler(async (req, res) => {
     console.error('Error getting video limits:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // Validate upload request before uploading
-export const validateUpload = asyncHandler(async (req, res) => {
+export const validateUpload = async (req, res) => {
   try {
-    const { userId, fileSize, fileName, mimeType } = req.body;
-
-    // Validate required fields
+    const userId = req.user?.id;
+    const { fileSize, fileName, mimeType } = req.body || {};
     if (!userId || fileSize === undefined) {
-      return res.status(400).json({ 
-        message: 'userId and fileSize are required',
-        valid: false,
-      });
+      return res.status(400).json({ message: 'fileSize is required', valid: false });
     }
 
     // Validate mime type
@@ -1340,6 +1322,7 @@ export const validateUpload = asyncHandler(async (req, res) => {
       select: {
         id: true,
         subscriptionStatus: true,
+        videoSubscriptionStatus: true,
       },
     });
 
@@ -1350,7 +1333,7 @@ export const validateUpload = asyncHandler(async (req, res) => {
       });
     }
 
-    const hasVideoPremium = user.subscriptionStatus === 'ACTIVE';
+    const hasVideoPremium = user.videoSubscriptionStatus === 'ACTIVE' || user.subscriptionStatus === 'ACTIVE';
     const limits = hasVideoPremium ? VIDEO_LIMITS.PREMIUM : VIDEO_LIMITS.FREE;
 
     // Check file size
@@ -1383,10 +1366,10 @@ export const validateUpload = asyncHandler(async (req, res) => {
     console.error('Error validating upload:', error);
     res.status(500).json({ message: 'Something went wrong', valid: false });
   }
-});
+};
 
 // Start a livestream or recording session
-export const startLivestream = asyncHandler(async (req, res) => {
+export const startLivestream = async (req, res) => {
   try {
     // Use authenticated user from verifyToken middleware
     const userId = req.user.id;
@@ -1404,6 +1387,7 @@ export const startLivestream = asyncHandler(async (req, res) => {
         firstName: true,
         lastName: true,
         subscriptionStatus: true,
+        videoSubscriptionStatus: true,
       },
     });
 
@@ -1411,7 +1395,7 @@ export const startLivestream = asyncHandler(async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const hasVideoPremium = user.subscriptionStatus === 'ACTIVE';
+    const hasVideoPremium = user.videoSubscriptionStatus === 'ACTIVE' || user.subscriptionStatus === 'ACTIVE';
     const limits = hasVideoPremium ? VIDEO_LIMITS.PREMIUM : VIDEO_LIMITS.FREE;
 
     // Use appropriate duration limit based on session type
@@ -1420,7 +1404,7 @@ export const startLivestream = asyncHandler(async (req, res) => {
       : limits.maxLivestreamDurationSeconds;
 
     // Generate stream key
-    const streamKey = `stream_${userId}_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const streamKey = `stream_${userId}_${crypto.randomBytes(16).toString('hex')}`;
 
     // Persist session to database
     const livestream = await prisma.livestream.create({
@@ -1471,10 +1455,10 @@ export const startLivestream = asyncHandler(async (req, res) => {
     console.error('Error starting livestream:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // End a livestream or recording session
-export const endLivestream = asyncHandler(async (req, res) => {
+export const endLivestream = async (req, res) => {
   try {
     const { sessionId, duration, viewerCount, peakViewers } = req.body;
 
@@ -1482,7 +1466,15 @@ export const endLivestream = asyncHandler(async (req, res) => {
       return res.status(400).json({ message: 'Session ID is required' });
     }
 
-    // Update session record in database
+    const existing = await prisma.livestream.findUnique({ where: { sessionId }, select: { userId: true } });
+    if (!existing) {
+      return res.status(404).json({ message: 'Livestream session not found' });
+    }
+    const isPrivileged = req.user?.role === 'ADMIN' || req.user?.role === 'MODERATOR';
+    if (existing.userId !== req.user?.id && !isPrivileged) {
+      return res.status(403).json({ message: 'Forbidden: you do not own this livestream session' });
+    }
+
     const livestream = await prisma.livestream.update({
       where: { sessionId },
       data: {
@@ -1517,10 +1509,10 @@ export const endLivestream = asyncHandler(async (req, res) => {
     console.error('Error ending session:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // Get active livestreams
-export const getLiveStreams = asyncHandler(async (req, res) => {
+export const getLiveStreams = async (req, res) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
@@ -1579,10 +1571,10 @@ export const getLiveStreams = asyncHandler(async (req, res) => {
     console.error('Error fetching live streams:', error);
     res.status(500).json({ message: 'Failed to fetch live streams' });
   }
-});
+};
 
 // Viewer tracking: join a livestream
-export const joinLivestream = asyncHandler(async (req, res) => {
+export const joinLivestream = async (req, res) => {
   try {
     const { sessionId } = req.params;
 
@@ -1614,10 +1606,10 @@ export const joinLivestream = asyncHandler(async (req, res) => {
     console.error('Error joining livestream:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // Viewer tracking: leave a livestream
-export const leaveLivestream = asyncHandler(async (req, res) => {
+export const leaveLivestream = async (req, res) => {
   try {
     const { sessionId } = req.params;
 
@@ -1629,28 +1621,30 @@ export const leaveLivestream = asyncHandler(async (req, res) => {
       return res.status(404).json({ message: 'Livestream not found' });
     }
 
-    const updated = await prisma.livestream.update({
-      where: { sessionId },
-      data: {
-        viewerCount: Math.max(0, livestream.viewerCount - 1),
-      },
+    const dec = await prisma.livestream.updateMany({
+      where: { sessionId, viewerCount: { gt: 0 } },
+      data: { viewerCount: { decrement: 1 } },
     });
-
-    publishEvent(livestream.userId, 'livestream.viewerCount', {
-      sessionId,
-      viewerCount: updated.viewerCount,
-      peakViewerCount: updated.peakViewerCount,
-    }).catch(() => {});
-
-    res.json({ success: true, viewerCount: updated.viewerCount });
+    const updated = await prisma.livestream.findUnique({ where: { sessionId } });
+    if (!updated) {
+      return res.status(404).json({ message: 'Livestream not found' });
+    }
+    if (dec.count === 1) {
+      publishEvent(updated.userId, 'livestream.viewerCount', {
+        sessionId,
+        viewerCount: updated.viewerCount,
+        peakViewerCount: updated.peakViewerCount,
+      }).catch(() => {});
+    }
+    return res.json({ success: true, viewerCount: updated.viewerCount });
   } catch (error) {
     console.error('Error leaving livestream:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // Send a chat message to a livestream
-export const sendLivestreamChat = asyncHandler(async (req, res) => {
+export const sendLivestreamChat = async (req, res) => {
   try {
     const { sessionId } = req.params;
     const { text } = req.body;
@@ -1691,7 +1685,7 @@ export const sendLivestreamChat = asyncHandler(async (req, res) => {
     console.error('Error sending livestream chat:', error);
     res.status(500).json({ message: 'Something went wrong' });
   }
-});
+};
 
 // ============================================================================
 // TELEMETRY — Batch event ingestion for feed personalization
@@ -1699,7 +1693,7 @@ export const sendLivestreamChat = asyncHandler(async (req, res) => {
 // Always returns 200 (telemetry should never fail the client)
 // ============================================================================
 
-export const ingestVideoEvents = asyncHandler(async (req, res) => {
+export const ingestVideoEvents = async (req, res) => {
   try {
     const { events, sessionId } = req.body;
     const userId = req.user?.id || null;
@@ -1747,7 +1741,7 @@ export const ingestVideoEvents = asyncHandler(async (req, res) => {
     console.error('VideoController: ingestVideoEvents - Error:', error);
     res.json({ success: false, ingested: 0 });
   }
-});
+};
 
 // ============================================================================
 // PERSONALIZED FEED — ML-lite scoring based on telemetry signals
@@ -1756,7 +1750,7 @@ export const ingestVideoEvents = asyncHandler(async (req, res) => {
 
 const MAX_VIDEOS_PER_CREATOR_PERSONALIZED = 2; // Diversity: max per creator in a single page
 
-export const getPersonalizedVideos = asyncHandler(async (req, res) => {
+export const getPersonalizedVideos = async (req, res) => {
   try {
     const authUserId = req.user?.id;
     const page = Math.max(1, Number(req.query.page) || 1);
@@ -1983,14 +1977,14 @@ export const getPersonalizedVideos = asyncHandler(async (req, res) => {
     console.error('VideoController: getPersonalizedVideos - Error:', error);
     res.status(500).json({ message: 'Failed to fetch personalized videos' });
   }
-});
+};
 
 // ============================================================================
 // SEARCH — Dedicated server-side search with relevance scoring
 // GET /api/videos/search?q=&page=&limit=
 // ============================================================================
 
-export const searchVideos = asyncHandler(async (req, res) => {
+export const searchVideos = async (req, res) => {
   try {
     const q = (req.query.q || '').trim();
     const page = Math.max(1, Number(req.query.page) || 1);
@@ -2065,14 +2059,14 @@ export const searchVideos = asyncHandler(async (req, res) => {
     console.error('VideoController: searchVideos - Error:', error);
     res.status(500).json({ message: 'Failed to search videos' });
   }
-});
+};
 
 // ============================================================================
 // USER FEEDBACK — Not Interested / Hide Creator / Report
 // POST /api/videos/feedback — Requires auth
 // ============================================================================
 
-export const submitVideoFeedback = asyncHandler(async (req, res) => {
+export const submitVideoFeedback = async (req, res) => {
   try {
     const userId = req.user.id;
     const { videoId, action, reason } = req.body;
@@ -2100,14 +2094,14 @@ export const submitVideoFeedback = asyncHandler(async (req, res) => {
     console.error('VideoController: submitVideoFeedback - Error:', error);
     res.status(500).json({ message: 'Failed to record feedback' });
   }
-});
+};
 
 // ============================================================================
 // COMPLETION TRACKING — Increment denormalized completionsCount
 // POST /api/videos/:id/completion — Public endpoint
 // ============================================================================
 
-export const recordVideoCompletion = asyncHandler(async (req, res) => {
+export const recordVideoCompletion = async (req, res) => {
   try {
     const { id } = req.params;
     const video = await prisma.video.findUnique({ where: { id }, select: { id: true } });
@@ -2126,21 +2120,21 @@ export const recordVideoCompletion = asyncHandler(async (req, res) => {
     console.error('VideoController: recordVideoCompletion - Error:', error);
     res.status(500).json({ message: 'Failed to record completion' });
   }
-});
+};
 
 // ============================================================================
 // EXPLORE — Random videos for feed diversity
 // GET /api/videos/explore?limit= — Public endpoint
 // ============================================================================
 
-export const getExploreVideos = asyncHandler(async (req, res) => {
+export const getExploreVideos = async (req, res) => {
   try {
     const limit = Math.min(20, Math.max(1, Number(req.query.limit) || 10));
     const authUserId = req.user?.id;
 
     const total = await prisma.video.count();
     const maxSkip = Math.max(0, total - limit);
-    const randomSkip = Math.floor(Math.random() * maxSkip);
+    const randomSkip = maxSkip > 0 ? crypto.randomInt(0, maxSkip + 1) : 0;
 
     const [videos, userLikes, userBookmarks] = await Promise.all([
       prisma.video.findMany({
@@ -2173,18 +2167,15 @@ export const getExploreVideos = asyncHandler(async (req, res) => {
     console.error('VideoController: getExploreVideos - Error:', error);
     res.status(500).json({ message: 'Failed to fetch explore videos' });
   }
-});
+};
 
 // Check if user can start recording/livestream (duration validation)
-export const validateSessionDuration = asyncHandler(async (req, res) => {
+export const validateSessionDuration = async (req, res) => {
   try {
-    const { userId, sessionType, currentDuration } = req.body;
-
+    const userId = req.user?.id;
+    const { sessionType, currentDuration } = req.body || {};
     if (!userId || !sessionType) {
-      return res.status(400).json({ 
-        message: 'userId and sessionType are required',
-        valid: false,
-      });
+      return res.status(400).json({ message: 'sessionType is required', valid: false });
     }
 
     if (!['recording', 'livestream'].includes(sessionType)) {
@@ -2200,6 +2191,7 @@ export const validateSessionDuration = asyncHandler(async (req, res) => {
       select: {
         id: true,
         subscriptionStatus: true,
+        videoSubscriptionStatus: true,
       },
     });
 
@@ -2210,7 +2202,7 @@ export const validateSessionDuration = asyncHandler(async (req, res) => {
       });
     }
 
-    const hasVideoPremium = user.subscriptionStatus === 'ACTIVE';
+    const hasVideoPremium = user.videoSubscriptionStatus === 'ACTIVE' || user.subscriptionStatus === 'ACTIVE';
     const limits = hasVideoPremium ? VIDEO_LIMITS.PREMIUM : VIDEO_LIMITS.FREE;
     
     const maxDuration = sessionType === 'livestream' 
@@ -2243,4 +2235,4 @@ export const validateSessionDuration = asyncHandler(async (req, res) => {
     console.error('Error validating session duration:', error);
     res.status(500).json({ message: 'Something went wrong', valid: false });
   }
-});
+};

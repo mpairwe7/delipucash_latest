@@ -41,6 +41,6 @@ export const TYPE_ALIASES = {
 export function normalizeQuestionType(rawType) {
   if (typeof rawType !== 'string') return null;
   const lowered = rawType.trim().toLowerCase();
-  const canonical = TYPE_ALIASES[lowered] || lowered;
+  const canonical = Object.hasOwn(TYPE_ALIASES, lowered) ? TYPE_ALIASES[lowered] : lowered;
   return VALID_QUESTION_TYPES.includes(canonical) ? canonical : null;
 }

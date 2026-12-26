@@ -1,45 +1,37 @@
 /**
  * Phase 1 submission-integrity regression tests — the atomic maxResponses guard.
- *
- * Locks:
- *  - maxResponses is ENFORCED (it previously wasn't — a capped survey accepted
- *    unlimited responses until its end date).
- *  - The guard is the ads atomic-spend pattern: cap condition + counter
- *    increment in ONE updateMany inside the submission transaction, so two
- *    racing submissions at capacity cannot both pass.
- *  - Cap reached → 410 SURVEY_FULL, no response row, no points.
- *  - Surveys without a cap still increment the denormalized counter.
- *  - The duplicate-attempt P2002 path still returns 409 (and, being inside the
- *    same transaction, rolls the increment back with everything else).
  */
-import { test, expect, mock, beforeEach } from 'bun:test';
+import test, { mock, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 
 const prismaMock = {
   survey: {
-    findUnique: mock(async () => null),
-    updateMany: mock(async () => ({ count: 1 })),
+    findUnique: mock.fn(async () => null),
+    updateMany: mock.fn(async () => ({ count: 1 })),
   },
   surveyResponse: {
-    findFirst: mock(async () => null),
-    create: mock(async () => ({ id: 'resp-1', createdAt: new Date('2026-01-01T00:00:00.000Z') })),
-    count: mock(async () => 0),
+    findFirst: mock.fn(async () => null),
+    create: mock.fn(async () => ({ id: 'resp-1', createdAt: new Date('2026-01-01T00:00:00.000Z') })),
+    count: mock.fn(async () => 0),
   },
-  appUser: { update: mock(async () => ({})) },
-  $transaction: mock(async (fn) => fn(prismaMock)),
+  appUser: { update: mock.fn(async () => ({})) },
+  $transaction: mock.fn(async (fn) => fn(prismaMock)),
 };
 
-mock.module('../lib/prisma.mjs', () => ({ default: prismaMock }));
-mock.module('../lib/eventBus.mjs', () => ({ publishEvent: async () => {} }));
-mock.module('../lib/webhookDispatcher.mjs', () => ({ dispatchWebhooks: async () => {} }));
-mock.module('./paymentController.mjs', () => ({ processMtnPayment: async () => {}, processAirtelPayment: async () => {} }));
-mock.module('../controllers/paymentController.mjs', () => ({ processMtnPayment: async () => {}, processAirtelPayment: async () => {} }));
-mock.module('./notificationController.mjs', () => ({ createNotificationFromTemplateHelper: async () => {} }));
-mock.module('../controllers/notificationController.mjs', () => ({ createNotificationFromTemplateHelper: async () => {} }));
-mock.module('../lib/achievementChecker.mjs', () => ({ checkAndUnlockAchievements: async () => {} }));
-mock.module('../lib/rewardConfig.mjs', () => ({
-  getRewardConfig: async () => ({ surveyCompletionPoints: 10, pointsToCashNumerator: 2000, pointsToCashDenominator: 50 }),
-  pointsToUgx: (p, c) => Math.floor((p * c.pointsToCashNumerator) / c.pointsToCashDenominator),
-}));
+mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
+mock.module('../lib/eventBus.mjs', { exports: { publishEvent: async () => {} } });
+mock.module('../lib/webhookDispatcher.mjs', { exports: { dispatchWebhooks: async () => {} } });
+mock.module('../controllers/notificationController.mjs', { exports: { createNotificationFromTemplateHelper: async () => {} } });
+mock.module('../lib/achievementChecker.mjs', { exports: { checkAndUnlockAchievements: async () => {} } });
+mock.module('../lib/ledger.ts', {
+  exports: { recordPointsCredit: async () => ({ id: 'ltx-1', idempotencyKey: 'k', replayed: false }) },
+});
+mock.module('../lib/rewardConfig.mjs', {
+  exports: {
+    getRewardConfig: async () => ({ surveyCompletionPoints: 10, pointsToCashNumerator: 2000, pointsToCashDenominator: 50 }),
+    pointsToUgx: (p, c) => Math.floor((p * c.pointsToCashNumerator) / c.pointsToCashDenominator),
+  },
+});
 
 const { submitSurveyResponse } = await import('../controllers/surveyController.mjs');
 
@@ -68,18 +60,18 @@ function cappedSurvey(overrides = {}) {
 }
 
 beforeEach(() => {
-  prismaMock.survey.findUnique = mock(async () => cappedSurvey());
-  prismaMock.survey.updateMany = mock(async () => ({ count: 1 }));
-  prismaMock.surveyResponse.findFirst = mock(async () => null);
-  prismaMock.surveyResponse.create = mock(async () => ({ id: 'resp-1', createdAt: new Date('2026-01-01T00:00:00.000Z') }));
-  prismaMock.surveyResponse.count = mock(async () => 0);
-  prismaMock.appUser.update = mock(async () => ({}));
-  prismaMock.$transaction = mock(async (fn) => fn(prismaMock));
+  prismaMock.survey.findUnique = mock.fn(async () => cappedSurvey());
+  prismaMock.survey.updateMany = mock.fn(async () => ({ count: 1 }));
+  prismaMock.surveyResponse.findFirst = mock.fn(async () => null);
+  prismaMock.surveyResponse.create = mock.fn(async () => ({ id: 'resp-1', createdAt: new Date('2026-01-01T00:00:00.000Z') }));
+  prismaMock.surveyResponse.count = mock.fn(async () => 0);
+  prismaMock.appUser.update = mock.fn(async () => ({}));
+  prismaMock.$transaction = mock.fn(async (fn) => fn(prismaMock));
 });
 
 test('the guard carries the cap condition + increment in ONE statement', async () => {
   let captured;
-  prismaMock.survey.updateMany = mock(async (args) => { captured = args; return { count: 1 }; });
+  prismaMock.survey.updateMany = mock.fn(async (args) => { captured = args; return { count: 1 }; });
 
   const res = makeRes();
   await submitSurveyResponse(
@@ -87,13 +79,13 @@ test('the guard carries the cap condition + increment in ONE statement', async (
     res, next,
   );
 
-  expect(res.statusCode).toBe(201);
-  expect(captured.where).toEqual({ id: 's1', responsesSubmitted: { lt: 100 } });
-  expect(captured.data).toEqual({ responsesSubmitted: { increment: 1 } });
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(captured.where, { id: 's1', responsesSubmitted: { lt: 100 } });
+  assert.deepEqual(captured.data, { responsesSubmitted: { increment: 1 } });
 });
 
 test('cap reached → 410 SURVEY_FULL, no response row, no points', async () => {
-  prismaMock.survey.updateMany = mock(async () => ({ count: 0 })); // guard rejected
+  prismaMock.survey.updateMany = mock.fn(async () => ({ count: 0 }));
 
   const res = makeRes();
   await submitSurveyResponse(
@@ -101,17 +93,17 @@ test('cap reached → 410 SURVEY_FULL, no response row, no points', async () => 
     res, next,
   );
 
-  expect(res.statusCode).toBe(410);
-  expect(res.body.code).toBe('SURVEY_FULL');
-  expect(res.body.submitted).toBe(false);
-  expect(prismaMock.surveyResponse.create.mock.calls.length).toBe(0);
-  expect(prismaMock.appUser.update.mock.calls.length).toBe(0);
+  assert.equal(res.statusCode, 410);
+  assert.equal(res.body.code, 'SURVEY_FULL');
+  assert.equal(res.body.submitted, false);
+  assert.equal(prismaMock.surveyResponse.create.mock.callCount(), 0);
+  assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
 });
 
 test('a survey without a cap still increments the counter (no lt condition)', async () => {
-  prismaMock.survey.findUnique = mock(async () => cappedSurvey({ maxResponses: null }));
+  prismaMock.survey.findUnique = mock.fn(async () => cappedSurvey({ maxResponses: null }));
   let captured;
-  prismaMock.survey.updateMany = mock(async (args) => { captured = args; return { count: 1 }; });
+  prismaMock.survey.updateMany = mock.fn(async (args) => { captured = args; return { count: 1 }; });
 
   const res = makeRes();
   await submitSurveyResponse(
@@ -119,13 +111,13 @@ test('a survey without a cap still increments the counter (no lt condition)', as
     res, next,
   );
 
-  expect(res.statusCode).toBe(201);
-  expect(captured.where).toEqual({ id: 's1' });
-  expect(captured.data).toEqual({ responsesSubmitted: { increment: 1 } });
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(captured.where, { id: 's1' });
+  assert.deepEqual(captured.data, { responsesSubmitted: { increment: 1 } });
 });
 
 test('duplicate-attempt race (P2002) still returns 409 from inside the guarded transaction', async () => {
-  prismaMock.surveyResponse.create = mock(async () => {
+  prismaMock.surveyResponse.create = mock.fn(async () => {
     const e = new Error('dup'); e.code = 'P2002'; throw e;
   });
 
@@ -135,8 +127,8 @@ test('duplicate-attempt race (P2002) still returns 409 from inside the guarded t
     res, next,
   );
 
-  expect(res.statusCode).toBe(409);
-  expect(res.body.alreadyAttempted).toBe(true);
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.alreadyAttempted, true);
 });
 
 test('points are still credited atomically on success (201 carries the reward fields)', async () => {
@@ -146,10 +138,10 @@ test('points are still credited atomically on success (201 carries the reward fi
     res, next,
   );
 
-  expect(res.statusCode).toBe(201);
-  expect(res.body.pointsAwarded).toBe(10);
-  expect(res.body.cashEquivalent).toBe(400);
-  expect(prismaMock.appUser.update.mock.calls[0][0]).toEqual({
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.pointsAwarded, 10);
+  assert.equal(res.body.cashEquivalent, 400);
+  assert.deepEqual(prismaMock.appUser.update.mock.calls[0].arguments[0], {
     where: { id: 'u1' },
     data: { points: { increment: 10 } },
   });

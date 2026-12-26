@@ -1,243 +1,26 @@
+import crypto from 'node:crypto';
 import prisma from '../lib/prisma.mjs';
-import asyncHandler from 'express-async-handler';
 import { processMtnPayment, processAirtelPayment } from './paymentController.mjs';
-import { getRewardConfig, pointsToUgx } from '../lib/rewardConfig.mjs';
 import { publishEvent } from '../lib/eventBus.mjs';
+import { validateDisbursementAmount } from '../lib/amountLimits.mjs';
+import { isValidUuid } from '../lib/validation.ts';
+import { logger } from '../lib/logger.ts';
+import { recordPointsCredit } from '../lib/ledger.ts';
 
-/**
- * Quiz Session Controller
- * Handles quiz questions, points management, and reward redemption
- *
- * Industry Standards:
- * - RESTful API design
- * - Proper error handling with meaningful messages
- * - Pagination support
- * - Mock data fallback for development
- */
+const MAX_POINTS_PER_SESSION = 500;
+const MAX_QUIZ_LIMIT = 50;
 
-// Mock questions for fallback when database is empty or unavailable
-const MOCK_QUIZ_QUESTIONS = [
-  {
-    id: 'mock_001',
-    text: 'What is the largest planet in our solar system?',
-    options: { a: 'Earth', b: 'Mars', c: 'Jupiter', d: 'Saturn' },
-    correctAnswer: 'c',
-    explanation: 'Jupiter is the largest planet in our solar system.',
-    category: 'Science',
-    rewardAmount: 10,
-  },
-  {
-    id: 'mock_002',
-    text: 'Which programming language is known as the language of the web?',
-    options: { a: 'Python', b: 'JavaScript', c: 'Java', d: 'C++' },
-    correctAnswer: 'b',
-    explanation: 'JavaScript is the primary programming language for web development.',
-    category: 'Technology',
-    rewardAmount: 10,
-  },
-  {
-    id: 'mock_003',
-    text: 'What is the capital city of Uganda?',
-    options: { a: 'Nairobi', b: 'Kampala', c: 'Dar es Salaam', d: 'Kigali' },
-    correctAnswer: 'b',
-    explanation: 'Kampala is the capital and largest city of Uganda.',
-    category: 'Geography',
-    rewardAmount: 10,
-  },
-  {
-    id: 'mock_004',
-    text: 'Which company owns Instagram?',
-    options: { a: 'Google', b: 'Microsoft', c: 'Meta (Facebook)', d: 'Twitter' },
-    correctAnswer: 'c',
-    explanation: 'Instagram was acquired by Facebook (now Meta) in 2012.',
-    category: 'Technology',
-    rewardAmount: 10,
-  },
-  {
-    id: 'mock_005',
-    text: 'What is the chemical symbol for Gold?',
-    options: { a: 'Go', b: 'Gd', c: 'Au', d: 'Ag' },
-    correctAnswer: 'c',
-    explanation: 'The chemical symbol for Gold is Au, from the Latin word aurum.',
-    category: 'Science',
-    rewardAmount: 10,
-  },
-  {
-    id: 'mock_006',
-    text: 'How many continents are there on Earth?',
-    options: { a: '5', b: '6', c: '7', d: '8' },
-    correctAnswer: 'c',
-    explanation: 'There are 7 continents: Africa, Antarctica, Asia, Australia, Europe, North America, and South America.',
-    category: 'Geography',
-    rewardAmount: 10,
-  },
-  {
-    id: 'mock_007',
-    text: 'What year did the first iPhone launch?',
-    options: { a: '2005', b: '2006', c: '2007', d: '2008' },
-    correctAnswer: 'c',
-    explanation: 'The first iPhone was released on June 29, 2007.',
-    category: 'Technology',
-    rewardAmount: 15,
-  },
-  {
-    id: 'mock_008',
-    text: 'Which planet is known as the Red Planet?',
-    options: { a: 'Venus', b: 'Mars', c: 'Jupiter', d: 'Mercury' },
-    correctAnswer: 'b',
-    explanation: 'Mars is called the Red Planet due to iron oxide on its surface.',
-    category: 'Science',
-    rewardAmount: 10,
-  },
-  {
-    id: 'mock_009',
-    text: 'What does HTTP stand for?',
-    options: { a: 'HyperText Transfer Protocol', b: 'High Tech Transfer Protocol', c: 'Hyper Terminal Transfer Program', d: 'Home Tool Transfer Protocol' },
-    correctAnswer: 'a',
-    explanation: 'HTTP stands for HyperText Transfer Protocol.',
-    category: 'Technology',
-    rewardAmount: 15,
-  },
-  {
-    id: 'mock_010',
-    text: 'Which country has the largest population in Africa?',
-    options: { a: 'Ethiopia', b: 'Egypt', c: 'South Africa', d: 'Nigeria' },
-    correctAnswer: 'd',
-    explanation: 'Nigeria has the largest population in Africa with over 200 million people.',
-    category: 'Geography',
-    rewardAmount: 15,
-  },
-];
+function safeCompare(a, b) {
+  const digestA = crypto.createHash('sha256').update(String(a)).digest();
+  const digestB = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
 
-/**
- * Get quiz questions for quiz session
- * Uses RewardQuestion model (non-instant reward questions) or falls back to mock data
- * 
- * GET /api/quiz/questions
- * Query params:
- *   - limit: number (default 10)
- *   - category: string (optional)
- *   - shuffle: boolean (default true)
- */
-export const getUploadedQuestions = asyncHandler(async (req, res) => {
-  const { limit = 10, category, shuffle = 'true' } = req.query;
-  const shouldShuffle = shuffle === 'true';
-
-  try {
-    // Build query for non-instant reward questions (regular quiz questions)
-    const whereClause = {
-      isActive: true,
-      isInstantReward: false, // Only get regular quiz questions, not instant reward
-    };
-
-    // Fetch questions from RewardQuestion model
-    let questions = await prisma.rewardQuestion.findMany({
-      where: whereClause,
-      take: parseInt(limit) * 2, // Fetch more to allow for category filtering
-      orderBy: shouldShuffle
-        ? { createdAt: 'desc' }
-        : { createdAt: 'desc' },
-      select: {
-        id: true,
-        text: true,
-        options: true,
-        correctAnswer: true,
-        rewardAmount: true,
-        createdAt: true,
-      },
-    });
-
-    // If no questions in database, use mock data
-    if (!questions || questions.length === 0) {
-      console.log('[QuizController] No questions in database, using mock data');
-      questions = MOCK_QUIZ_QUESTIONS;
-    }
-
-    // Apply category filter if provided (for mock data compatibility)
-    if (category) {
-      questions = questions.filter(q =>
-        (q.category || 'General').toLowerCase() === category.toLowerCase()
-      );
-    }
-
-    // Shuffle if requested
-    if (shouldShuffle) {
-      questions = questions.sort(() => Math.random() - 0.5);
-    }
-
-    // Limit results
-    questions = questions.slice(0, parseInt(limit));
-
-    // Transform to quiz format
-    const quizQuestions = questions.map(q => ({
-      id: q.id,
-      text: q.text,
-      options: q.options,
-      correctAnswer: q.correctAnswer,
-      explanation: q.explanation || null,
-      category: q.category || 'General',
-      difficulty: q.difficulty || 'medium',
-      pointValue: q.rewardAmount || 10,
-      timeLimit: q.timeLimit || 90,
-      type: getQuestionType(q.options),
-    }));
-
-    res.json({
-      questions: quizQuestions,
-      total: quizQuestions.length,
-      source: questions === MOCK_QUIZ_QUESTIONS ? 'mock' : 'database',
-    });
-  } catch (error) {
-    console.error('[QuizController] Error fetching quiz questions:', error);
-
-    // Fallback to mock data on any error
-    console.log('[QuizController] Falling back to mock data due to error');
-    let mockQuestions = [...MOCK_QUIZ_QUESTIONS];
-
-    if (category) {
-      mockQuestions = mockQuestions.filter(q =>
-        q.category.toLowerCase() === category.toLowerCase()
-      );
-    }
-
-    if (shouldShuffle) {
-      mockQuestions = mockQuestions.sort(() => Math.random() - 0.5);
-    }
-
-    mockQuestions = mockQuestions.slice(0, parseInt(limit));
-
-    const quizQuestions = mockQuestions.map(q => ({
-      id: q.id,
-      text: q.text,
-      options: q.options,
-      correctAnswer: q.correctAnswer,
-      explanation: q.explanation,
-      category: q.category,
-      difficulty: 'medium',
-      pointValue: q.rewardAmount,
-      timeLimit: 90,
-      type: getQuestionType(q.options),
-    }));
-
-    res.json({
-      questions: quizQuestions,
-      total: quizQuestions.length,
-      source: 'mock',
-      fallback: true,
-    });
-  }
-});
-
-/**
- * Determine question type from options
- */
 function getQuestionType(options) {
   if (!options) return 'text';
-  
   const optionArray = Array.isArray(options) ? options : Object.values(options);
-  
   if (optionArray.length === 2) {
-    const normalized = optionArray.map(o => String(o).toLowerCase());
+    const normalized = optionArray.map((o) => String(o).toLowerCase());
     if (
       (normalized.includes('true') && normalized.includes('false')) ||
       (normalized.includes('yes') && normalized.includes('no'))
@@ -245,476 +28,377 @@ function getQuestionType(options) {
       return 'boolean';
     }
   }
-  
   return 'single_choice';
 }
 
-/**
- * Get user's current points
- * GET /api/user/points/:userId
- */
-export const getUserPoints = asyncHandler(async (req, res) => {
+function shuffleInPlace(items) {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const j = crypto.randomInt(0, i + 1);
+    [items[i], items[j]] = [items[j], items[i]];
+  }
+  return items;
+}
+
+export const getUploadedQuestions = async (req, res) => {
+  const rawLimit = Number(req.query.limit ?? 10);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(1, Math.trunc(rawLimit)), MAX_QUIZ_LIMIT)
+    : 10;
+  const shouldShuffle = req.query.shuffle !== 'false';
+
+  const questions = await prisma.rewardQuestion.findMany({
+    where: {
+      isActive: true,
+      isInstantReward: false,
+      OR: [{ expiryTime: null }, { expiryTime: { gt: new Date() } }],
+    },
+    take: Math.min(limit * 2, 100),
+    orderBy: { createdAt: 'desc' },
+    select: {
+      id: true,
+      text: true,
+      options: true,
+      rewardAmount: true,
+      questionType: true,
+      createdAt: true,
+    },
+  });
+
+  if (shouldShuffle) shuffleInPlace(questions);
+  const sliced = questions.slice(0, limit);
+
+  const quizQuestions = sliced.map((q) => ({
+    id: q.id,
+    text: q.text,
+    options: q.options,
+    category: 'General',
+    difficulty: 'medium',
+    pointValue: Math.min(Math.max(1, q.rewardAmount || 10), 50),
+    timeLimit: 90,
+    type: q.questionType === 'text_input' ? 'text' : getQuestionType(q.options),
+  }));
+
+  return res.json({
+    questions: quizQuestions,
+    total: quizQuestions.length,
+    source: 'database',
+  });
+};
+
+export const getUserPoints = async (req, res) => {
   const { userId } = req.params;
+  if (!isValidUuid(userId)) {
+    return res.status(400).json({ message: 'Invalid user ID' });
+  }
 
-  try {
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: {
-        id: true,
-        points: true,
-      },
-    });
+  const isPrivileged = ['ADMIN', 'MODERATOR'].includes(req.user?.role);
+  if (userId !== req.user?.id && !isPrivileged) {
+    return res.status(403).json({ message: 'Access denied' });
+  }
 
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
-    }
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { id: true, email: true, points: true },
+  });
 
-    // Calculate redeemed points from successful redemptions
-    const redemptions = await prisma.reward.findMany({
+  if (!user) {
+    return res.status(404).json({ message: 'User not found' });
+  }
+
+  const [redemptionsAgg, pendingAgg] = await Promise.all([
+    prisma.reward.aggregate({
       where: {
-        userEmail: user.id, // This may need adjustment based on schema
+        userEmail: user.email,
         description: { contains: 'Redeemed' },
       },
-      select: {
-        points: true,
-      },
-    });
+      _sum: { points: true },
+    }),
+    prisma.rewardRedemption.aggregate({
+      where: { userId: user.id, status: 'PENDING' },
+      _sum: { cashValue: true },
+    }),
+  ]);
 
-    const redeemedPoints = redemptions.reduce((sum, r) => sum + Math.abs(r.points), 0);
-    const pendingRedemption = 0; // Could query pending transactions
+  const redeemedPoints = Math.abs(redemptionsAgg._sum.points || 0);
 
-    res.json({
-      userId: user.id,
-      totalPoints: user.points + redeemedPoints,
-      availablePoints: user.points,
-      redeemedPoints,
-      pendingRedemption,
-    });
-  } catch (error) {
-    console.error('Error fetching user points:', error);
-    res.status(500).json({ message: 'Failed to fetch points' });
-  }
-});
+  return res.json({
+    userId: user.id,
+    totalPoints: user.points + redeemedPoints,
+    availablePoints: user.points,
+    redeemedPoints,
+    pendingRedemption: pendingAgg._sum.cashValue || 0,
+  });
+};
 
-/**
- * Update user's points after quiz session
- * PUT /api/user/points
- */
-// Max points a single quiz session can award (server-side safety cap)
-const MAX_POINTS_PER_SESSION = 500;
+export const updateUserPoints = async (req, res) => {
+  const { userId: targetUserId, points, sessionId, source = 'admin_adjustment' } = req.body || {};
+  const userId = targetUserId && isValidUuid(targetUserId) ? targetUserId : req.user.id;
 
-export const updateUserPoints = asyncHandler(async (req, res) => {
-  // Use authenticated user ID from JWT — never trust client-supplied userId
-  const userId = req.user.id;
-  const { points, sessionId, source = 'quiz_session' } = req.body;
-
-  if (points === undefined) {
-    return res.status(400).json({ message: 'points is required' });
-  }
-
-  // Server-side validation: reject negative or unreasonably large point awards
   const numPoints = Number(points);
-  if (!Number.isFinite(numPoints) || numPoints < 0) {
-    return res.status(400).json({ message: 'points must be a non-negative number' });
-  }
-  if (numPoints > MAX_POINTS_PER_SESSION) {
-    return res.status(400).json({ message: `Maximum ${MAX_POINTS_PER_SESSION} points per session` });
-  }
-
-  try {
-    // Update user points
-    const updatedUser = await prisma.appUser.update({
-      where: { id: userId },
-      data: {
-        points: {
-          increment: points,
-        },
-      },
-      select: {
-        id: true,
-        points: true,
-        email: true,
-      },
-    });
-
-    // Create reward record for audit trail
-    await prisma.reward.create({
-      data: {
-        userEmail: updatedUser.email,
-        points,
-        description: `Quiz session points: ${source} (${sessionId})`,
-      },
-    });
-
-    // SSE: Notify client of points update
-    publishEvent(userId, 'transaction.new', {
-      type: 'reward',
-      amount: points,
-      description: `Quiz session: ${source}`,
-      balance: updatedUser.points,
-    }).catch(() => {});
-
-    res.json({
-      userId: updatedUser.id,
-      totalPoints: updatedUser.points,
-      availablePoints: updatedUser.points,
-      redeemedPoints: 0,
-      pendingRedemption: 0,
-    });
-  } catch (error) {
-    console.error('Error updating user points:', error);
-    res.status(500).json({ message: 'Failed to update points' });
-  }
-});
-
-/**
- * Save quiz session
- * POST /api/quiz-sessions
- */
-export const saveQuizSession = asyncHandler(async (req, res) => {
-  // Use authenticated user ID from JWT — never trust client-supplied userId
-  const userId = req.user.id;
-  const {
-    questions,
-    answers,
-    totalPoints,
-    correctCount,
-    incorrectCount,
-    maxStreak,
-    startedAt,
-    completedAt,
-  } = req.body;
-
-  try {
-    // For now, we'll create a simplified session record
-    // You may want to create a dedicated QuizSession model
-    const sessionData = {
-      id: `quiz_${Date.now()}`,
-      userId,
-      questions,
-      answers,
-      totalPoints,
-      correctCount,
-      incorrectCount,
-      maxStreak,
-      currentStreak: 0,
-      averageTimePerQuestion: answers?.length > 0
-        ? answers.reduce((sum, a) => sum + a.timeTaken, 0) / answers.length
-        : 0,
-      startedAt,
-      completedAt,
-    };
-
-    // Update user points (server-side capped to prevent inflation)
-    const clampedPoints = Math.min(Math.max(Number(totalPoints) || 0, 0), MAX_POINTS_PER_SESSION);
-    if (clampedPoints > 0) {
-      await prisma.appUser.update({
-        where: { id: userId },
-        data: {
-          points: { increment: clampedPoints },
-        },
-      });
-
-      // SSE: Notify client of quiz completion and points earned
-      publishEvent(userId, 'quiz.completed', {
-        sessionId: sessionData.id,
-        pointsEarned: clampedPoints,
-        correctCount,
-        incorrectCount,
-        maxStreak,
-      }).catch(() => {});
-    }
-
-    res.json(sessionData);
-  } catch (error) {
-    console.error('Error saving quiz session:', error);
-    res.status(500).json({ message: 'Failed to save session' });
-  }
-});
-
-/**
- * Redeem points for cash or airtime
- * POST /api/rewards/redeem
- */
-export const redeemReward = asyncHandler(async (req, res) => {
-  // Use authenticated user ID from JWT — never trust client-supplied userId
-  const userId = req.user.id;
-  const { points, redemptionType, phoneNumber, provider, idempotencyKey } = req.body;
-
-  if (!points || !phoneNumber || !provider) {
-    return res.status(400).json({ message: 'Missing required fields: points, phoneNumber, provider' });
-  }
-
-  const rewardConfig = await getRewardConfig();
-
-  if (points < rewardConfig.minWithdrawalPoints) {
+  if (!Number.isInteger(numPoints) || numPoints < 0 || numPoints > MAX_POINTS_PER_SESSION) {
     return res.status(400).json({
-      message: `Minimum ${rewardConfig.minWithdrawalPoints} points required for redemption`
+      message: `points must be an integer between 0 and ${MAX_POINTS_PER_SESSION}`,
     });
   }
 
-  if (!['MTN', 'AIRTEL'].includes(provider)) {
-    return res.status(400).json({ message: 'Invalid provider. Use MTN or AIRTEL.' });
-  }
-
-  // Validate Uganda phone number format
-  const cleaned = phoneNumber.replace(/[^0-9]/g, '');
-  if (cleaned.length < 9 || cleaned.length > 13) {
-    return res.status(400).json({ message: 'Invalid phone number format.' });
-  }
-
-  const cashValue = pointsToUgx(points, rewardConfig);
-
-  // Phase 1: Atomically validate balance + deduct points + create PENDING record
-  let redemptionRecord;
-  try {
-    redemptionRecord = await prisma.$transaction(async (tx) => {
-      // Idempotency check inside transaction to prevent race conditions
-      if (idempotencyKey) {
-        const existing = await tx.rewardRedemption.findFirst({
-          where: { userId, transactionRef: idempotencyKey },
-        });
-        if (existing) {
-          if (existing.status === 'SUCCESSFUL') {
-            return {
-              _idempotent: true,
-              transactionRef: existing.transactionRef,
-              cashValue: existing.cashValue,
-              provider: existing.provider,
-              status: 'SUCCESSFUL',
-            };
-          }
-          if (existing.status === 'PENDING') {
-            const err = new Error('A redemption with this key is already being processed.');
-            err.statusCode = 409;
-            throw err;
-          }
-          // FAILED — allow retry: delete old record
-          await tx.rewardRedemption.delete({ where: { id: existing.id } });
-        }
-      }
-
-      const user = await tx.appUser.findUnique({
+  const updatedUser = await prisma.$transaction(async (tx) => {
+    if (numPoints === 0) {
+      return tx.appUser.findUnique({
         where: { id: userId },
         select: { id: true, points: true, email: true },
       });
+    }
 
-      if (!user) {
-        const err = new Error('User not found.');
-        err.statusCode = 404;
-        throw err;
-      }
+    const rewardId = crypto.randomUUID();
+    const normalizedSession = sessionId ? String(sessionId).slice(0, 64) : null;
+    const idempotencyKey = normalizedSession
+      ? `quiz:admin:${userId}:${normalizedSession}`
+      : `quiz:admin:${rewardId}`;
+    const credit = await recordPointsCredit(tx, {
+      userId,
+      points: numPoints,
+      entryType: 'CREDIT_ADMIN',
+      referenceType: 'Reward',
+      referenceId: rewardId,
+      idempotencyKey,
+      description: `Quiz session points: ${String(source).slice(0, 64)} (${normalizedSession || 'manual'})`,
+    });
 
-      if (user.points < points) {
-        const err = new Error(`Insufficient points. You have ${user.points}, need ${points}.`);
-        err.statusCode = 400;
-        throw err;
-      }
-
-      // Deduct points atomically (prevents race condition)
-      await tx.appUser.update({
+    if (credit.replayed) {
+      return tx.appUser.findUnique({
         where: { id: userId },
-        data: { points: { decrement: points } },
-      });
-
-      // Create audit trail
-      await tx.reward.create({
-        data: {
-          userEmail: user.email,
-          points: -points,
-          description: `Redeemed ${points} points for ${redemptionType || 'CASH'}: ${cashValue} UGX via ${provider}`,
-        },
-      });
-
-      // Create PENDING redemption record (for idempotency + tracking)
-      const redemption = await tx.rewardRedemption.create({
-        data: {
-          userId: user.id,
-          cashValue,
-          provider,
-          phoneNumber,
-          type: redemptionType || 'CASH',
-          status: 'PENDING',
-          transactionRef: idempotencyKey || null,
-        },
-      });
-
-      return { userId: user.id, email: user.email, redemptionId: redemption.id };
-    }, { timeout: 10000 });
-  } catch (err) {
-    const statusCode = err.statusCode || 500;
-    return res.status(statusCode).json({ success: false, message: err.message, paymentStatus: 'FAILED' });
-  }
-
-  // Handle idempotent duplicate — already processed successfully
-  if (redemptionRecord._idempotent) {
-    const updatedUser = await prisma.appUser.findUnique({
-      where: { id: userId },
-      select: { points: true },
-    });
-    return res.json({
-      success: true,
-      transactionRef: redemptionRecord.transactionRef,
-      transactionId: redemptionRecord.transactionRef,
-      cashValue: redemptionRecord.cashValue,
-      amountRedeemed: redemptionRecord.cashValue,
-      pointsDeducted: 0,
-      remainingPoints: updatedUser?.points ?? 0,
-      message: 'Redemption already processed successfully.',
-      paymentStatus: 'SUCCESSFUL',
-      status: 'SUCCESSFUL',
-      provider: redemptionRecord.provider,
-    });
-  }
-
-  // Phase 2: Call payment provider (outside transaction — no long-held locks)
-  let paymentResult;
-  try {
-    if (provider === 'MTN') {
-      paymentResult = await processMtnPayment({
-        amount: cashValue,
-        phoneNumber,
-        userId,
-        reason: `Points redemption: ${points} points for ${redemptionType || 'CASH'}`,
-      });
-    } else {
-      paymentResult = await processAirtelPayment({
-        amount: cashValue,
-        phoneNumber,
-        userId,
-        reason: `Points redemption: ${points} points for ${redemptionType || 'CASH'}`,
+        select: { id: true, points: true, email: true },
       });
     }
-  } catch (paymentError) {
-    console.error('[QuizRedeem] Payment provider error:', paymentError);
-    paymentResult = { success: false, reference: null };
+
+    const user = await tx.appUser.update({
+      where: { id: userId },
+      data: { points: { increment: numPoints } },
+      select: { id: true, points: true, email: true },
+    });
+
+    await tx.reward.create({
+      data: {
+        id: rewardId,
+        userEmail: user.email,
+        points: numPoints,
+        description: `Quiz session points: ${String(source).slice(0, 64)} (${normalizedSession || 'manual'})`,
+      },
+    });
+    return user;
+  });
+
+  if (!updatedUser) {
+    return res.status(404).json({ message: 'User not found' });
   }
 
-  // Phase 3: Update redemption record + refund on failure
-  if (!paymentResult || !paymentResult.success) {
-    try {
-      await prisma.$transaction(async (tx) => {
-        // Mark redemption as FAILED
-        await tx.rewardRedemption.update({
-          where: { id: redemptionRecord.redemptionId },
-          data: {
-            status: 'FAILED',
-            errorMessage: 'Payment provider returned failure.',
-            completedAt: new Date(),
-          },
-        });
+  publishEvent(userId, 'transaction.new', {
+    type: 'reward',
+    amount: numPoints,
+    description: `Quiz session: ${String(source).slice(0, 64)}`,
+    balance: updatedUser.points,
+  }).catch(() => {});
+
+  return res.json({
+    userId: updatedUser.id,
+    totalPoints: updatedUser.points,
+    availablePoints: updatedUser.points,
+    redeemedPoints: 0,
+    pendingRedemption: 0,
+  });
+};
+
+export const saveQuizSession = async (req, res) => {
+  const userId = req.user.id;
+  const { answers = [], startedAt, completedAt } = req.body || {};
+
+  if (!Array.isArray(answers) || answers.length > MAX_QUIZ_LIMIT) {
+    return res.status(400).json({
+      message: `answers must be an array with at most ${MAX_QUIZ_LIMIT} entries`,
+    });
+  }
+
+  const user = await prisma.appUser.findUnique({
+    where: { id: userId },
+    select: { id: true, email: true },
+  });
+  if (!user) {
+    return res.status(404).json({ message: 'User not found' });
+  }
+
+  const questionIds = [
+    ...new Set(
+      answers
+        .map((a) => a?.questionId)
+        .filter((id) => isValidUuid(id)),
+    ),
+  ];
+
+  const dbQuestions = questionIds.length
+    ? await prisma.rewardQuestion.findMany({
+        where: { id: { in: questionIds }, isActive: true, isInstantReward: false },
+        select: {
+          id: true,
+          correctAnswer: true,
+          questionType: true,
+          matchMode: true,
+          rewardAmount: true,
+        },
+      })
+    : [];
+
+  const questionById = new Map(dbQuestions.map((q) => [q.id, q]));
+
+  let correctCount = 0;
+  let incorrectCount = 0;
+  let maxStreak = 0;
+  let currentStreak = 0;
+  let rawAwardedPoints = 0;
+  let totalTimeTaken = 0;
+  let timedAnswers = 0;
+  const seenQuestionIds = new Set();
+
+  for (const entry of answers) {
+    const qId = entry?.questionId;
+    if (!isValidUuid(qId) || seenQuestionIds.has(qId)) continue;
+    const question = questionById.get(qId);
+    if (!question) continue;
+    seenQuestionIds.add(qId);
+
+    const selected = typeof entry?.selectedAnswer === 'string' ? entry.selectedAnswer.trim() : '';
+    let isCorrect = false;
+    if (selected) {
+      if (question.questionType === 'text_input') {
+        const accepted = question.correctAnswer.split('|').map((a) => a.trim());
+        if ((question.matchMode || 'case_insensitive') === 'exact') {
+          isCorrect = accepted.some((a) => safeCompare(selected, a));
+        } else {
+          const lower = selected.toLowerCase();
+          isCorrect = accepted.some((a) => safeCompare(lower, a.toLowerCase()));
+        }
+      } else {
+        isCorrect = safeCompare(selected, question.correctAnswer);
+      }
+    }
+
+    if (isCorrect) {
+      correctCount += 1;
+      currentStreak += 1;
+      if (currentStreak > maxStreak) maxStreak = currentStreak;
+      rawAwardedPoints += 10;
+    } else {
+      incorrectCount += 1;
+      currentStreak = 0;
+    }
+
+    const t = Number(entry?.timeTaken);
+    if (Number.isFinite(t) && t >= 0) {
+      totalTimeTaken += t;
+      timedAnswers += 1;
+    }
+  }
+
+  const awardedPoints = Math.min(rawAwardedPoints, MAX_POINTS_PER_SESSION);
+  const sessionId = `quiz_${crypto.randomUUID()}`;
+
+  if (awardedPoints > 0) {
+    await prisma.$transaction(async (tx) => {
+      const credit = await recordPointsCredit(tx, {
+        userId,
+        points: awardedPoints,
+        entryType: 'CREDIT_REWARD_QUESTION',
+        referenceType: 'QuizSession',
+        referenceId: sessionId,
+        idempotencyKey: `quiz:session:${sessionId}`,
+        description: `Quiz session (${sessionId})`,
+      });
+      if (!credit.replayed) {
         await tx.appUser.update({
           where: { id: userId },
-          data: { points: { increment: points } },
+          data: { points: { increment: awardedPoints } },
         });
         await tx.reward.create({
           data: {
-            userEmail: redemptionRecord.email,
-            points: points,
-            description: `Refund: payment failed for ${points} points via ${provider}`,
+            userEmail: user.email,
+            points: awardedPoints,
+            description: `Quiz session (${sessionId})`,
           },
         });
-      });
-    } catch (refundError) {
-      console.error('[QuizRedeem] CRITICAL: Refund failed after payment failure:', refundError);
-    }
-
-    return res.status(502).json({
-      success: false,
-      message: 'Payment failed. Your points have been refunded.',
-      paymentStatus: 'FAILED',
+      }
     });
+
+    publishEvent(userId, 'quiz.completed', {
+      sessionId,
+      pointsEarned: awardedPoints,
+      correctCount,
+      incorrectCount,
+      maxStreak,
+    }).catch(() => {});
   }
 
-  // Update redemption record to SUCCESSFUL
-  try {
-    await prisma.rewardRedemption.update({
-      where: { id: redemptionRecord.redemptionId },
-      data: {
-        status: 'SUCCESSFUL',
-        transactionRef: paymentResult.reference ?? null,
-        completedAt: new Date(),
-      },
-    });
-  } catch (updateErr) {
-    console.error('[QuizRedeem] Failed to update redemption record to SUCCESSFUL:', updateErr);
-  }
-
-  // Fetch updated balance
-  const updatedUser = await prisma.appUser.findUnique({
-    where: { id: userId },
-    select: { points: true },
+  return res.json({
+    id: sessionId,
+    userId,
+    totalPoints: awardedPoints,
+    correctCount,
+    incorrectCount,
+    maxStreak,
+    currentStreak,
+    averageTimePerQuestion: timedAnswers > 0 ? totalTimeTaken / timedAnswers : 0,
+    startedAt: startedAt || null,
+    completedAt: completedAt || new Date().toISOString(),
   });
+};
 
-  res.json({
-    success: true,
-    transactionRef: paymentResult.reference,
-    transactionId: paymentResult.reference,
-    cashValue: cashValue,
-    amountRedeemed: cashValue,
-    pointsDeducted: points,
-    remainingPoints: updatedUser?.points ?? 0,
-    message: `Successfully redeemed ${points} points for UGX ${cashValue.toLocaleString()}`,
-    paymentStatus: 'SUCCESSFUL',
-    status: 'SUCCESSFUL',
-    provider,
-  });
-});
-
-/**
- * Initiate disbursement for rewards
- * POST /api/payments/disburse
- */
-export const initiateDisbursement = asyncHandler(async (req, res) => {
-  // Use authenticated user ID from JWT — never trust client-supplied userId
+export const initiateDisbursement = async (req, res) => {
   const userId = req.user.id;
-  const { amount, phoneNumber, provider, reason } = req.body;
+  const { amount, phoneNumber, provider, reason } = req.body || {};
 
   if (!amount || !phoneNumber || !provider) {
     return res.status(400).json({ message: 'Missing required fields: amount, phoneNumber, provider' });
   }
+  if (!['MTN', 'AIRTEL'].includes(provider)) {
+    return res.status(400).json({ message: 'Invalid provider' });
+  }
 
+  const numericAmount = Number(amount);
   try {
-    let paymentResult;
+    validateDisbursementAmount(numericAmount, provider);
+  } catch (err) {
+    return res.status(400).json({ message: err.message });
+  }
 
-    if (provider === 'MTN') {
-      paymentResult = await processMtnPayment({
-        amount,
-        phoneNumber,
-        userId,
-        reason: reason || 'Reward disbursement',
-      });
-    } else if (provider === 'AIRTEL') {
-      paymentResult = await processAirtelPayment({
-        amount,
-        phoneNumber,
-        userId,
-        reason: reason || 'Reward disbursement',
-      });
-    } else {
-      return res.status(400).json({ message: 'Invalid provider' });
-    }
+  const referenceId = crypto.randomUUID();
+  try {
+    const paymentResult =
+      provider === 'MTN'
+        ? await processMtnPayment({
+            amount: numericAmount,
+            phoneNumber,
+            userId,
+            reason: String(reason || 'Reward disbursement').slice(0, 120),
+            referenceId,
+          })
+        : await processAirtelPayment({
+            amount: numericAmount,
+            phoneNumber,
+            userId,
+            reason: String(reason || 'Reward disbursement').slice(0, 120),
+            referenceId,
+          });
 
-    if (paymentResult && paymentResult.success) {
-      res.json({
-        success: true,
-        reference: paymentResult.reference,
-        status: 'SUCCESSFUL',
-      });
-    } else {
-      res.json({
-        success: false,
-        reference: null,
-        status: 'FAILED',
-      });
-    }
+    return res.json({
+      success: Boolean(paymentResult?.success),
+      reference: paymentResult?.reference || null,
+      status: paymentResult?.success ? 'SUCCESSFUL' : paymentResult?.pending ? 'PENDING' : 'FAILED',
+    });
   } catch (error) {
-    console.error('Error initiating disbursement:', error);
-    res.status(500).json({
+    logger.error({ userId, provider, err: error.message }, 'quiz_disbursement_failed');
+    return res.status(500).json({
       success: false,
       reference: null,
       status: 'FAILED',
-      message: error.message,
+      message: 'Disbursement failed',
     });
   }
-});
+};

@@ -1,12 +1,11 @@
 import express from 'express';
 import { recordAttempt, getAttemptsByUser } from '../controllers/questionAttemptController.mjs';
+import { verifyToken } from '../utils/verifyUser.mjs';
+import { answerLimiter } from '../lib/rateLimit.ts';
 
 const router = express.Router();
 
-// Route to record a question attempt
-router.post('/record', recordAttempt);
-
-// Route to get attempts by a specific user
-router.get('/:phoneNumber', getAttemptsByUser);
+router.post('/record', verifyToken, answerLimiter, recordAttempt);
+router.get('/:phoneNumber', verifyToken, getAttemptsByUser);
 
 export default router;

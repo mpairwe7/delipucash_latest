@@ -1,14 +1,15 @@
 import prisma from '../lib/prisma.mjs';
-import asyncHandler from 'express-async-handler';
 import { publishEvent } from '../lib/eventBus.mjs';
 import { dispatchWebhooks } from '../lib/webhookDispatcher.mjs';
-import { processMtnPayment, processAirtelPayment } from './paymentController.mjs';
 import { getRewardConfig, pointsToUgx } from '../lib/rewardConfig.mjs';
+import { recordPointsCredit } from '../lib/ledger.ts';
 import { createNotificationFromTemplateHelper } from './notificationController.mjs';
 import { checkAndUnlockAchievements } from '../lib/achievementChecker.mjs';
 import { getStore } from '../lib/memoryCache.mjs';
 import { VALID_QUESTION_TYPES, normalizeQuestionType } from '../lib/surveyQuestionTypes.mjs';
 import { validateConditionalLogic, remapConditionalLogicIds } from '../lib/surveyConditionalLogic.mjs';
+
+const MAX_QUESTIONS_PER_SURVEY = 200;
 
 // In-process cache for public survey lists. These responses carry no per-user
 // fields and no signed URLs, so they are safe to cache by query params. 90s TTL
@@ -70,6 +71,9 @@ function validateCreationPayload({ title, questions, startDate, endDate, textKey
   if (!Array.isArray(questions) || questions.length === 0) {
     return { status: 400, body: { message: 'At least one question is required' } };
   }
+  if (questions.length > MAX_QUESTIONS_PER_SURVEY) {
+    return { status: 400, body: { message: `Maximum ${MAX_QUESTIONS_PER_SURVEY} questions per survey` } };
+  }
 
   const start = new Date(startDate);
   const end = new Date(endDate);
@@ -126,7 +130,7 @@ function validateCreationPayload({ title, questions, startDate, endDate, textKey
 }
 
 // Create a Survey
-export const createSurvey = asyncHandler(async (req, res) => {
+export const createSurvey = async (req, res) => {
   const { surveyTitle, surveyDescription, questions, startDate, endDate, rewardAmount, maxResponses, totalBudget } = req.body;
   const userId = req.user?.id;
 
@@ -179,26 +183,39 @@ export const createSurvey = asyncHandler(async (req, res) => {
         },
       });
 
+      const idMap = new Map();
       const created = [];
-      for (const q of questions) {
-        created.push(
-          await tx.uploadSurvey.create({
-            data: {
-              text: q.question,
-              type: q.normalizedType,
-              options: JSON.stringify(q.options || []),
-              placeholder: q.placeholder || '',
-              minValue: q.minValue || null,
-              maxValue: q.maxValue || null,
-              required: q.required ?? true,
-              userId,
-              surveyId: newSurvey.id,
-            },
-          })
-        );
+      for (let i = 0; i < questions.length; i++) {
+        const q = questions[i];
+        const row = await tx.uploadSurvey.create({
+          data: {
+            text: q.question,
+            type: q.normalizedType,
+            options: JSON.stringify(q.options || []),
+            placeholder: q.placeholder || '',
+            minValue: q.minValue ?? null,
+            maxValue: q.maxValue ?? null,
+            required: q.required ?? true,
+            conditionalLogic: null,
+            userId,
+            surveyId: newSurvey.id,
+          },
+        });
+        idMap.set(q.clientId ?? q.id ?? `__q${i}`, row.id);
+        created.push(row);
+      }
+      for (let i = 0; i < questions.length; i++) {
+        const logic = questions[i].conditionalLogic;
+        if (!logic || !Array.isArray(logic.rules) || logic.rules.length === 0) continue;
+        const remapped = remapConditionalLogicIds(logic, idMap);
+        created[i] = await tx.uploadSurvey.update({
+          where: { id: created[i].id },
+          data: { conditionalLogic: remapped },
+        });
       }
       return created;
     });
+    surveyListCache.clear();
 
     console.log(`Survey created: ${uploadedQuestions[0]?.surveyId}, questions: ${uploadedQuestions.length}`);
 
@@ -211,10 +228,10 @@ export const createSurvey = asyncHandler(async (req, res) => {
 
     res.status(500).json({ message: 'Error creating survey and questions' });
   }
-});
+};
 
 
-export const uploadSurvey = asyncHandler(async (req, res) => {
+export const uploadSurvey = async (req, res) => {
   const { title, description, questions, startDate, endDate, rewardAmount, maxResponses, totalBudget } = req.body;
   const userId = req.user?.id;
 
@@ -307,20 +324,18 @@ export const uploadSurvey = asyncHandler(async (req, res) => {
 
     console.log(`Survey uploaded: ${uploadedQuestions[0]?.surveyId}, questions: ${uploadedQuestions.length}`);
 
+    surveyListCache.clear();
     res.status(201).json({
       message: 'Survey and questions uploaded successfully.',
       questions: uploadedQuestions,
     });
   } catch (error) {
     console.error('Error uploading survey and questions:', error);
-
     res.status(500).json({ message: 'Error uploading survey and questions' });
   }
-});
+};
 
-
-// Get Survey by ID
-export const getSurveyById = asyncHandler(async (req, res) => {
+export const getSurveyById = async (req, res) => {
   const { surveyId } = req.params;
 
   console.log('Fetching survey by ID:', surveyId);
@@ -345,10 +360,9 @@ export const getSurveyById = asyncHandler(async (req, res) => {
     console.error('Error fetching survey:', error);
     res.status(500).json({ message: 'Error fetching survey' });
   }
-});
+};
 
-// Update a Survey
-export const updateSurvey = asyncHandler(async (req, res) => {
+export const updateSurvey = async (req, res) => {
   const { surveyId } = req.params;
   const { title, description, startDate, endDate, questions, rewardAmount, maxResponses } = req.body;
   const userId = req.user?.id;
@@ -439,12 +453,33 @@ export const updateSurvey = asyncHandler(async (req, res) => {
 
     // Build update data dynamically to only update provided fields
     const updateData = {};
-    if (title !== undefined) updateData.title = title;
-    if (description !== undefined) updateData.description = description;
+    if (title !== undefined) {
+      if (typeof title !== 'string' || !title.trim() || title.length > 250) {
+        return res.status(400).json({ message: 'Invalid survey title' });
+      }
+      updateData.title = title.trim();
+    }
+    if (description !== undefined) updateData.description = typeof description === 'string' ? description.slice(0, 5000) : null;
     if (startDate !== undefined) updateData.startDate = new Date(startDate);
     if (endDate !== undefined) updateData.endDate = new Date(endDate);
-    if (rewardAmount !== undefined) updateData.rewardAmount = rewardAmount;
-    if (maxResponses !== undefined) updateData.maxResponses = maxResponses;
+    if (rewardAmount !== undefined) {
+      const r = Number(rewardAmount);
+      if (!Number.isFinite(r) || r < 0 || r > 1_000_000) {
+        return res.status(400).json({ message: 'Invalid rewardAmount' });
+      }
+      updateData.rewardAmount = r;
+    }
+    if (maxResponses !== undefined) {
+      if (maxResponses !== null) {
+        const mr = Number(maxResponses);
+        if (!Number.isInteger(mr) || mr < 1 || mr > 1_000_000) {
+          return res.status(400).json({ message: 'Invalid maxResponses' });
+        }
+        updateData.maxResponses = mr;
+      } else {
+        updateData.maxResponses = null;
+      }
+    }
 
     // Survey metadata + question writes are atomic. Question updates are scoped
     // to THIS survey via updateMany({ id, surveyId }) — the previous unscoped
@@ -491,7 +526,7 @@ export const updateSurvey = asyncHandler(async (req, res) => {
       return updated;
     });
 
-    console.log('Survey updated successfully:', updatedSurvey.id);
+    surveyListCache.clear();
     res.status(200).json({ message: 'Survey updated successfully', survey: updatedSurvey });
   } catch (error) {
     if (error?.unknownQuestionIds) {
@@ -504,10 +539,9 @@ export const updateSurvey = asyncHandler(async (req, res) => {
     console.error('Error updating survey:', error);
     res.status(500).json({ message: 'Error updating survey' });
   }
-});
+};
 
-// Delete a Survey
-export const deleteSurvey = asyncHandler(async (req, res) => {
+export const deleteSurvey = async (req, res) => {
   const { surveyId } = req.params;
   const userId = req.user?.id;
 
@@ -565,10 +599,9 @@ export const deleteSurvey = asyncHandler(async (req, res) => {
       );
     }
 
-    console.log('Survey deleted successfully:', surveyId);
+    surveyListCache.clear();
     res.status(200).json({ message: 'Survey deleted successfully' });
   } catch (error) {
-    // Race backstop: a response landed between the count and the delete
     if (error?.code === 'P2003') {
       return res.status(409).json({
         code: 'SURVEY_HAS_RESPONSES',
@@ -578,13 +611,9 @@ export const deleteSurvey = asyncHandler(async (req, res) => {
     console.error('Error deleting survey:', error);
     res.status(500).json({ message: 'Error deleting survey' });
   }
-});
+};
 
-/**
- * Check if user has already attempted a survey
- * Industry standard: Single attempt per user per survey
- */
-export const checkSurveyAttempt = asyncHandler(async (req, res) => {
+export const checkSurveyAttempt = async (req, res) => {
   const { surveyId } = req.params;
   const userId = req.user?.id;
 
@@ -621,9 +650,9 @@ export const checkSurveyAttempt = asyncHandler(async (req, res) => {
       hasAttempted: false,
     });
   }
-});
+};
 
-export const submitSurveyResponse = asyncHandler(async (req, res) => {
+export const submitSurveyResponse = async (req, res) => {
   const { surveyId } = req.params;
   const { responses, answers } = req.body;
   const userId = req.user?.id;
@@ -662,6 +691,14 @@ export const submitSurveyResponse = asyncHandler(async (req, res) => {
         success: false,
         submitted: false,
         message: 'Survey not found.',
+      });
+    }
+    if (survey.userId === userId) {
+      return res.status(403).json({
+        success: false,
+        submitted: false,
+        code: 'SELF_SUBMIT_NOT_ALLOWED',
+        message: 'You cannot submit a response to your own survey.',
       });
     }
 
@@ -791,10 +828,22 @@ export const submitSurveyResponse = asyncHandler(async (req, res) => {
       });
 
       if (pointsAwarded > 0) {
-        await tx.appUser.update({
-          where: { id: userId },
-          data: { points: { increment: pointsAwarded } },
+        const credit = await recordPointsCredit(tx, {
+          userId,
+          points: pointsAwarded,
+          entryType: 'CREDIT_SURVEY',
+          referenceType: 'SurveyResponse',
+          referenceId: created.id,
+          idempotencyKey: `survey:completion:${created.id}`,
+          description: 'Survey completion reward',
+          metadata: { surveyId },
         });
+        if (!credit.replayed) {
+          await tx.appUser.update({
+            where: { id: userId },
+            data: { points: { increment: pointsAwarded } },
+          });
+        }
       }
 
       return created;
@@ -874,10 +923,9 @@ export const submitSurveyResponse = asyncHandler(async (req, res) => {
       message: 'Error submitting survey response',
     });
   }
-});
+};
 
-// Get Survey Responses (with pagination, owner/admin only)
-export const getSurveyResponses = asyncHandler(async (req, res) => {
+export const getSurveyResponses = async (req, res) => {
   const { surveyId } = req.params;
   const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 20, 100));
@@ -930,10 +978,9 @@ export const getSurveyResponses = asyncHandler(async (req, res) => {
     console.error('Error fetching survey responses:', error);
     res.status(500).json({ message: 'Error fetching survey responses' });
   }
-});
+};
 
-// Get Surveys by Status (running or upcoming)
-export const getSurveysByStatus = asyncHandler(async (req, res) => {
+export const getSurveysByStatus = async (req, res) => {
   console.log('Request received to get surveys by status');
   const { status } = req.params; // 'running' or 'upcoming'
   console.log(`Status requested: ${status}`);
@@ -1017,10 +1064,9 @@ export const getSurveysByStatus = asyncHandler(async (req, res) => {
     console.error('Error retrieving surveys:', error);
     res.status(500).json({ message: 'Error retrieving surveys' });
   }
-});
+};
 
-// Get All Surveys
-export const getAllSurveys = asyncHandler(async (req, res) => {
+export const getAllSurveys = async (req, res) => {
   const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const limit = Math.max(1, Math.min(parseInt(req.query.limit, 10) || 20, 100));
   const { status } = req.query;
@@ -1098,10 +1144,9 @@ export const getAllSurveys = asyncHandler(async (req, res) => {
       message: 'Error retrieving surveys',
     });
   }
-});
+};
 
-// Get Survey Analytics (owner/admin only, optimized with sampling)
-export const getSurveyAnalytics = asyncHandler(async (req, res) => {
+export const getSurveyAnalytics = async (req, res) => {
   const { surveyId } = req.params;
   const requestingUserId = req.user?.id;
 
@@ -1218,148 +1263,9 @@ export const getSurveyAnalytics = asyncHandler(async (req, res) => {
     console.error('Error fetching survey analytics:', error);
     res.status(500).json({ success: false, message: 'Error fetching analytics' });
   }
-});
+};
 
-// ── Survey Auto-Payout Helpers ──
-
-// Detect MoMo provider from Ugandan phone number
-// Handles: 07xxxxxxxx, 256xxxxxxxx, +256xxxxxxxx
-// eslint-disable-next-line no-unused-vars -- DORMANT BY DESIGN: part of the unwired payout pipeline documented below
-function detectMoMoProvider(phone) {
-  const cleaned = phone.replace(/[^0-9]/g, '');
-  // Normalize to local 10-digit format (0xxxxxxxxx)
-  let local = cleaned;
-  if (local.startsWith('256') && local.length >= 12) {
-    local = '0' + local.slice(3);
-  }
-  // Must be a valid 10-digit Ugandan number
-  if (local.length !== 10 || !local.startsWith('0')) return null;
-  // MTN Uganda: 077x, 078x, 076x
-  if (/^07[678]/.test(local)) return 'MTN';
-  // Airtel Uganda: 075x, 070x
-  if (/^07[05]/.test(local)) return 'AIRTEL';
-  return null;
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// DORMANT BY DESIGN — survey MoMo payouts are intentionally NOT wired up.
-//
-// processSurveyPayout / rollbackPayoutBudget are a complete disbursement
-// pipeline (MTN/Airtel, retry + backoff, atomic budget rollback), but nothing
-// calls them: Survey.totalBudget is a self-declared number with NO
-// funding/escrow flow behind it, so activating payouts would disburse the
-// PLATFORM's MoMo money against unfunded creator promises. Respondents are
-// instead credited config-driven points at submission (and the client now
-// promises exactly that — see the 2026-06-11 "reward honesty" changelog entry,
-// which also documents the gated activation design: atomic budget spend at
-// submission, PENDING persist, async payout, points fallback, stale-PENDING
-// sweeper). Do not call these until an escrow/funding product decision exists.
-// ─────────────────────────────────────────────────────────────────────────────
-
-// Process survey respondent payout with retry + exponential backoff
-const SURVEY_PAYOUT_MAX_RETRIES = 3;
-const SURVEY_PAYOUT_BASE_DELAY_MS = 1000;
-
-// eslint-disable-next-line no-unused-vars -- DORMANT BY DESIGN: see block comment above
-async function processSurveyPayout({ responseId, phone, provider, amount, userId, surveyId }, attempt = 1) {
-  try {
-    console.log(`Processing survey payout: response=${responseId}, amount=${amount}, provider=${provider} (attempt ${attempt}/${SURVEY_PAYOUT_MAX_RETRIES})`);
-
-    let paymentResult = null;
-
-    if (provider === 'MTN') {
-      paymentResult = await processMtnPayment({
-        amount,
-        phoneNumber: phone,
-        userId,
-        reason: `Survey reward payout - Survey ${surveyId}`,
-      });
-    } else if (provider === 'AIRTEL') {
-      paymentResult = await processAirtelPayment({
-        amount,
-        phoneNumber: phone,
-        userId,
-        reason: `Survey reward payout - Survey ${surveyId}`,
-      });
-    }
-
-    if (paymentResult && paymentResult.success) {
-      await prisma.surveyResponse.update({
-        where: { id: responseId },
-        data: {
-          paymentStatus: 'SUCCESSFUL',
-          paymentReference: paymentResult.reference,
-          paidAt: new Date(),
-        },
-      });
-
-      console.log(`Survey payout successful: response=${responseId}, ref=${paymentResult.reference}`);
-
-      // SSE: Notify respondent of payout success
-      publishEvent(userId, 'survey.payout.success', {
-        surveyId,
-        amount,
-        provider,
-        reference: paymentResult.reference,
-      }).catch(() => {});
-
-      return { status: 'SUCCESSFUL', reference: paymentResult.reference };
-    } else {
-      // Retry with exponential backoff
-      if (attempt < SURVEY_PAYOUT_MAX_RETRIES) {
-        const delay = SURVEY_PAYOUT_BASE_DELAY_MS * Math.pow(2, attempt - 1);
-        console.log(`Survey payout attempt ${attempt} failed for response=${responseId}, retrying in ${delay}ms...`);
-        await new Promise(resolve => setTimeout(resolve, delay));
-        return processSurveyPayout({ responseId, phone, provider, amount, userId, surveyId }, attempt + 1);
-      }
-
-      // All retries exhausted — atomic rollback: mark FAILED + release budget
-      await rollbackPayoutBudget(responseId, surveyId, amount);
-
-      console.log(`Survey payout failed after ${SURVEY_PAYOUT_MAX_RETRIES} attempts: response=${responseId}`);
-
-      publishEvent(userId, 'survey.payout.failed', { surveyId, amount, provider }).catch(() => {});
-
-      return { status: 'FAILED', reference: null };
-    }
-  } catch (error) {
-    console.error(`Survey payout error (attempt ${attempt}): response=${responseId}`, error);
-
-    if (attempt < SURVEY_PAYOUT_MAX_RETRIES) {
-      const delay = SURVEY_PAYOUT_BASE_DELAY_MS * Math.pow(2, attempt - 1);
-      await new Promise(resolve => setTimeout(resolve, delay));
-      return processSurveyPayout({ responseId, phone, provider, amount, userId, surveyId }, attempt + 1);
-    }
-
-    // Atomic rollback: mark FAILED + release budget in single transaction
-    await rollbackPayoutBudget(responseId, surveyId, amount);
-
-    publishEvent(userId, 'survey.payout.failed', { surveyId, amount, provider }).catch(() => {});
-
-    return { status: 'FAILED', reference: null };
-  }
-}
-
-// Atomic rollback: mark response FAILED + decrement budget in one transaction
-async function rollbackPayoutBudget(responseId, surveyId, amount) {
-  try {
-    await prisma.$transaction([
-      prisma.surveyResponse.update({
-        where: { id: responseId },
-        data: { paymentStatus: 'FAILED' },
-      }),
-      prisma.survey.update({
-        where: { id: surveyId },
-        data: { amountDisbursed: { decrement: amount } },
-      }),
-    ]);
-  } catch (rollbackError) {
-    console.error(`Payout rollback failed: response=${responseId}`, rollbackError);
-  }
-}
-
-// Get payout summary for a survey (owner only)
-export const getSurveyPayoutSummary = asyncHandler(async (req, res) => {
+export const getSurveyPayoutSummary = async (req, res) => {
   const { surveyId } = req.params;
   const userId = req.user?.id;
 
@@ -1400,4 +1306,4 @@ export const getSurveyPayoutSummary = asyncHandler(async (req, res) => {
       budgetRemaining: survey.totalBudget ? survey.totalBudget - survey.amountDisbursed : null,
     },
   });
-});
+};

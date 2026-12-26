@@ -2,43 +2,52 @@ import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
+import { createLogger } from './logger.ts';
 
-// Singleton pattern for Prisma Client in serverless environment
+const log = createLogger('prisma');
 const globalForPrisma = globalThis;
 
-// Runtime uses pooled connection (port 6543, PgBouncer transaction mode).
-// DIRECT_DATABASE_URL (port 5432) is only for Prisma Migrate in prisma.config.ts.
-const connectionString = process.env.DATABASE_URL || process.env.DIRECT_DATABASE_URL;
+function createPrismaInstance() {
+  const connectionString = process.env.DATABASE_URL || process.env.DIRECT_DATABASE_URL;
+  if (!connectionString) {
+    throw new Error('DATABASE_URL or DIRECT_DATABASE_URL is required for Prisma Client');
+  }
 
-if (!connectionString) {
-  throw new Error('DATABASE_URL or DIRECT_DATABASE_URL is required for Prisma Client');
+  const maxPool = Number.parseInt(process.env.PG_POOL_MAX || '5', 10);
+  const pool = new pg.Pool({
+    connectionString,
+    max: Number.isFinite(maxPool) && maxPool > 0 ? maxPool : 5,
+    idleTimeoutMillis: 20_000,
+    connectionTimeoutMillis: 10_000,
+  });
+
+  pool.on('error', (err) => {
+    log.error({ err: err.message }, 'Idle pg pool client error');
+  });
+
+  const adapter = new PrismaPg(pool);
+  const client = new PrismaClient({
+    adapter,
+    log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
+  });
+
+  return { pool, client };
 }
 
-const pool = new pg.Pool({
-  connectionString,
-  max: 2,                // Low pool size — PgBouncer handles concurrency
-  idleTimeoutMillis: 20_000,  // Release idle connections after 20s
-  connectionTimeoutMillis: 10_000, // Fail fast on connection timeout
-});
-const adapter = new PrismaPg(pool);
-
-// Prisma configuration
-const prismaOptions = {
-  adapter: adapter,
-  log: process.env.NODE_ENV === 'development' ? ['query', 'info', 'warn', 'error'] : ['error'],
-};
-
-// Create the prisma instance
-const prisma = globalForPrisma.prisma || new PrismaClient(prismaOptions);
-
-// Prevent multiple instances in development
-if (process.env.NODE_ENV !== 'production') {
-  globalForPrisma.prisma = prisma;
+const existing = globalForPrisma.__delipucashPrisma;
+const bundle = existing || createPrismaInstance();
+if (!existing) {
+  globalForPrisma.__delipucashPrisma = bundle;
 }
 
-// Graceful shutdown
-process.on('beforeExit', async () => {
-  await prisma.$disconnect();
-});
+const prisma = bundle.client;
+
+export async function disconnectPrisma() {
+  try {
+    await bundle.client.$disconnect();
+  } finally {
+    await bundle.pool.end().catch(() => {});
+  }
+}
 
 export default prisma;

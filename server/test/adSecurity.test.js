@@ -1,36 +1,22 @@
 /**
  * Phase 1 security regression tests for AdController.
- *
- * Locks the invariants that stop the budget-drain + tamper holes:
- *  - Tracking spends budget ATOMICALLY and only for a servable ad: the updateMany WHERE
- *    carries the budget ceiling (amountSpent <= totalBudget - cost) and the
- *    active/approved/in-window conditions, so concurrent requests can't overspend and
- *    paused/expired/unapproved ads aren't charged.
- *  - Budget-exhausted → auto-pause; not-servable → 409.
- *  - updateAd / deleteAd require ownership (or admin/moderator), and updateAd whitelists
- *    campaign fields so an owner can't self-approve or reset their spend.
- *
- * Prisma + R2 + cache are stubbed via bun's mock.module BEFORE importing the controller.
  */
-import { test, expect, mock, beforeEach } from 'bun:test';
+import test, { mock, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 
 const prismaMock = {
   ad: {
-    findUnique: mock(async () => null),
-    update: mock(async (args) => ({ id: 'ad-1', ...args.data })),
-    updateMany: mock(async () => ({ count: 1 })),
-    delete: mock(async () => ({})),
+    findUnique: mock.fn(async () => null),
+    update: mock.fn(async (args) => ({ id: 'ad-1', ...args.data })),
+    updateMany: mock.fn(async () => ({ count: 1 })),
+    delete: mock.fn(async () => ({})),
   },
   appUser: {
-    findUnique: mock(async () => ({ role: 'USER' })),
+    findUnique: mock.fn(async () => ({ role: 'USER' })),
   },
 };
 
-// Only prisma is mocked. We deliberately do NOT mock ../lib/r2.mjs or ../lib/memoryCache.mjs:
-// bun's mock.module is process-global, so a PARTIAL mock would drop their other exports
-// (STORAGE_PATHS, TTLCache) for unrelated test files in the same run. These tests never
-// sign URLs, so the real modules load fine.
-mock.module('../lib/prisma.mjs', () => ({ default: prismaMock }));
+mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
 
 const { trackAdImpression, updateAd, deleteAd } = await import('../controllers/AdController.mjs');
 
@@ -49,40 +35,36 @@ const servableCpmAd = {
 };
 
 beforeEach(() => {
-  prismaMock.ad.findUnique = mock(async () => null);
-  prismaMock.ad.updateMany = mock(async () => ({ count: 1 }));
-  prismaMock.ad.update = mock(async (args) => ({ id: 'ad-1', ...args.data }));
-  prismaMock.appUser.findUnique = mock(async () => ({ role: 'USER' }));
+  prismaMock.ad.findUnique = mock.fn(async () => null);
+  prismaMock.ad.updateMany = mock.fn(async () => ({ count: 1 }));
+  prismaMock.ad.update = mock.fn(async (args) => ({ id: 'ad-1', ...args.data }));
+  prismaMock.ad.delete = mock.fn(async () => ({}));
+  prismaMock.appUser.findUnique = mock.fn(async () => ({ role: 'USER' }));
 });
 
 test('trackAdImpression charges atomically with a budget ceiling + servable guard', async () => {
-  prismaMock.ad.findUnique = mock(async () => ({ ...servableCpmAd }));
+  prismaMock.ad.findUnique = mock.fn(async () => ({ ...servableCpmAd }));
   let captured;
-  prismaMock.ad.updateMany = mock(async (args) => { captured = args; return { count: 1 }; });
+  prismaMock.ad.updateMany = mock.fn(async (args) => { captured = args; return { count: 1 }; });
 
   const res = makeRes();
   await trackAdImpression({ params: { adId: 'ad-1' }, body: {} }, res, () => {});
 
-  expect(res.statusCode).toBe(200);
-  expect(res.body.success).toBe(true);
-  // CPM cost = bidAmount/1000 = 1; ceiling = totalBudget - cost = 99.
-  expect(captured.where.id).toBe('ad-1');
-  expect(captured.where.isActive).toBe(true);
-  expect(captured.where.status).toBe('approved');
-  expect(captured.where.amountSpent).toEqual({ lte: 99 });
-  // in-window conditions present
-  expect(Array.isArray(captured.where.AND)).toBe(true);
-  // increments the counter + spend in the SAME statement
-  expect(captured.data.impressions).toEqual({ increment: 1 });
-  expect(captured.data.amountSpent).toEqual({ increment: 1 });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.equal(captured.where.id, 'ad-1');
+  assert.equal(captured.where.isActive, true);
+  assert.equal(captured.where.status, 'approved');
+  assert.deepEqual(captured.where.amountSpent, { lte: 99 });
+  assert.equal(Array.isArray(captured.where.AND), true);
+  assert.deepEqual(captured.data.impressions, { increment: 1 });
+  assert.deepEqual(captured.data.amountSpent, { increment: 1 });
 });
 
 test('trackAdImpression auto-pauses when the budget is exhausted', async () => {
-  prismaMock.ad.findUnique = mock(async () => ({ ...servableCpmAd, amountSpent: 100 }));
-  prismaMock.ad.updateMany = mock(async () => ({ count: 0 })); // guard rejected the spend
+  prismaMock.ad.findUnique = mock.fn(async () => ({ ...servableCpmAd, amountSpent: 100 }));
   let pauseArgs;
-  // second updateMany call (the pause) — same mock; capture the pause write
-  prismaMock.ad.updateMany = mock(async (args) => {
+  prismaMock.ad.updateMany = mock.fn(async (args) => {
     if (args.data?.status === 'completed') { pauseArgs = args; return { count: 1 }; }
     return { count: 0 };
   });
@@ -90,34 +72,34 @@ test('trackAdImpression auto-pauses when the budget is exhausted', async () => {
   const res = makeRes();
   await trackAdImpression({ params: { adId: 'ad-1' }, body: {} }, res, () => {});
 
-  expect(res.body.success).toBe(false);
-  expect(res.body.message).toBe('Budget exhausted');
-  expect(pauseArgs.data).toMatchObject({ status: 'completed', isActive: false });
+  assert.equal(res.body.success, false);
+  assert.equal(res.body.message, 'Budget exhausted');
+  assert.equal(pauseArgs.data.status, 'completed');
+  assert.equal(pauseArgs.data.isActive, false);
 });
 
 test('trackAdImpression returns 409 when the ad is not servable (and does not overspend)', async () => {
-  // Under budget, but the atomic guard rejected (e.g. paused/expired) → count 0, not over budget.
-  prismaMock.ad.findUnique = mock(async () => ({ ...servableCpmAd, amountSpent: 0 }));
-  prismaMock.ad.updateMany = mock(async () => ({ count: 0 }));
+  prismaMock.ad.findUnique = mock.fn(async () => ({ ...servableCpmAd, amountSpent: 0 }));
+  prismaMock.ad.updateMany = mock.fn(async () => ({ count: 0 }));
 
   const res = makeRes();
   await trackAdImpression({ params: { adId: 'ad-1' }, body: {} }, res, () => {});
 
-  expect(res.statusCode).toBe(409);
-  expect(res.body.success).toBe(false);
-  expect(res.body.message).toBe('Ad not servable');
+  assert.equal(res.statusCode, 409);
+  assert.equal(res.body.success, false);
+  assert.equal(res.body.message, 'Ad not servable');
 });
 
 test('trackAdImpression 404s for a missing ad', async () => {
-  prismaMock.ad.findUnique = mock(async () => null);
+  prismaMock.ad.findUnique = mock.fn(async () => null);
   const res = makeRes();
   await trackAdImpression({ params: { adId: 'missing' }, body: {} }, res, () => {});
-  expect(res.statusCode).toBe(404);
+  assert.equal(res.statusCode, 404);
 });
 
 test('updateAd rejects a non-owner with 403', async () => {
-  prismaMock.ad.findUnique = mock(async () => ({ id: 'ad-1', userId: 'owner' }));
-  prismaMock.appUser.findUnique = mock(async () => ({ role: 'USER' }));
+  prismaMock.ad.findUnique = mock.fn(async () => ({ id: 'ad-1', userId: 'owner' }));
+  prismaMock.appUser.findUnique = mock.fn(async () => ({ role: 'USER' }));
 
   const res = makeRes();
   await updateAd(
@@ -125,14 +107,14 @@ test('updateAd rejects a non-owner with 403', async () => {
     res, () => {},
   );
 
-  expect(res.statusCode).toBe(403);
-  expect(prismaMock.ad.update).not.toHaveBeenCalled();
+  assert.equal(res.statusCode, 403);
+  assert.equal(prismaMock.ad.update.mock.callCount(), 0);
 });
 
 test('updateAd whitelists fields — owner cannot self-approve or reset spend', async () => {
-  prismaMock.ad.findUnique = mock(async () => ({ id: 'ad-1', userId: 'owner' }));
+  prismaMock.ad.findUnique = mock.fn(async () => ({ id: 'ad-1', userId: 'owner' }));
   let captured;
-  prismaMock.ad.update = mock(async (args) => { captured = args; return { id: 'ad-1' }; });
+  prismaMock.ad.update = mock.fn(async (args) => { captured = args; return { id: 'ad-1' }; });
 
   const res = makeRes();
   await updateAd(
@@ -144,29 +126,29 @@ test('updateAd whitelists fields — owner cannot self-approve or reset spend', 
     res, () => {},
   );
 
-  expect(res.statusCode).toBe(200);
-  expect(captured.data.title).toBe('New title');
-  expect(captured.data.status).toBeUndefined();
-  expect(captured.data.amountSpent).toBeUndefined();
-  expect(captured.data.isActive).toBeUndefined();
-  expect(captured.data.clicks).toBeUndefined();
+  assert.equal(res.statusCode, 200);
+  assert.equal(captured.data.title, 'New title');
+  assert.equal(captured.data.status, undefined);
+  assert.equal(captured.data.amountSpent, undefined);
+  assert.equal(captured.data.isActive, undefined);
+  assert.equal(captured.data.clicks, undefined);
 });
 
 test('deleteAd rejects a non-owner with 403', async () => {
-  prismaMock.ad.findUnique = mock(async () => ({ id: 'ad-1', userId: 'owner' }));
-  prismaMock.appUser.findUnique = mock(async () => ({ role: 'USER' }));
+  prismaMock.ad.findUnique = mock.fn(async () => ({ id: 'ad-1', userId: 'owner' }));
+  prismaMock.appUser.findUnique = mock.fn(async () => ({ role: 'USER' }));
 
   const res = makeRes();
   await deleteAd({ params: { adId: 'ad-1' }, user: { id: 'attacker' } }, res, () => {});
 
-  expect(res.statusCode).toBe(403);
-  expect(prismaMock.ad.delete).not.toHaveBeenCalled();
+  assert.equal(res.statusCode, 403);
+  assert.equal(prismaMock.ad.delete.mock.callCount(), 0);
 });
 
 test('admin/moderator may update an ad they do not own', async () => {
-  prismaMock.ad.findUnique = mock(async () => ({ id: 'ad-1', userId: 'owner' }));
-  prismaMock.appUser.findUnique = mock(async () => ({ role: 'MODERATOR' }));
-  prismaMock.ad.update = mock(async (args) => ({ id: 'ad-1', ...args.data }));
+  prismaMock.ad.findUnique = mock.fn(async () => ({ id: 'ad-1', userId: 'owner' }));
+  prismaMock.appUser.findUnique = mock.fn(async () => ({ role: 'MODERATOR' }));
+  prismaMock.ad.update = mock.fn(async (args) => ({ id: 'ad-1', ...args.data }));
 
   const res = makeRes();
   await updateAd(
@@ -174,6 +156,6 @@ test('admin/moderator may update an ad they do not own', async () => {
     res, () => {},
   );
 
-  expect(res.statusCode).toBe(200);
-  expect(res.body.success).toBe(true);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
 });

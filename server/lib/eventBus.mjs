@@ -1,6 +1,7 @@
 import prisma from './prisma.mjs';
 import { isListenerActive } from './pgNotify.mjs';
 import { REALTIME_ENABLED } from './realtimeFlag.mjs';
+import { safeJsonStringify } from './jsonSafe.ts';
 
 /**
  * Publish an event to the SSE event log.
@@ -29,7 +30,7 @@ export async function publishEvent(userId, type, payload) {
 
   try {
     // Guard: validate payload won't cause issues downstream
-    const payloadStr = JSON.stringify(payload);
+    const payloadStr = safeJsonStringify(payload);
     if (payloadStr.length > 65_536) {
       console.warn(`[SSE EventBus] Payload too large (${payloadStr.length} bytes) for event ${type}, truncating to metadata only`);
       payload = { _truncated: true, type };
@@ -99,13 +100,12 @@ export async function cleanupOldEvents(olderThanMinutes = 60) {
   // Debounce: skip if cleanup ran within the last minute
   const now = Date.now();
   if (now - lastCleanupTime < CLEANUP_DEBOUNCE_MS) return;
-  lastCleanupTime = now;
-
   const cutoff = new Date(now - olderThanMinutes * 60 * 1000);
   try {
     const result = await prisma.sSEEvent.deleteMany({
       where: { createdAt: { lt: cutoff } },
     });
+    lastCleanupTime = now;
     if (result.count > 0) {
       console.log(`[SSE EventBus] Cleaned up ${result.count} expired events (older than ${olderThanMinutes}m)`);
     }

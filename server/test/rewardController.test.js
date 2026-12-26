@@ -1,109 +1,279 @@
 /**
- * Unit tests for high-value redemption guards in rewardController.
- *
- * These tests focus on the parts of the redeem flow that are pure or easily
- * isolatable without spinning up Postgres:
- *   - phone format validation
- *   - velocity rule arithmetic
- *   - referral qualification gating logic
- *
- * Use `bun test`. Real prisma client is replaced with a lightweight mock.
+ * Unit tests for real rewardController handlers (redeemRewards, verifyPhone, claimDailyReward).
  */
-
-import test from 'node:test';
+import crypto from 'node:crypto';
+import test, { mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-// Mirror the helpers used inside rewardController for direct unit testing.
-function isPhoneVerified(verifiedJson, cleanedPhone) {
-  if (!verifiedJson) return false;
-  const list = Array.isArray(verifiedJson) ? verifiedJson : [];
-  return list.includes(cleanedPhone);
+const hashCode = (c) => crypto.createHash('sha256').update(String(c)).digest('hex');
+
+let mtnPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
+let airtelPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
+
+const prismaMock = {
+  appUser: {
+    findUnique: mock.fn(async () => null),
+    update: mock.fn(async () => ({})),
+    updateMany: mock.fn(async () => ({ count: 1 })),
+  },
+  reward: {
+    findFirst: mock.fn(async () => null),
+    findMany: mock.fn(async () => []),
+    create: mock.fn(async () => ({})),
+    createMany: mock.fn(async () => ({ count: 0 })),
+  },
+  rewardRedemption: {
+    count: mock.fn(async () => 0),
+    findFirst: mock.fn(async () => null),
+    create: mock.fn(async (args) => ({ id: 'red-1', ...args.data })),
+    update: mock.fn(async (args) => ({ id: args.where.id, ...args.data })),
+    updateMany: mock.fn(async () => ({ count: 1 })),
+  },
+  referral: {
+    findUnique: mock.fn(async () => null),
+  },
+  $transaction: mock.fn(async (fn) => fn(prismaMock)),
+};
+
+mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
+mock.module('../lib/rewardConfig.mjs', {
+  exports: {
+    getRewardConfig: async () => ({
+      surveyCompletionPoints: 10,
+      pointsToCashNumerator: 2000,
+      pointsToCashDenominator: 50,
+      minWithdrawalPoints: 50,
+    }),
+    pointsToUgx: (p, c) => Math.floor((p * c.pointsToCashNumerator) / c.pointsToCashDenominator),
+  },
+});
+mock.module('../lib/eventBus.mjs', { exports: { publishEvent: async () => {} } });
+mock.module('../controllers/notificationController.mjs', { exports: { createNotificationFromTemplateHelper: async () => {} } });
+mock.module('../lib/achievementChecker.mjs', { exports: { checkAndUnlockAchievements: async () => {} } });
+mock.module('../lib/emailService.mjs', { exports: { send2FACode: async () => ({ success: true }) } });
+mock.module('../lib/ledger.ts', {
+  exports: {
+    recordPointsCredit: async () => ({ id: 'ltx-credit', idempotencyKey: 'k', replayed: false }),
+    recordWithdrawalHold: async () => ({ id: 'ltx-hold', idempotencyKey: 'k', replayed: false }),
+    recordWithdrawalSettlement: async () => ({ id: 'ltx-settle', idempotencyKey: 'k', replayed: false }),
+    recordWithdrawalRelease: async () => ({ id: 'ltx-release', idempotencyKey: 'k', replayed: false }),
+  },
+});
+let queueEnabledFlag = false;
+const enqueueCalls = [];
+mock.module('../lib/payoutQueue.ts', {
+  exports: {
+    isQueueEnabled: () => queueEnabledFlag,
+    enqueueRedemptionPayout: async (id) => {
+      enqueueCalls.push(id);
+      return { queued: true, messageId: 'msg-1' };
+    },
+  },
+});
+mock.module('../controllers/paymentController.mjs', {
+  exports: {
+    processMtnPayment: (...args) => mtnPayImpl(...args),
+    processAirtelPayment: (...args) => airtelPayImpl(...args),
+  },
+});
+
+const { redeemRewards, verifyPhone, claimDailyReward } = await import('../controllers/rewardController.mjs');
+
+function makeRes() {
+  return {
+    statusCode: 200,
+    body: null,
+    status(c) { this.statusCode = c; return this; },
+    json(b) { this.body = b; return this; },
+  };
 }
 
-test('isPhoneVerified — empty list rejects every phone', () => {
-  assert.equal(isPhoneVerified(null, '0770000001'), false);
-  assert.equal(isPhoneVerified([], '0770000001'), false);
-  assert.equal(isPhoneVerified({}, '0770000001'), false);
+beforeEach(() => {
+  queueEnabledFlag = false;
+  enqueueCalls.length = 0;
+  mtnPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
+  airtelPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
+  prismaMock.appUser.findUnique = mock.fn(async () => ({
+    email: 'u@example.com',
+    verifiedMomoNumbers: ['256770000001'],
+    deletedAt: null,
+  }));
+  prismaMock.appUser.update = mock.fn(async () => ({ twoFactorAttempts: 1 }));
+  prismaMock.appUser.updateMany = mock.fn(async () => ({ count: 1 }));
+  prismaMock.reward.findFirst = mock.fn(async () => null);
+  prismaMock.reward.findMany = mock.fn(async () => []);
+  prismaMock.reward.create = mock.fn(async () => ({}));
+  prismaMock.rewardRedemption.count = mock.fn(async () => 0);
+  prismaMock.rewardRedemption.findFirst = mock.fn(async () => null);
+  prismaMock.rewardRedemption.create = mock.fn(async (args) => ({ id: 'red-1', ...args.data }));
+  prismaMock.rewardRedemption.updateMany = mock.fn(async () => ({ count: 1 }));
+  prismaMock.referral.findUnique = mock.fn(async () => null);
+  prismaMock.$transaction = mock.fn(async (fn) => fn(prismaMock));
 });
 
-test('isPhoneVerified — only matches exact MSISDN strings', () => {
-  const list = ['0770000001', '256770000002'];
-  assert.equal(isPhoneVerified(list, '0770000001'), true);
-  assert.equal(isPhoneVerified(list, '256770000002'), true);
-  assert.equal(isPhoneVerified(list, '0770000003'), false);
-  // No fuzzy / partial matches.
-  assert.equal(isPhoneVerified(list, '770000001'), false);
+test('redeemRewards rejects NaN and negative amounts', async () => {
+  const resNaN = makeRes();
+  await redeemRewards(
+    { user: { id: 'u-1' }, body: { pointsToRedeem: 'abc', provider: 'MTN', phoneNumber: '0770000001', type: 'CASH' } },
+    resNaN,
+  );
+  assert.equal(resNaN.statusCode, 400);
+  assert.equal(resNaN.body.error, 'INVALID_AMOUNT');
+
+  const resNeg = makeRes();
+  await redeemRewards(
+    { user: { id: 'u-1' }, body: { pointsToRedeem: -100, provider: 'MTN', phoneNumber: '0770000001', type: 'CASH' } },
+    resNeg,
+  );
+  assert.equal(resNeg.statusCode, 400);
+  assert.equal(resNeg.body.error, 'INVALID_AMOUNT');
 });
 
-// Phone format check used at the top of redeemRewards.
-function validatePhone(phoneNumber) {
-  const cleaned = String(phoneNumber || '').replace(/[^0-9]/g, '');
-  if (cleaned.length < 9 || cleaned.length > 13) return { ok: false, error: 'INVALID_PHONE' };
-  let local = cleaned;
-  if (local.startsWith('256') && local.length >= 12) local = '0' + local.slice(3);
-  if (local.startsWith('0')) {
-    if (!/^(07[05678]|039)/.test(local)) return { ok: false, error: 'UNSUPPORTED_PREFIX' };
-  }
-  return { ok: true, cleaned, local };
-}
-
-test('validatePhone — accepts MTN local format', () => {
-  assert.equal(validatePhone('0770000001').ok, true);
-  assert.equal(validatePhone('0780000001').ok, true);
+test('redeemRewards rejects provider/phone prefix mismatch', async () => {
+  const res = makeRes();
+  await redeemRewards(
+    { user: { id: 'u-1' }, body: { pointsToRedeem: 50, provider: 'AIRTEL', phoneNumber: '0770000001', type: 'CASH' } },
+    res,
+  );
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.body.error, 'PROVIDER_PHONE_MISMATCH');
 });
 
-test('validatePhone — accepts Airtel prefixes', () => {
-  assert.equal(validatePhone('0750000001').ok, true);
-  assert.equal(validatePhone('0700000001').ok, true);
+test('redeemRewards accepts quiz aliases (points + redemptionType)', async () => {
+  const res = makeRes();
+  await redeemRewards(
+    {
+      user: { id: 'u-1' },
+      body: { points: 50, provider: 'MTN', phoneNumber: '0770000001', redemptionType: 'CASH', idempotencyKey: 'k-1' },
+    },
+    res,
+  );
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.pointsDeducted, 50);
+  assert.equal(res.body.cashValue, 2000);
 });
 
-test('validatePhone — rejects unsupported prefixes', () => {
-  const r = validatePhone('0810000001');
-  assert.equal(r.ok, false);
-  assert.equal(r.error, 'UNSUPPORTED_PREFIX');
+test('redeemRewards fails cleanly when atomic points debit returns count 0', async () => {
+  prismaMock.appUser.updateMany = mock.fn(async () => ({ count: 0 }));
+  const res = makeRes();
+  await redeemRewards(
+    { user: { id: 'u-1' }, body: { pointsToRedeem: 50, provider: 'MTN', phoneNumber: '0770000001', type: 'CASH' } },
+    res,
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.message, /insufficient points/i);
+  assert.equal(prismaMock.rewardRedemption.create.mock.callCount(), 0);
 });
 
-test('validatePhone — normalizes 256 international form', () => {
-  const r = validatePhone('256770000001');
-  assert.equal(r.ok, true);
-  assert.equal(r.local, '0770000001');
+test('redeemRewards keeps redemption PENDING and does not refund on ambiguous provider throw', async () => {
+  mtnPayImpl = async () => { throw new Error('ETIMEDOUT'); };
+  let capturedStatus = null;
+  prismaMock.rewardRedemption.updateMany = mock.fn(async (args) => {
+    capturedStatus = args.data.status;
+    return { count: 1 };
+  });
+
+  const res = makeRes();
+  await redeemRewards(
+    { user: { id: 'u-1' }, body: { pointsToRedeem: 50, provider: 'MTN', phoneNumber: '0770000001', type: 'CASH' } },
+    res,
+  );
+
+  assert.equal(res.statusCode, 202);
+  assert.equal(capturedStatus, 'PENDING');
+  assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
 });
 
-test('validatePhone — rejects too-short numbers', () => {
-  assert.equal(validatePhone('07700').ok, false);
+test('verifyPhone locks account after 5 failed OTP attempts', async () => {
+  prismaMock.appUser.findUnique = mock.fn(async () => ({
+    twoFactorCode: hashCode('momo:256770000001:123456'),
+    twoFactorCodeExpiry: new Date(Date.now() + 60_000),
+    twoFactorAttempts: 4,
+    twoFactorLockedUntil: null,
+    verifiedMomoNumbers: [],
+    deletedAt: null,
+  }));
+  const updates = [];
+  prismaMock.appUser.update = mock.fn(async (args) => {
+    updates.push(args.data);
+    return { twoFactorAttempts: 5 };
+  });
+
+  const res = makeRes();
+  await verifyPhone(
+    { user: { id: 'u-1' }, body: { phoneNumber: '0770000001', code: '999999' } },
+    res,
+  );
+
+  assert.equal(res.statusCode, 401);
+  assert.equal(updates.length, 2);
+  assert.ok(updates[1].twoFactorLockedUntil instanceof Date);
+  assert.equal(updates[1].twoFactorCode, null);
 });
 
-// Velocity rule arithmetic — proves the 24h + burst windows behave as documented.
-const VELOCITY_24H_LIMIT = 3;
-const VELOCITY_BURST_WINDOW_MS = 5 * 60 * 1000;
+test('claimDailyReward uses Serializable isolation and prevents double claim', async () => {
+  let capturedOpts = null;
+  prismaMock.$transaction = mock.fn(async (fn, opts) => {
+    capturedOpts = opts;
+    return fn(prismaMock);
+  });
+  prismaMock.reward.findFirst = mock.fn(async () => ({ id: 'already' }));
 
-function assertVelocity(count24h, recentBurstAtMs) {
-  if (count24h >= VELOCITY_24H_LIMIT) return { allowed: false, code: 'VELOCITY_24H' };
-  if (recentBurstAtMs && Date.now() - recentBurstAtMs < VELOCITY_BURST_WINDOW_MS) {
-    return { allowed: false, code: 'VELOCITY_BURST' };
-  }
-  return { allowed: true };
-}
+  const res = makeRes();
+  await claimDailyReward({ user: { id: 'u-1' } }, res);
 
-test('velocity — under limit + no burst is allowed', () => {
-  assert.deepEqual(assertVelocity(0, null), { allowed: true });
-  assert.deepEqual(assertVelocity(2, null), { allowed: true });
+  assert.equal(capturedOpts?.isolationLevel, 'Serializable');
+  assert.equal(res.statusCode, 400);
+  assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
 });
 
-test('velocity — at 24h limit blocks', () => {
-  const r = assertVelocity(VELOCITY_24H_LIMIT, null);
-  assert.equal(r.allowed, false);
-  assert.equal(r.code, 'VELOCITY_24H');
+test('redeemRewards replays an existing SUCCESSFUL idempotencyKey even inside the velocity burst window', async () => {
+  prismaMock.rewardRedemption.findFirst = mock.fn(async ({ where }) => {
+    if (where.idempotencyKey === 'idem-ok') {
+      return {
+        id: 'red-old',
+        status: 'SUCCESSFUL',
+        transactionRef: 'tx-old',
+        cashValue: 2000,
+        provider: 'MTN',
+        idempotencyKey: 'idem-ok',
+      };
+    }
+    return { requestedAt: new Date() };
+  });
+  prismaMock.rewardRedemption.count = mock.fn(async () => 3);
+
+  const res = makeRes();
+  await redeemRewards(
+    {
+      user: { id: 'u-1' },
+      body: { pointsToRedeem: 50, provider: 'MTN', phoneNumber: '0770000001', type: 'CASH', idempotencyKey: 'idem-ok' },
+    },
+    res,
+  );
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.equal(res.body.transactionRef, 'tx-old');
+  assert.equal(res.body.pointsDeducted, 0);
 });
 
-test('velocity — burst window blocks even when under 24h limit', () => {
-  const recentMs = Date.now() - 60_000; // 1 minute ago, still inside 5-min window
-  const r = assertVelocity(0, recentMs);
-  assert.equal(r.allowed, false);
-  assert.equal(r.code, 'VELOCITY_BURST');
-});
+test('redeemRewards enqueues payout and returns 202 queued=true when QStash queue mode is active', async () => {
+  queueEnabledFlag = true;
+  let mtnCalled = false;
+  mtnPayImpl = async () => { mtnCalled = true; return { success: true }; };
 
-test('velocity — outside burst window is fine', () => {
-  const oldMs = Date.now() - VELOCITY_BURST_WINDOW_MS - 1;
-  assert.deepEqual(assertVelocity(0, oldMs), { allowed: true });
+  const res = makeRes();
+  await redeemRewards(
+    {
+      user: { id: 'u-1' },
+      body: { pointsToRedeem: 50, provider: 'MTN', phoneNumber: '0770000001', type: 'CASH' },
+    },
+    res,
+  );
+  assert.equal(res.statusCode, 202);
+  assert.equal(res.body.queued, true);
+  assert.equal(res.body.status, 'PENDING');
+  assert.equal(mtnCalled, false);
+  assert.deepEqual(enqueueCalls, ['red-1']);
 });

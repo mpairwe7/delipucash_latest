@@ -10,25 +10,9 @@ import {
   unblockUser,
   getBlockedUsers,
 } from '../controllers/followController.mjs';
-import { verifyToken } from '../utils/verifyUser.mjs';
-import jwt from 'jsonwebtoken';
+import { verifyToken, softAuth as optionalAuth } from '../utils/verifyUser.mjs';
 
 const router = express.Router();
-
-// Optional auth — verifies token if present, continues anonymously if not
-const optionalAuth = (req, res, next) => {
-  const authHeader = req.headers['authorization'];
-  if (!authHeader) return next();
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = decoded;
-    req.userRef = decoded.id;
-  } catch {
-    // Invalid token — continue as anonymous
-  }
-  next();
-};
 
 // ============================================================================
 // FOLLOW ROUTES — Named routes BEFORE parameterized routes

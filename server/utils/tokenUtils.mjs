@@ -1,90 +1,123 @@
 import jwt from 'jsonwebtoken';
-import crypto from 'crypto';
+import crypto from 'node:crypto';
 import prisma from '../lib/prisma.mjs';
+import { getJwtSecret } from '../lib/env.ts';
 
-// Short-lived access token (configurable, default 15 minutes)
 const ACCESS_TOKEN_EXPIRES_IN = process.env.ACCESS_TOKEN_EXPIRES_IN || '15m';
+const PRE_AUTH_TOKEN_EXPIRES_IN = '5m';
+const REFRESH_TOKEN_DAYS = Math.max(1, parseInt(process.env.REFRESH_TOKEN_DAYS || '30', 10) || 30);
 
-// Long-lived refresh token (configurable, default 30 days)
-const REFRESH_TOKEN_DAYS = parseInt(process.env.REFRESH_TOKEN_DAYS || '30', 10);
-
-/**
- * Generate a short-lived JWT access token.
- */
-export function generateAccessToken(userId) {
-  return jwt.sign({ id: userId }, process.env.JWT_SECRET, {
+export function generateAccessToken(userId, sessionId) {
+  const payload = sessionId ? { id: userId, sid: sessionId } : { id: userId };
+  return jwt.sign(payload, getJwtSecret(), {
+    algorithm: 'HS256',
     expiresIn: ACCESS_TOKEN_EXPIRES_IN,
   });
 }
 
-/**
- * Generate a cryptographically random refresh token (opaque, hex-encoded).
- */
+export function signPreAuthToken(userId) {
+  return jwt.sign({ id: userId, purpose: '2fa_preauth' }, getJwtSecret(), {
+    algorithm: 'HS256',
+    expiresIn: PRE_AUTH_TOKEN_EXPIRES_IN,
+  });
+}
+
+export function verifyPreAuthToken(token) {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
+    if (!decoded || typeof decoded !== 'object') return null;
+    if (decoded.purpose !== '2fa_preauth' || typeof decoded.id !== 'string') return null;
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
 export function generateRefreshToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-/**
- * SHA-256 hash a token for safe DB storage (never store raw refresh tokens).
- */
 export function hashToken(token) {
-  return crypto.createHash('sha256').update(token).digest('hex');
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
 }
 
-/**
- * Issue an access + refresh token pair.
- *
- * - If `existingSessionId` is provided, rotates tokens on that session row.
- * - Otherwise creates a new LoginSession with a fresh tokenFamily.
- *
- * @param {string} userId
- * @param {import('express').Request} req — used for device metadata
- * @param {string} [existingSessionId] — session to rotate (refresh flow)
- * @returns {{ accessToken: string, refreshToken: string }}
- */
+function buildDeviceInfo(req) {
+  const ua = String(req?.headers?.['user-agent'] || '');
+  return {
+    platform: ua.includes('Mobile') ? 'Mobile' : 'Desktop',
+    browser: ua.includes('Chrome') ? 'Chrome'
+      : ua.includes('Safari') ? 'Safari'
+      : ua.includes('Firefox') ? 'Firefox' : 'Unknown',
+    os: ua.includes('Android') ? 'Android'
+      : ua.includes('iOS') ? 'iOS'
+      : ua.includes('Windows') ? 'Windows'
+      : ua.includes('Mac') ? 'macOS' : 'Unknown',
+  };
+}
+
 export async function issueTokenPair(userId, req, existingSessionId) {
-  const accessToken = generateAccessToken(userId);
+  const sessionId = crypto.randomUUID();
+  const accessToken = generateAccessToken(userId, sessionId);
+  const accessTokenHash = hashToken(accessToken);
   const rawRefreshToken = generateRefreshToken();
-  const hashed = hashToken(rawRefreshToken);
+  const refreshTokenHash = hashToken(rawRefreshToken);
   const expiresAt = new Date(Date.now() + REFRESH_TOKEN_DAYS * 24 * 60 * 60 * 1000);
 
   if (existingSessionId) {
-    // Rotation: update the same session row with new refresh token
-    await prisma.loginSession.update({
-      where: { id: existingSessionId },
-      data: {
-        sessionToken: accessToken,
-        refreshTokenHash: hashed,
-        refreshTokenExpiresAt: expiresAt,
-        lastActivity: new Date(),
-      },
-    });
-  } else {
-    // New login: create session with a fresh tokenFamily
-    const deviceInfo = {
-      platform: req.headers['user-agent']?.includes('Mobile') ? 'Mobile' : 'Desktop',
-      browser: req.headers['user-agent']?.includes('Chrome') ? 'Chrome'
-        : req.headers['user-agent']?.includes('Safari') ? 'Safari'
-        : req.headers['user-agent']?.includes('Firefox') ? 'Firefox' : 'Unknown',
-      os: req.headers['user-agent']?.includes('Android') ? 'Android'
-        : req.headers['user-agent']?.includes('iOS') ? 'iOS'
-        : req.headers['user-agent']?.includes('Windows') ? 'Windows'
-        : req.headers['user-agent']?.includes('Mac') ? 'macOS' : 'Unknown',
-    };
+    const rotated = await prisma.$transaction(async (tx) => {
+      const prev = await tx.loginSession.findUnique({
+        where: { id: existingSessionId },
+        select: { id: true, userId: true, tokenFamily: true, isActive: true, refreshTokenHash: true },
+      });
+      if (!prev || !prev.isActive) return null;
 
-    await prisma.loginSession.create({
-      data: {
-        userId,
-        deviceInfo,
-        ipAddress: req.ip || req.connection?.remoteAddress,
-        userAgent: req.headers['user-agent'],
-        sessionToken: accessToken,
-        refreshTokenHash: hashed,
-        refreshTokenExpiresAt: expiresAt,
-        tokenFamily: crypto.randomUUID(),
-      },
+      const revoked = await tx.loginSession.updateMany({
+        where: { id: prev.id, isActive: true, refreshTokenHash: prev.refreshTokenHash },
+        data: { isActive: false, logoutTime: new Date(), lastActivity: new Date() },
+      });
+      if (revoked.count !== 1) return null;
+
+      await tx.loginSession.create({
+        data: {
+          id: sessionId,
+          userId: prev.userId,
+          deviceInfo: buildDeviceInfo(req),
+          ipAddress: req?.ip || null,
+          userAgent: req?.headers?.['user-agent'] || null,
+          sessionToken: accessTokenHash,
+          refreshTokenHash,
+          refreshTokenExpiresAt: expiresAt,
+          tokenFamily: prev.tokenFamily || crypto.randomUUID(),
+          isActive: true,
+        },
+      });
+      return true;
     });
+
+    if (!rotated) {
+      const err = new Error('Refresh token already rotated or revoked');
+      err.statusCode = 401;
+      throw err;
+    }
+
+    return { accessToken, refreshToken: rawRefreshToken, sessionId };
   }
 
-  return { accessToken, refreshToken: rawRefreshToken };
+  await prisma.loginSession.create({
+    data: {
+      id: sessionId,
+      userId,
+      deviceInfo: buildDeviceInfo(req),
+      ipAddress: req?.ip || null,
+      userAgent: req?.headers?.['user-agent'] || null,
+      sessionToken: accessTokenHash,
+      refreshTokenHash,
+      refreshTokenExpiresAt: expiresAt,
+      tokenFamily: crypto.randomUUID(),
+      isActive: true,
+    },
+  });
+
+  return { accessToken, refreshToken: rawRefreshToken, sessionId };
 }

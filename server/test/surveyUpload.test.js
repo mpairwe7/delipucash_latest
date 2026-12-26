@@ -1,47 +1,32 @@
 /**
  * Phase 1 creation-path regression tests for createSurvey + uploadSurvey.
- *
- * Locks:
- *  - uploadSurvey (the path the app actually uses) now validates what
- *    createSurvey half-did and more: title/questions presence, question text,
- *    dates, canonical question types, conditional-logic references. It used to
- *    validate NOTHING (invalid dates → 500s, unknown types → bricked attempts:
- *    the renderer default-cases unknown types to text but isAnswerValid()
- *    returns false, permanently disabling Next on required questions).
- *  - Legacy type aliases normalize onto the renderer vocabulary
- *    (multiple_choice→radio, textarea→paragraph, nps/slider→rating).
- *  - THE conditional-logic remap: builder rules reference client-side ids; the
- *    server rewrites rule.sourceQuestionId onto the DB-minted UUIDs inside the
- *    creation transaction. Before this existed, every app-created rule
- *    referenced ids that didn't exist — conditional logic was dead end-to-end.
- *  - Creation is atomic (survey + questions in one transaction).
  */
-import { test, expect, mock, beforeEach } from 'bun:test';
+import test, { mock, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
 
 let uuidCounter = 0;
 const prismaMock = {
   survey: {
-    create: mock(async (args) => ({ id: 'survey-uuid-1', ...args.data })),
+    create: mock.fn(async (args) => ({ id: 'survey-uuid-1', ...args.data })),
   },
   uploadSurvey: {
-    create: mock(async (args) => ({ id: `uuid-${++uuidCounter}`, ...args.data })),
-    update: mock(async (args) => ({ id: args.where.id, ...args.data })),
+    create: mock.fn(async (args) => ({ id: `uuid-${++uuidCounter}`, ...args.data })),
+    update: mock.fn(async (args) => ({ id: args.where.id, ...args.data })),
   },
-  $transaction: mock(async (fn) => fn(prismaMock)),
+  $transaction: mock.fn(async (fn) => fn(prismaMock)),
 };
 
-mock.module('../lib/prisma.mjs', () => ({ default: prismaMock }));
-mock.module('../lib/eventBus.mjs', () => ({ publishEvent: async () => {} }));
-mock.module('../lib/webhookDispatcher.mjs', () => ({ dispatchWebhooks: async () => {} }));
-mock.module('./paymentController.mjs', () => ({ processMtnPayment: async () => {}, processAirtelPayment: async () => {} }));
-mock.module('../controllers/paymentController.mjs', () => ({ processMtnPayment: async () => {}, processAirtelPayment: async () => {} }));
-mock.module('./notificationController.mjs', () => ({ createNotificationFromTemplateHelper: async () => {} }));
-mock.module('../controllers/notificationController.mjs', () => ({ createNotificationFromTemplateHelper: async () => {} }));
-mock.module('../lib/achievementChecker.mjs', () => ({ checkAndUnlockAchievements: async () => {} }));
-mock.module('../lib/rewardConfig.mjs', () => ({
-  getRewardConfig: async () => ({ surveyCompletionPoints: 10, pointsToCashNumerator: 2000, pointsToCashDenominator: 50 }),
-  pointsToUgx: () => 400,
-}));
+mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
+mock.module('../lib/eventBus.mjs', { exports: { publishEvent: async () => {} } });
+mock.module('../lib/webhookDispatcher.mjs', { exports: { dispatchWebhooks: async () => {} } });
+mock.module('../controllers/notificationController.mjs', { exports: { createNotificationFromTemplateHelper: async () => {} } });
+mock.module('../lib/achievementChecker.mjs', { exports: { checkAndUnlockAchievements: async () => {} } });
+mock.module('../lib/rewardConfig.mjs', {
+  exports: {
+    getRewardConfig: async () => ({ surveyCompletionPoints: 10, pointsToCashNumerator: 2000, pointsToCashDenominator: 50 }),
+    pointsToUgx: () => 400,
+  },
+});
 
 const { uploadSurvey, createSurvey } = await import('../controllers/surveyController.mjs');
 
@@ -70,29 +55,29 @@ function validBody(overrides = {}) {
 
 beforeEach(() => {
   uuidCounter = 0;
-  prismaMock.survey.create = mock(async (args) => ({ id: 'survey-uuid-1', ...args.data }));
-  prismaMock.uploadSurvey.create = mock(async (args) => ({ id: `uuid-${++uuidCounter}`, ...args.data }));
-  prismaMock.uploadSurvey.update = mock(async (args) => ({ id: args.where.id, ...args.data }));
-  prismaMock.$transaction = mock(async (fn) => fn(prismaMock));
+  prismaMock.survey.create = mock.fn(async (args) => ({ id: 'survey-uuid-1', ...args.data }));
+  prismaMock.uploadSurvey.create = mock.fn(async (args) => ({ id: `uuid-${++uuidCounter}`, ...args.data }));
+  prismaMock.uploadSurvey.update = mock.fn(async (args) => ({ id: args.where.id, ...args.data }));
+  prismaMock.$transaction = mock.fn(async (fn) => fn(prismaMock));
 });
 
-// ---------------------------------------------------------------------------
-// uploadSurvey validation (it previously had NONE)
-// ---------------------------------------------------------------------------
-
-test.each([
+const invalidCases = [
   ['missing title', { title: '   ' }],
   ['empty questions', { questions: [] }],
   ['invalid dates', { startDate: 'not-a-date' }],
   ['end before start', { endDate: new Date(Date.now() - DAY).toISOString() }],
   ['question missing text', { questions: [{ clientId: 'q_1', text: '', type: 'radio', options: [] }] }],
   ['unknown question type', { questions: [{ clientId: 'q_1', text: 'Hm?', type: 'hologram', options: [] }] }],
-])('uploadSurvey 400 on %s (no survey created)', async (_label, overrides) => {
-  const res = makeRes();
-  await uploadSurvey({ body: validBody(overrides), user: { id: 'creator' } }, res, () => {});
-  expect(res.statusCode).toBe(400);
-  expect(prismaMock.survey.create.mock.calls.length).toBe(0);
-});
+];
+
+for (const [label, overrides] of invalidCases) {
+  test(`uploadSurvey 400 on ${label} (no survey created)`, async () => {
+    const res = makeRes();
+    await uploadSurvey({ body: validBody(overrides), user: { id: 'creator' } }, res, () => {});
+    assert.equal(res.statusCode, 400);
+    assert.equal(prismaMock.survey.create.mock.callCount(), 0);
+  });
+}
 
 test('uploadSurvey 400 on a conditional rule referencing a LATER question', async () => {
   const res = makeRes();
@@ -111,8 +96,8 @@ test('uploadSurvey 400 on a conditional rule referencing a LATER question', asyn
     },
     res, () => {},
   );
-  expect(res.statusCode).toBe(400);
-  expect(res.body.message).toBe('Invalid conditional logic');
+  assert.equal(res.statusCode, 400);
+  assert.equal(res.body.message, 'Invalid conditional logic');
 });
 
 test('uploadSurvey 400 on a rule referencing a nonexistent question id', async () => {
@@ -132,12 +117,8 @@ test('uploadSurvey 400 on a rule referencing a nonexistent question id', async (
     },
     res, () => {},
   );
-  expect(res.statusCode).toBe(400);
+  assert.equal(res.statusCode, 400);
 });
-
-// ---------------------------------------------------------------------------
-// Alias normalization
-// ---------------------------------------------------------------------------
 
 test('legacy aliases normalize to the renderer vocabulary (textarea → paragraph)', async () => {
   const res = makeRes();
@@ -145,11 +126,11 @@ test('legacy aliases normalize to the renderer vocabulary (textarea → paragrap
     { body: validBody({ questions: [{ clientId: 'q_1', text: 'Tell us', type: 'textarea', options: [] }] }), user: { id: 'creator' } },
     res, () => {},
   );
-  expect(res.statusCode).toBe(201);
-  expect(prismaMock.uploadSurvey.create.mock.calls[0][0].data.type).toBe('paragraph');
+  assert.equal(res.statusCode, 201);
+  assert.equal(prismaMock.uploadSurvey.create.mock.calls[0].arguments[0].data.type, 'paragraph');
 });
 
-test('createSurvey accepts the app vocabulary it used to reject (radio) and normalizes nps → rating', async () => {
+test('createSurvey accepts the app vocabulary (radio) and normalizes nps → rating', async () => {
   const res = makeRes();
   await createSurvey(
     {
@@ -167,14 +148,10 @@ test('createSurvey accepts the app vocabulary it used to reject (radio) and norm
     },
     res, () => {},
   );
-  expect(res.statusCode).toBe(201);
-  const types = prismaMock.uploadSurvey.create.mock.calls.map((c) => c[0].data.type);
-  expect(types).toEqual(['radio', 'rating']);
+  assert.equal(res.statusCode, 201);
+  const types = prismaMock.uploadSurvey.create.mock.calls.map((c) => c.arguments[0].data.type);
+  assert.deepEqual(types, ['radio', 'rating']);
 });
-
-// ---------------------------------------------------------------------------
-// THE remap — conditional logic finally references real DB ids
-// ---------------------------------------------------------------------------
 
 test('conditional-logic rule ids are remapped from builder clientIds to created UUIDs', async () => {
   const res = makeRes();
@@ -194,20 +171,18 @@ test('conditional-logic rule ids are remapped from builder clientIds to created 
     res, () => {},
   );
 
-  expect(res.statusCode).toBe(201);
-  // Questions are created sourceless-of-logic first…
-  expect(prismaMock.uploadSurvey.create.mock.calls.every((c) => c[0].data.conditionalLogic === null)).toBe(true);
-  // …then the rule is written with the REAL created id of question 1 (uuid-1)
-  const updateArgs = prismaMock.uploadSurvey.update.mock.calls[0][0];
-  expect(updateArgs.where.id).toBe('uuid-2');
-  expect(updateArgs.data.conditionalLogic.rules[0].sourceQuestionId).toBe('uuid-1');
+  assert.equal(res.statusCode, 201);
+  assert.equal(prismaMock.uploadSurvey.create.mock.calls.every((c) => c.arguments[0].data.conditionalLogic === null), true);
+  const updateArgs = prismaMock.uploadSurvey.update.mock.calls[0].arguments[0];
+  assert.equal(updateArgs.where.id, 'uuid-2');
+  assert.equal(updateArgs.data.conditionalLogic.rules[0].sourceQuestionId, 'uuid-1');
 });
 
 test('creation is atomic — a mid-transaction failure returns 500 with no partial survey reported', async () => {
-  prismaMock.uploadSurvey.create = mock(async () => { throw new Error('disk full'); });
+  prismaMock.uploadSurvey.create = mock.fn(async () => { throw new Error('disk full'); });
 
   const res = makeRes();
   await uploadSurvey({ body: validBody(), user: { id: 'creator' } }, res, () => {});
 
-  expect(res.statusCode).toBe(500);
+  assert.equal(res.statusCode, 500);
 });

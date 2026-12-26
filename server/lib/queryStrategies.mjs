@@ -1,17 +1,20 @@
 // Query strategies without caching
 // Removed cache strategies for direct database queries
 
-// Upper bound to prevent unbounded queries while keeping UX responsive
 const DEFAULT_LIMIT = 100;
 
-/**
- * Build a query with safe defaults and pagination.
- * Use for optimized Prisma queries without caching.
- *
- * @param {string} modelName - The Prisma/model name (for reference only)
- * @param {object} [options] - Query options such as `where`, `orderBy`, `select`, `include`,
- *   `skip`, `take`.
- */
+function clampPositiveInt(value, fallback, max) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(Math.max(1, Math.trunc(num)), max);
+}
+
+function clampNonNegativeInt(value, fallback = 0) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(0, Math.trunc(num));
+}
+
 export function buildOptimizedQuery(modelName, options = {}) {
   const {
     where,
@@ -22,10 +25,11 @@ export function buildOptimizedQuery(modelName, options = {}) {
     take,
   } = options;
 
-  const safeTake = Math.min(take ?? DEFAULT_LIMIT, DEFAULT_LIMIT);
+  const safeTake = take === undefined ? DEFAULT_LIMIT : clampPositiveInt(take, DEFAULT_LIMIT, DEFAULT_LIMIT);
+  const safeSkip = skip === undefined ? 0 : clampNonNegativeInt(skip, 0);
   const query = {
     orderBy: orderBy ?? [{ createdAt: 'desc' }],
-    skip: skip ?? 0,
+    skip: safeSkip,
     take: safeTake,
   };
 
@@ -44,12 +48,9 @@ export function buildOptimizedQuery(modelName, options = {}) {
   return query;
 }
 
-/**
- * Simple paginator helper to pair with buildOptimizedQuery.
- */
 export function paginate(page = 1, pageSize = DEFAULT_LIMIT) {
-  const safePageSize = Math.min(pageSize, DEFAULT_LIMIT);
-  const safePage = Math.max(page, 1);
+  const safePageSize = clampPositiveInt(pageSize, DEFAULT_LIMIT, DEFAULT_LIMIT);
+  const safePage = clampPositiveInt(page, 1, Number.MAX_SAFE_INTEGER);
 
   return {
     skip: (safePage - 1) * safePageSize,

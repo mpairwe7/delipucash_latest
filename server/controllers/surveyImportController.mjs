@@ -8,7 +8,6 @@
  * - GET /api/surveys/import/samples/:format — Download sample template
  */
 
-import asyncHandler from 'express-async-handler';
 import Papa from 'papaparse';
 import { normalizeQuestionType } from '../lib/surveyQuestionTypes.mjs';
 
@@ -271,9 +270,9 @@ function parseJSONFile(content) {
       options,
       required: Boolean(q.required),
       placeholder: q.placeholder ? String(q.placeholder) : undefined,
-      minValue: typeof q.minValue === 'number' ? q.minValue : undefined,
-      maxValue: typeof q.maxValue === 'number' ? q.maxValue : undefined,
-      points: typeof q.points === 'number' ? q.points : undefined,
+      minValue: Number.isFinite(q.minValue) ? q.minValue : undefined,
+      maxValue: Number.isFinite(q.maxValue) ? q.maxValue : undefined,
+      points: Number.isFinite(q.points) && q.points >= 0 ? q.points : undefined,
     });
   });
 
@@ -375,7 +374,12 @@ function parseSpreadsheetFile(content) {
     if (optionsIndex !== -1 && values[optionsIndex]) {
       const optVal = values[optionsIndex].replace(/^["']|["']$/g, '');
       if (optVal.startsWith('[')) {
-        try { options = JSON.parse(optVal); } catch { options = optVal.split('|').filter(Boolean); }
+        try {
+          const parsedOpts = JSON.parse(optVal);
+          options = Array.isArray(parsedOpts) ? parsedOpts.map((o) => String(o).trim()).filter(Boolean) : [];
+        } catch {
+          options = optVal.split('|').map((o) => o.trim()).filter(Boolean);
+        }
       } else {
         options = optVal.split('|').map((o) => o.trim()).filter(Boolean);
       }
@@ -397,16 +401,20 @@ function parseSpreadsheetFile(content) {
       continue;
     }
 
+    const parsedMin = minValueIndex !== -1 && values[minValueIndex] ? Number(values[minValueIndex]) : undefined;
+    const parsedMax = maxValueIndex !== -1 && values[maxValueIndex] ? Number(values[maxValueIndex]) : undefined;
+    const parsedPts = pointsIndex !== -1 && values[pointsIndex] ? Number(values[pointsIndex]) : undefined;
+
     questions.push({
       id: `imported_${questions.length + 1}`,
       text,
       type,
       options,
       required: requiredIndex !== -1 ? values[requiredIndex]?.toLowerCase() === 'true' : false,
-      minValue: minValueIndex !== -1 && values[minValueIndex] ? Number(values[minValueIndex]) : undefined,
-      maxValue: maxValueIndex !== -1 && values[maxValueIndex] ? Number(values[maxValueIndex]) : undefined,
+      minValue: Number.isFinite(parsedMin) ? parsedMin : undefined,
+      maxValue: Number.isFinite(parsedMax) ? parsedMax : undefined,
       placeholder: placeholderIndex !== -1 ? values[placeholderIndex]?.replace(/^["']|["']$/g, '') : undefined,
-      points: pointsIndex !== -1 && values[pointsIndex] ? Number(values[pointsIndex]) || 0 : undefined,
+      points: Number.isFinite(parsedPts) && parsedPts >= 0 ? parsedPts : undefined,
     });
   }
 
@@ -474,7 +482,7 @@ const SAMPLE_TSV = `text\ttype\toptions\trequired\tminValue\tmaxValue\tplacehold
  * POST /api/surveys/import/preview
  * Parse an uploaded survey file and return structured preview data.
  */
-export const previewImport = asyncHandler(async (req, res) => {
+export const previewImport = async (req, res) => {
   if (!req.file) {
     return res.status(400).json({
       success: false,
@@ -518,13 +526,9 @@ export const previewImport = asyncHandler(async (req, res) => {
     success: true,
     ...result,
   });
-});
+};
 
-/**
- * GET /api/surveys/import/samples/:format
- * Serve a downloadable sample template file.
- */
-export const getSampleTemplate = asyncHandler(async (req, res) => {
+export const getSampleTemplate = async (req, res) => {
   const { format } = req.params;
 
   switch (format) {
@@ -550,4 +554,4 @@ export const getSampleTemplate = asyncHandler(async (req, res) => {
         message: `Unsupported format "${format}". Use json, csv, or tsv.`,
       });
   }
-});
+};

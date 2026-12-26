@@ -1,426 +1,209 @@
 import prisma from '../lib/prisma.mjs';
-import asyncHandler from 'express-async-handler';
 import { publishEvent } from '../lib/eventBus.mjs';
+import { isValidUuid } from '../lib/validation.ts';
 
-// Like or Unlike a Response
-export const likeResponse = asyncHandler(async (req, res) => {
+export const likeResponse = async (req, res) => {
   const { responseId } = req.params;
-  const { userId, isLiked } = req.body;
+  const userId = req.user.id;
+  const isLiked = req.body?.isLiked === true;
 
-  console.log('Like request:', { responseId, userId, isLiked });
+  if (!isValidUuid(responseId)) {
+    return res.status(400).json({ message: 'Invalid response ID' });
+  }
 
-  try {
-    // Check if response exists
-    const response = await prisma.response.findUnique({
-      where: { id: responseId },
-    });
+  const response = await prisma.response.findUnique({
+    where: { id: responseId },
+    select: { id: true, userId: true, questionId: true },
+  });
+  if (!response) return res.status(404).json({ message: 'Response not found' });
 
-    if (!response) {
-      return res.status(404).json({ message: 'Response not found' });
-    }
-
-    // Check if user exists
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-    });
-
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-
+  const { likeCount, dislikeCount, liked, disliked } = await prisma.$transaction(async (tx) => {
     if (isLiked) {
-      // Add like (check if already exists)
-      const existingLike = await prisma.responseLike.findUnique({
-        where: {
-          userId_responseId: {
-            userId,
-            responseId,
-          },
-        },
+      await tx.responseLike.upsert({
+        where: { userId_responseId: { userId, responseId } },
+        create: { userId, responseId },
+        update: {},
       });
-
-      if (!existingLike) {
-        await prisma.responseLike.create({
-          data: {
-            userId,
-            responseId,
-          },
-        });
-
-        // Remove dislike if it exists (user can't both like and dislike)
-        await prisma.responseDislike.deleteMany({
-          where: {
-            userId,
-            responseId,
-          },
-        });
-      }
+      await tx.responseDislike.deleteMany({ where: { userId, responseId } });
     } else {
-      // Remove like
-      await prisma.responseLike.deleteMany({
-        where: {
-          userId,
-          responseId,
-        },
-      });
+      await tx.responseLike.deleteMany({ where: { userId, responseId } });
     }
 
-    // Get updated counts
-    const likeCount = await prisma.responseLike.count({
-      where: { responseId },
-    });
+    const [lc, dc, ul, ud] = await Promise.all([
+      tx.responseLike.count({ where: { responseId } }),
+      tx.responseDislike.count({ where: { responseId } }),
+      tx.responseLike.findUnique({ where: { userId_responseId: { userId, responseId } }, select: { id: true } }),
+      tx.responseDislike.findUnique({ where: { userId_responseId: { userId, responseId } }, select: { id: true } }),
+    ]);
+    return { likeCount: lc, dislikeCount: dc, liked: Boolean(ul), disliked: Boolean(ud) };
+  });
 
-    const dislikeCount = await prisma.responseDislike.count({
-      where: { responseId },
-    });
-
-    // Check current user's like/dislike status
-    const userLike = await prisma.responseLike.findUnique({
-      where: {
-        userId_responseId: {
-          userId,
-          responseId,
-        },
-      },
-    });
-
-    const userDislike = await prisma.responseDislike.findUnique({
-      where: {
-        userId_responseId: {
-          userId,
-          responseId,
-        },
-      },
-    });
-
-    // SSE: Notify response author of like action
-    if (isLiked && response.userId !== userId) {
-      publishEvent(response.userId, 'response.like', {
-        responseId,
-        questionId: response.questionId,
-        likeCount,
-      }).catch(() => {});
-    }
-
-    res.json({
-      message: isLiked ? 'Response liked successfully' : 'Like removed successfully',
+  if (isLiked && response.userId !== userId) {
+    publishEvent(response.userId, 'response.like', {
+      responseId,
+      questionId: response.questionId,
       likeCount,
-      dislikeCount,
-      isLiked: !!userLike,
-      isDisliked: !!userDislike,
-    });
-  } catch (error) {
-    console.error('Error updating like status:', error);
-    res.status(500).json({ message: 'Failed to update like status', error: error.message });
+    }).catch(() => {});
   }
-});
 
-// Dislike or Remove Dislike from a Response
-export const dislikeResponse = asyncHandler(async (req, res) => {
+  return res.json({
+    message: isLiked ? 'Response liked successfully' : 'Like removed successfully',
+    likeCount,
+    dislikeCount,
+    isLiked: liked,
+    isDisliked: disliked,
+  });
+};
+
+export const dislikeResponse = async (req, res) => {
   const { responseId } = req.params;
-  const { userId, isDisliked } = req.body;
+  const userId = req.user.id;
+  const isDisliked = req.body?.isDisliked === true;
 
-  console.log('Dislike request:', { responseId, userId, isDisliked });
+  if (!isValidUuid(responseId)) {
+    return res.status(400).json({ message: 'Invalid response ID' });
+  }
 
-  try {
-    // Check if response exists
-    const response = await prisma.response.findUnique({
-      where: { id: responseId },
-    });
+  const response = await prisma.response.findUnique({
+    where: { id: responseId },
+    select: { id: true, userId: true, questionId: true },
+  });
+  if (!response) return res.status(404).json({ message: 'Response not found' });
 
-    if (!response) {
-      return res.status(404).json({ message: 'Response not found' });
-    }
-
-    // Check if user exists
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-    });
-
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-
+  const { likeCount, dislikeCount, liked, disliked } = await prisma.$transaction(async (tx) => {
     if (isDisliked) {
-      // Add dislike (check if already exists)
-      const existingDislike = await prisma.responseDislike.findUnique({
-        where: {
-          userId_responseId: {
-            userId,
-            responseId,
-          },
-        },
+      await tx.responseDislike.upsert({
+        where: { userId_responseId: { userId, responseId } },
+        create: { userId, responseId },
+        update: {},
       });
-
-      if (!existingDislike) {
-        await prisma.responseDislike.create({
-          data: {
-            userId,
-            responseId,
-          },
-        });
-
-        // Remove like if it exists (user can't both like and dislike)
-        await prisma.responseLike.deleteMany({
-          where: {
-            userId,
-            responseId,
-          },
-        });
-      }
+      await tx.responseLike.deleteMany({ where: { userId, responseId } });
     } else {
-      // Remove dislike
-      await prisma.responseDislike.deleteMany({
-        where: {
-          userId,
-          responseId,
-        },
-      });
+      await tx.responseDislike.deleteMany({ where: { userId, responseId } });
     }
 
-    // Get updated counts
-    const likeCount = await prisma.responseLike.count({
-      where: { responseId },
-    });
+    const [lc, dc, ul, ud] = await Promise.all([
+      tx.responseLike.count({ where: { responseId } }),
+      tx.responseDislike.count({ where: { responseId } }),
+      tx.responseLike.findUnique({ where: { userId_responseId: { userId, responseId } }, select: { id: true } }),
+      tx.responseDislike.findUnique({ where: { userId_responseId: { userId, responseId } }, select: { id: true } }),
+    ]);
+    return { likeCount: lc, dislikeCount: dc, liked: Boolean(ul), disliked: Boolean(ud) };
+  });
 
-    const dislikeCount = await prisma.responseDislike.count({
-      where: { responseId },
-    });
-
-    // Check current user's like/dislike status
-    const userLike = await prisma.responseLike.findUnique({
-      where: {
-        userId_responseId: {
-          userId,
-          responseId,
-        },
-      },
-    });
-
-    const userDislike = await prisma.responseDislike.findUnique({
-      where: {
-        userId_responseId: {
-          userId,
-          responseId,
-        },
-      },
-    });
-
-    // SSE: Notify response author of dislike action
-    if (isDisliked && response.userId !== userId) {
-      publishEvent(response.userId, 'response.dislike', {
-        responseId,
-        questionId: response.questionId,
-        dislikeCount,
-      }).catch(() => {});
-    }
-
-    res.json({
-      message: isDisliked ? 'Response disliked successfully' : 'Dislike removed successfully',
-      likeCount,
+  if (isDisliked && response.userId !== userId) {
+    publishEvent(response.userId, 'response.dislike', {
+      responseId,
+      questionId: response.questionId,
       dislikeCount,
-      isLiked: !!userLike,
-      isDisliked: !!userDislike,
-    });
-  } catch (error) {
-    console.error('Error updating dislike status:', error);
-    res.status(500).json({ message: 'Failed to update dislike status', error: error.message });
+    }).catch(() => {});
   }
-});
 
-// Submit a Reply to a Response
-export const submitReply = asyncHandler(async (req, res) => {
+  return res.json({
+    message: isDisliked ? 'Response disliked successfully' : 'Dislike removed successfully',
+    likeCount,
+    dislikeCount,
+    isLiked: liked,
+    isDisliked: disliked,
+  });
+};
+
+export const submitReply = async (req, res) => {
   const { responseId } = req.params;
-  const { replyText, userId } = req.body;
+  const userId = req.user.id;
+  const replyText = typeof req.body?.replyText === 'string' ? req.body.replyText.trim() : '';
 
-  console.log('Reply submission:', { responseId, replyText, userId });
-
-  try {
-    // Validate input
-    if (!replyText || !replyText.trim()) {
-      return res.status(400).json({ message: 'Reply text is required' });
-    }
-
-    // Check if response exists
-    const response = await prisma.response.findUnique({
-      where: { id: responseId },
-    });
-
-    if (!response) {
-      return res.status(404).json({ message: 'Response not found' });
-    }
-
-    // Check if user exists
-    const user = await prisma.appUser.findUnique({
-      where: { id: userId },
-    });
-
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
-    }
-
-    // Create the reply
-    const reply = await prisma.responseReply.create({
-      data: {
-        replyText: replyText.trim(),
-        userId,
-        responseId,
-      },
-      include: {
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-          },
-        },
-      },
-    });
-
-    // Get updated reply count
-    const replyCount = await prisma.responseReply.count({
-      where: { responseId },
-    });
-
-    // SSE: Notify response author of new reply
-    if (response.userId !== userId) {
-      publishEvent(response.userId, 'response.reply', {
-        responseId,
-        questionId: response.questionId,
-        replyId: reply.id,
-      }).catch(() => {});
-    }
-
-    res.status(201).json({
-      message: 'Reply posted successfully',
-      reply,
-      replyCount,
-    });
-  } catch (error) {
-    console.error('Error submitting reply:', error);
-    res.status(500).json({ message: 'Failed to post reply', error: error.message });
+  if (!isValidUuid(responseId)) {
+    return res.status(400).json({ message: 'Invalid response ID' });
   }
-});
+  if (!replyText || replyText.length > 2000) {
+    return res.status(400).json({ message: 'Reply text must be between 1 and 2000 characters' });
+  }
 
-// Get All Replies for a Response
-export const getRepliesForResponse = asyncHandler(async (req, res) => {
+  const response = await prisma.response.findUnique({
+    where: { id: responseId },
+    select: { id: true, userId: true, questionId: true },
+  });
+  if (!response) return res.status(404).json({ message: 'Response not found' });
+
+  const [reply, replyCount] = await prisma.$transaction(async (tx) => {
+    const created = await tx.responseReply.create({
+      data: { replyText, userId, responseId },
+      include: { user: { select: { id: true, firstName: true, lastName: true } } },
+    });
+    const count = await tx.responseReply.count({ where: { responseId } });
+    return [created, count];
+  });
+
+  if (response.userId !== userId) {
+    publishEvent(response.userId, 'response.reply', {
+      responseId,
+      questionId: response.questionId,
+      replyId: reply.id,
+    }).catch(() => {});
+  }
+
+  return res.status(201).json({ message: 'Reply posted successfully', reply, replyCount });
+};
+
+export const getRepliesForResponse = async (req, res) => {
   const { responseId } = req.params;
-
-  console.log('Fetching replies for response:', responseId);
-
-  try {
-    // Check if response exists
-    const response = await prisma.response.findUnique({
-      where: { id: responseId },
-    });
-
-    if (!response) {
-      return res.status(404).json({ message: 'Response not found' });
-    }
-
-    // Fetch replies
-    const replies = await prisma.responseReply.findMany({
-      where: { responseId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-          },
-        },
-      },
-      orderBy: {
-        createdAt: 'asc', // Show oldest replies first
-      },
-    });
-
-    res.json({
-      replies,
-      count: replies.length,
-    });
-  } catch (error) {
-    console.error('Error fetching replies:', error);
-    res.status(500).json({ message: 'Failed to fetch replies', error: error.message });
+  if (!isValidUuid(responseId)) {
+    return res.status(400).json({ message: 'Invalid response ID' });
   }
-});
 
-// Get Response with Like/Dislike/Reply Counts and User Status
-export const getResponseWithCounts = asyncHandler(async (req, res) => {
+  const page = Math.max(1, Math.trunc(Number(req.query.page) || 1));
+  const limit = Math.min(100, Math.max(1, Math.trunc(Number(req.query.limit) || 20)));
+
+  const response = await prisma.response.findUnique({ where: { id: responseId }, select: { id: true } });
+  if (!response) return res.status(404).json({ message: 'Response not found' });
+
+  const [replies, total] = await Promise.all([
+    prisma.responseReply.findMany({
+      where: { responseId },
+      include: { user: { select: { id: true, firstName: true, lastName: true } } },
+      orderBy: { createdAt: 'asc' },
+      skip: (page - 1) * limit,
+      take: limit,
+    }),
+    prisma.responseReply.count({ where: { responseId } }),
+  ]);
+
+  return res.json({
+    replies,
+    count: replies.length,
+    pagination: { page, limit, total, hasMore: page * limit < total },
+  });
+};
+
+export const getResponseWithCounts = async (req, res) => {
   const { responseId } = req.params;
-  const { userId } = req.query;
+  const userId = req.user?.id || null;
 
-  console.log('Fetching response with counts:', { responseId, userId });
-
-  try {
-    // Check if response exists
-    const response = await prisma.response.findUnique({
-      where: { id: responseId },
-      include: {
-        user: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-          },
-        },
-      },
-    });
-
-    if (!response) {
-      return res.status(404).json({ message: 'Response not found' });
-    }
-
-    // Get counts
-    const likeCount = await prisma.responseLike.count({
-      where: { responseId },
-    });
-
-    const dislikeCount = await prisma.responseDislike.count({
-      where: { responseId },
-    });
-
-    const replyCount = await prisma.responseReply.count({
-      where: { responseId },
-    });
-
-    let isLiked = false;
-    let isDisliked = false;
-
-    // Check user's like/dislike status if userId is provided
-    if (userId) {
-      const userLike = await prisma.responseLike.findUnique({
-        where: {
-          userId_responseId: {
-            userId,
-            responseId,
-          },
-        },
-      });
-
-      const userDislike = await prisma.responseDislike.findUnique({
-        where: {
-          userId_responseId: {
-            userId,
-            responseId,
-          },
-        },
-      });
-
-      isLiked = !!userLike;
-      isDisliked = !!userDislike;
-    }
-
-    res.json({
-      ...response,
-      likeCount,
-      dislikeCount,
-      replyCount,
-      isLiked,
-      isDisliked,
-    });
-  } catch (error) {
-    console.error('Error fetching response with counts:', error);
-    res.status(500).json({ message: 'Failed to fetch response data', error: error.message });
+  if (!isValidUuid(responseId)) {
+    return res.status(400).json({ message: 'Invalid response ID' });
   }
-});
+
+  const response = await prisma.response.findUnique({
+    where: { id: responseId },
+    include: { user: { select: { id: true, firstName: true, lastName: true } } },
+  });
+  if (!response) return res.status(404).json({ message: 'Response not found' });
+
+  const [likeCount, dislikeCount, replyCount, userLike, userDislike] = await Promise.all([
+    prisma.responseLike.count({ where: { responseId } }),
+    prisma.responseDislike.count({ where: { responseId } }),
+    prisma.responseReply.count({ where: { responseId } }),
+    userId ? prisma.responseLike.findUnique({ where: { userId_responseId: { userId, responseId } }, select: { id: true } }) : null,
+    userId ? prisma.responseDislike.findUnique({ where: { userId_responseId: { userId, responseId } }, select: { id: true } }) : null,
+  ]);
+
+  return res.json({
+    ...response,
+    likeCount,
+    dislikeCount,
+    replyCount,
+    isLiked: Boolean(userLike),
+    isDisliked: Boolean(userDislike),
+  });
+};

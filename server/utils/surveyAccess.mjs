@@ -1,22 +1,6 @@
 import prisma from '../lib/prisma.mjs';
+import { logger } from '../lib/logger.ts';
 
-/**
- * Server-side survey-creator paywall.
- *
- * The client gates survey creation behind useSurveyCreatorAccess, but until
- * this middleware existed the /create + /upload endpoints accepted ANY
- * authenticated user — the paywall was client-only and a direct API call
- * bypassed it entirely.
- *
- * Access predicate mirrors getUnifiedSubscriptionStatus
- * (surveyPaymentController.mjs): ADMIN/MODERATOR bypass, or
- * surveysubscriptionStatus === 'ACTIVE' (store-billing sync), or legacy
- * subscriptionStatus === 'ACTIVE', or an unexpired SUCCESSFUL MoMo payment for
- * the SURVEY feature. RevenueCat entitlements that haven't synced a status
- * column yet are covered by the status checks the sync writes to.
- *
- * Runs AFTER verifyToken (needs req.user.id).
- */
 export async function requireSurveyCreatorAccess(req, res, next) {
   try {
     const userId = req.user?.id;
@@ -26,20 +10,24 @@ export async function requireSurveyCreatorAccess(req, res, next) {
 
     const user = await prisma.appUser.findUnique({
       where: { id: userId },
-      select: { role: true, surveysubscriptionStatus: true, subscriptionStatus: true },
+      select: {
+        role: true,
+        deletedAt: true,
+        surveysubscriptionStatus: true,
+        subscriptionStatus: true,
+        currentSubscriptionId: true,
+        updatedAt: true,
+      },
     });
 
-    if (!user) {
+    if (!user || user.deletedAt) {
       return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', message: 'Account not found' });
     }
 
     if (user.role === 'ADMIN' || user.role === 'MODERATOR') return next();
-    if (user.surveysubscriptionStatus === 'ACTIVE' || user.subscriptionStatus === 'ACTIVE') return next();
 
-    // Active billing window only — a future-dated payment must not grant
-    // access early (startDate), nor an expired one late (endDate).
     const now = new Date();
-    const momoPayment = await prisma.payment.findFirst({
+    const activeMomoPayment = await prisma.payment.findFirst({
       where: {
         userId,
         status: 'SUCCESSFUL',
@@ -49,7 +37,28 @@ export async function requireSurveyCreatorAccess(req, res, next) {
       },
       select: { id: true },
     });
-    if (momoPayment) return next();
+    if (activeMomoPayment) return next();
+
+    if (user.subscriptionStatus === 'ACTIVE') return next();
+
+    if (user.surveysubscriptionStatus === 'ACTIVE') {
+      const latestExpired = await prisma.payment.findFirst({
+        where: { userId, status: 'SUCCESSFUL', featureType: 'SURVEY', endDate: { lt: now } },
+        orderBy: { endDate: 'desc' },
+        select: { id: true, endDate: true },
+      });
+      const belongsToExpiredMomo =
+        latestExpired &&
+        (user.currentSubscriptionId === latestExpired.id ||
+          (user.updatedAt && new Date(user.updatedAt) <= new Date(latestExpired.endDate)));
+
+      if (!belongsToExpiredMomo) return next();
+
+      await prisma.appUser.update({
+        where: { id: userId },
+        data: { surveysubscriptionStatus: 'INACTIVE' },
+      }).catch(() => {});
+    }
 
     return res.status(403).json({
       success: false,
@@ -57,7 +66,7 @@ export async function requireSurveyCreatorAccess(req, res, next) {
       message: 'An active survey subscription is required to create surveys.',
     });
   } catch (error) {
-    console.error('[surveyAccess] Error checking creator access:', error);
+    logger.error({ err: error.message }, 'survey_access_check_failed');
     return res.status(500).json({ success: false, message: 'Failed to verify survey access' });
   }
 }

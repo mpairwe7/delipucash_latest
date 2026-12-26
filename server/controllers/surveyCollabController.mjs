@@ -10,15 +10,14 @@ const activeSessions = new Map();
 // Session timeout in ms (30 minutes of inactivity)
 const SESSION_TTL_MS = 30 * 60 * 1000;
 
-// Track last activity per user per survey
-const sessionActivity = new Map(); // `${surveyId}:${userId}` -> timestamp
+const MAX_SESSIONS = 500;
+const sessionActivity = new Map();
 
 function touchSession(surveyId, userId) {
   sessionActivity.set(`${surveyId}:${userId}`, Date.now());
 }
 
-// Periodic cleanup of stale sessions (every 5 minutes)
-setInterval(() => {
+const cleanupInterval = setInterval(() => {
   const now = Date.now();
   for (const [key, lastActive] of sessionActivity.entries()) {
     if (now - lastActive > SESSION_TTL_MS) {
@@ -26,24 +25,20 @@ setInterval(() => {
       const session = activeSessions.get(surveyId);
       if (session) {
         session.delete(userId);
-        if (session.size === 0) {
-          activeSessions.delete(surveyId);
-        }
+        if (session.size === 0) activeSessions.delete(surveyId);
       }
       sessionActivity.delete(key);
     }
   }
 }, 5 * 60 * 1000);
+cleanupInterval.unref?.();
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Retrieve the session Map for a given survey, creating one if it doesn't exist.
- */
 function getSession(surveyId) {
   if (!activeSessions.has(surveyId)) {
+    if (activeSessions.size >= MAX_SESSIONS) {
+      const oldest = activeSessions.keys().next().value;
+      if (oldest !== undefined) activeSessions.delete(oldest);
+    }
     activeSessions.set(surveyId, new Map());
   }
   return activeSessions.get(surveyId);
@@ -279,10 +274,10 @@ export async function lockQuestion(req, res) {
       }
     }
 
-    // Set the lock
     const userData = session.get(userId);
     userData.lockedQuestionId = questionId;
     session.set(userId, userData);
+    touchSession(surveyId, userId);
 
     // Notify all editors
     await broadcastToSession(session, 'survey.question.locked', {
@@ -344,6 +339,7 @@ export async function unlockQuestion(req, res) {
 
     userData.lockedQuestionId = null;
     session.set(userId, userData);
+    touchSession(surveyId, userId);
 
     // Notify all editors
     await broadcastToSession(session, 'survey.question.unlocked', {
