@@ -1,17 +1,12 @@
-/**
- * NotificationItem Component
- * Card component for individual notification with swipe actions
- */
-
 import React, { useCallback, useMemo, memo } from 'react';
 import { StyleSheet, View, Pressable } from 'react-native';
-import Animated, { 
+import Animated, {
   FadeInDown,
   useSharedValue,
   useAnimatedStyle,
   withSpring,
 } from 'react-native-reanimated';
-import { 
+import {
   DollarSign,
   Star,
   ClipboardList,
@@ -22,17 +17,24 @@ import {
   Bell,
   CreditCard,
   ChevronRight,
-  LucideIcon,
+  type LucideIcon,
 } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
 
 import { ThemedText } from '@/components/themed-text';
-import { SPACING, RADIUS, ICON_SIZE, ANIMATION, useTheme, withAlpha } from '@/utils/theme';
+import {
+  ANIMATION,
+  COMPONENT_SIZE,
+  ICON_SIZE,
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  useTheme,
+  withAlpha,
+  type ThemeColors,
+} from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import type { Notification } from '@/types';
-
-type NotificationCategory =
-  | 'payments' | 'rewards' | 'surveys' | 'subscription'
-  | 'security' | 'achievements' | 'referrals' | 'welcome' | 'general';
 
 interface NotificationItemProps {
   notification: Notification;
@@ -51,48 +53,48 @@ interface IconConfig {
 
 const getNotificationIcon = (
   category: string | null,
-  colors: any
+  colors: ThemeColors,
 ): IconConfig => {
   const configs: Record<string, IconConfig> = {
     payments: {
       icon: DollarSign,
       color: colors.success,
-      bgColor: withAlpha(colors.success, 0.12),
+      bgColor: colors.successSubtle,
     },
     rewards: {
       icon: Star,
       color: colors.warning,
-      bgColor: withAlpha(colors.warning, 0.12),
+      bgColor: colors.warningSubtle,
     },
     surveys: {
       icon: ClipboardList,
       color: colors.info,
-      bgColor: withAlpha(colors.info, 0.12),
+      bgColor: colors.infoSubtle,
     },
     subscription: {
       icon: CreditCard,
-      color: colors.primary,
-      bgColor: withAlpha(colors.primary, 0.12),
+      color: colors.primaryAccent,
+      bgColor: colors.primarySubtle,
     },
     security: {
       icon: Shield,
       color: colors.error,
-      bgColor: withAlpha(colors.error, 0.12),
+      bgColor: colors.errorSubtle,
     },
     achievements: {
       icon: Trophy,
       color: colors.warning,
-      bgColor: withAlpha(colors.warning, 0.12),
+      bgColor: colors.warningSubtle,
     },
     referrals: {
       icon: Users,
       color: colors.success,
-      bgColor: withAlpha(colors.success, 0.12),
+      bgColor: colors.successSubtle,
     },
     welcome: {
       icon: Sparkles,
-      color: colors.primary,
-      bgColor: withAlpha(colors.primary, 0.12),
+      color: colors.primaryAccent,
+      bgColor: colors.primarySubtle,
     },
     general: {
       icon: Bell,
@@ -117,7 +119,7 @@ const formatTimeAgo = (dateString: string): string => {
   if (diffHours < 24) return `${diffHours}h ago`;
   if (diffDays === 1) return 'Yesterday';
   if (diffDays < 7) return `${diffDays}d ago`;
-  
+
   return date.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
@@ -131,11 +133,12 @@ export const NotificationItemComponent: React.FC<NotificationItemProps> = ({
   onMarkAsRead,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
 
   const iconConfig = useMemo(
     () => getNotificationIcon(notification.category, colors),
-    [notification.category, colors]
+    [notification.category, colors],
   );
 
   const animatedStyle = useAnimatedStyle(() => ({
@@ -143,172 +146,127 @@ export const NotificationItemComponent: React.FC<NotificationItemProps> = ({
   }));
 
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.98, { stiffness: 400, damping: 15 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.98, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, { stiffness: 400, damping: 15 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(1, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    
     if (!notification.read) {
       onMarkAsRead?.(notification.id);
     }
-    
     onPress?.(notification);
   }, [notification, onPress, onMarkAsRead]);
 
   const isUrgent = notification.priority === 'URGENT' && !notification.read;
-
   const Icon = iconConfig.icon;
-
-  const styles = StyleSheet.create({
-    container: {
-      backgroundColor: notification.read ? colors.card : withAlpha(colors.primary, 0.05),
-      borderRadius: RADIUS.lg,
-      padding: SPACING.md,
-      marginBottom: SPACING.sm,
-      borderWidth: 1,
-      borderColor: isUrgent ? colors.error : colors.border,
-      borderLeftWidth: isUrgent ? 3 : 1,
-      borderLeftColor: isUrgent ? colors.error : colors.border,
-      flexDirection: 'row',
-    },
-    iconContainer: {
-      width: 44,
-      height: 44,
-      borderRadius: RADIUS.md,
-      backgroundColor: iconConfig.bgColor,
-      justifyContent: 'center',
-      alignItems: 'center',
-      marginRight: SPACING.md,
-    },
-    contentContainer: {
-      flex: 1,
-    },
-    headerRow: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginBottom: SPACING.xxs,
-    },
-    title: {
-      flex: 1,
-      fontSize: 14,
-      fontWeight: notification.read ? '500' : '600',
-      color: colors.text,
-    },
-    unreadDot: {
-      width: 8,
-      height: 8,
-      borderRadius: RADIUS.full,
-      backgroundColor: colors.primary,
-      marginRight: SPACING.xs,
-    },
-    urgentBadge: {
-      backgroundColor: withAlpha(colors.error, 0.15),
-      paddingHorizontal: SPACING.xs,
-      paddingVertical: 2,
-      borderRadius: RADIUS.xs,
-      marginLeft: SPACING.xs,
-    },
-    urgentText: {
-      fontSize: 9,
-      fontWeight: '700',
-      color: colors.error,
-      textTransform: 'uppercase',
-    },
-    body: {
-      fontSize: 13,
-      color: colors.textSecondary,
-      lineHeight: 19,
-      marginBottom: SPACING.xs,
-    },
-    footer: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    timeText: {
-      fontSize: 11,
-      color: colors.textMuted,
-    },
-    actionContainer: {
-      flexDirection: 'row',
-      alignItems: 'center',
-    },
-    actionText: {
-      fontSize: 12,
-      color: colors.primary,
-      fontWeight: '500',
-      marginRight: SPACING.xxs,
-    },
-    categoryBadge: {
-      backgroundColor: colors.background,
-      paddingHorizontal: SPACING.xs,
-      paddingVertical: 2,
-      borderRadius: RADIUS.xs,
-      marginLeft: SPACING.xs,
-    },
-    categoryText: {
-      fontSize: 10,
-      color: colors.textMuted,
-      textTransform: 'capitalize',
-    },
-  });
+  const statusPrefix = notification.read ? '' : 'Unread. ';
+  const urgentPrefix = isUrgent ? 'Urgent. ' : '';
+  const timeLabel = formatTimeAgo(notification.createdAt);
 
   return (
     <Animated.View
-      entering={FadeInDown.delay(index * 40).duration(ANIMATION.duration.normal)}
+      entering={
+        reduceMotion
+          ? undefined
+          : FadeInDown.delay(index * 40).duration(ANIMATION.duration.normal)
+      }
     >
       <AnimatedPressable
-        style={[styles.container, animatedStyle]}
+        style={[
+          styles.container,
+          {
+            backgroundColor: notification.read ? colors.card : colors.primarySubtle,
+            borderColor: isUrgent ? colors.error : colors.border,
+          },
+          isUrgent && styles.containerUrgent,
+          animatedStyle,
+        ]}
         onPress={handlePress}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
+        accessibilityRole="button"
+        accessibilityLabel={`${urgentPrefix}${statusPrefix}${notification.title}. ${notification.body}. ${timeLabel}`}
       >
-        <View style={styles.iconContainer}>
+        <View style={[styles.iconContainer, { backgroundColor: iconConfig.bgColor }]}>
           <Icon size={ICON_SIZE.sm + 2} color={iconConfig.color} />
         </View>
 
         <View style={styles.contentContainer}>
           <View style={styles.headerRow}>
-            {!notification.read && <View style={styles.unreadDot} />}
-            <ThemedText style={styles.title} numberOfLines={1}>
+            {!notification.read ? (
+              <View
+                style={[styles.unreadDot, { backgroundColor: colors.primaryAccent }]}
+              />
+            ) : null}
+            <ThemedText
+              style={[
+                styles.title,
+                {
+                  color: colors.text,
+                  fontFamily: notification.read
+                    ? TYPOGRAPHY.fontFamily.medium
+                    : TYPOGRAPHY.fontFamily.bold,
+                },
+              ]}
+              numberOfLines={1}
+            >
               {notification.title}
             </ThemedText>
-            {isUrgent && (
-              <View style={styles.urgentBadge}>
-                <ThemedText style={styles.urgentText}>Urgent</ThemedText>
+            {isUrgent ? (
+              <View
+                style={[styles.urgentBadge, { backgroundColor: colors.errorSubtle }]}
+              >
+                <ThemedText style={[styles.urgentText, { color: colors.error }]}>
+                  Urgent
+                </ThemedText>
               </View>
-            )}
+            ) : null}
           </View>
 
-          <ThemedText style={styles.body} numberOfLines={2}>
+          <ThemedText
+            style={[styles.body, { color: colors.textSecondary }]}
+            numberOfLines={2}
+          >
             {notification.body}
           </ThemedText>
 
           <View style={styles.footer}>
-            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-              <ThemedText style={styles.timeText}>
-                {formatTimeAgo(notification.createdAt)}
+            <View style={styles.metaRow}>
+              <ThemedText style={[styles.timeText, { color: colors.textMuted }]}>
+                {timeLabel}
               </ThemedText>
-              <View style={styles.categoryBadge}>
-                <ThemedText style={styles.categoryText}>
+              <View
+                style={[
+                  styles.categoryBadge,
+                  { backgroundColor: colors.background },
+                ]}
+              >
+                <ThemedText
+                  style={[styles.categoryText, { color: colors.textMuted }]}
+                >
                   {notification.category}
                 </ThemedText>
               </View>
             </View>
 
-            {notification.actionText && (
+            {notification.actionText ? (
               <View style={styles.actionContainer}>
-                <ThemedText style={styles.actionText}>
+                <ThemedText
+                  style={[styles.actionText, { color: colors.primaryAccent }]}
+                >
                   {notification.actionText}
                 </ThemedText>
-                <ChevronRight size={12} color={colors.primary} />
+                <ChevronRight size={12} color={colors.primaryAccent} />
               </View>
-            )}
+            ) : null}
           </View>
         </View>
       </AnimatedPressable>
@@ -316,8 +274,101 @@ export const NotificationItemComponent: React.FC<NotificationItemProps> = ({
   );
 };
 
-// Memoize to prevent unnecessary re-renders in lists
+const styles = StyleSheet.create({
+  container: {
+    borderRadius: RADIUS.lg,
+    padding: SPACING.md,
+    marginBottom: SPACING.sm,
+    borderWidth: 1,
+    flexDirection: 'row',
+    minHeight: COMPONENT_SIZE.card.compact,
+  },
+  containerUrgent: {
+    borderWidth: 1.5,
+  },
+  iconContainer: {
+    width: 44,
+    height: 44,
+    borderRadius: RADIUS.md,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: SPACING.md,
+  },
+  contentContainer: {
+    flex: 1,
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: SPACING.xxs,
+  },
+  title: {
+    flex: 1,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    lineHeight: 20,
+  },
+  unreadDot: {
+    width: 8,
+    height: 8,
+    borderRadius: RADIUS.full,
+    marginRight: SPACING.xs,
+  },
+  urgentBadge: {
+    paddingHorizontal: SPACING.xs + 2,
+    paddingVertical: 2,
+    borderRadius: RADIUS.xs,
+    marginLeft: SPACING.xs,
+  },
+  urgentText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: 9,
+    lineHeight: 12,
+    textTransform: 'uppercase',
+  },
+  body: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.md,
+    lineHeight: 19,
+    marginBottom: SPACING.xs,
+  },
+  footer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  timeText: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: 11,
+    lineHeight: 14,
+  },
+  actionContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  actionText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+    lineHeight: 16,
+    marginRight: SPACING.xxs,
+  },
+  categoryBadge: {
+    paddingHorizontal: SPACING.xs,
+    paddingVertical: 2,
+    borderRadius: RADIUS.xs,
+    marginLeft: SPACING.xs,
+  },
+  categoryText: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    lineHeight: 14,
+    textTransform: 'capitalize',
+  },
+});
+
 export const NotificationItem = memo(NotificationItemComponent);
 NotificationItem.displayName = 'NotificationItem';
-
 export default NotificationItem;

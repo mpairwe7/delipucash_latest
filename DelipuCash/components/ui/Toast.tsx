@@ -1,27 +1,16 @@
-/**
- * Toast / Snackbar Component
- * Non-blocking feedback notifications following 2026 mobile UI/UX standards
- *
- * Features:
- * - Reanimated slide-in/out animation with spring physics
- * - Reduced motion support (instant show/hide)
- * - Haptic feedback on appearance
- * - Auto-dismiss with configurable duration
- * - WCAG 2.2 AA: accessibilityLiveRegion, accessibilityRole
- * - Swipe-to-dismiss via PanGesture
- * - Success / Error / Info / Warning variants
- */
-
 import React, {
   createContext,
   memo,
   useCallback,
   useContext,
+  useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
 import {
   AccessibilityInfo,
+  Pressable,
   StyleSheet,
   Text,
   View,
@@ -44,31 +33,28 @@ import {
   CheckCircle2,
   Info,
 } from 'lucide-react-native';
+import * as Haptics from '@/utils/haptics';
 import {
   ICON_SIZE,
   RADIUS,
+  SHADOWS,
   SPACING,
   TYPOGRAPHY,
   Z_INDEX,
+  getHitSlop,
   useTheme,
+  withAlpha,
 } from '@/utils/theme';
-import { triggerHaptic } from '@/utils/quiz-utils';
 import { useReducedMotion } from '@/utils/accessibility';
-
-// ============================================================================
-// TYPES
-// ============================================================================
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
 export interface ToastConfig {
   message: string;
   type?: ToastType;
-  /** Duration in ms. Set 0 for persistent toast. Default: 3000 */
   duration?: number;
-  /** Action button label */
   action?: string;
-  /** Action button callback */
   onAction?: () => void;
 }
 
@@ -82,20 +68,12 @@ interface ToastContextValue {
   hideToast: () => void;
 }
 
-// ============================================================================
-// CONTEXT
-// ============================================================================
-
 const ToastContext = createContext<ToastContextValue>({
   showToast: () => {},
   hideToast: () => {},
 });
 
 export const useToast = () => useContext(ToastContext);
-
-// ============================================================================
-// ICON MAP
-// ============================================================================
 
 const TOAST_ICONS: Record<ToastType, typeof CheckCircle2> = {
   success: CheckCircle2,
@@ -104,10 +82,6 @@ const TOAST_ICONS: Record<ToastType, typeof CheckCircle2> = {
   warning: AlertTriangle,
 };
 
-// ============================================================================
-// TOAST DISPLAY COMPONENT
-// ============================================================================
-
 const ToastDisplay = memo(function ToastDisplay({
   toast,
   onDismiss,
@@ -115,7 +89,8 @@ const ToastDisplay = memo(function ToastDisplay({
   toast: ToastState;
   onDismiss: () => void;
 }) {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
+  const { isTablet } = useResponsiveLayout();
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const translateY = useSharedValue(0);
@@ -126,21 +101,13 @@ const ToastDisplay = memo(function ToastDisplay({
   const colorMap: Record<ToastType, string> = {
     success: colors.success,
     error: colors.error,
-    info: colors.primary,
+    info: colors.info,
     warning: colors.warning,
   };
 
-  const bgMap: Record<ToastType, string> = {
-    success: `${colors.success}18`,
-    error: `${colors.error}18`,
-    info: `${colors.primary}18`,
-    warning: `${colors.warning}18`,
-  };
-
   const accentColor = colorMap[type];
-  const bgColor = bgMap[type];
+  const iconBgColor = withAlpha(accentColor, 0.14);
 
-  // Swipe-up-to-dismiss gesture
   const panGesture = Gesture.Pan()
     .onUpdate((e) => {
       if (e.translationY < 0) {
@@ -151,7 +118,9 @@ const ToastDisplay = memo(function ToastDisplay({
       if (e.translationY < -40) {
         runOnJS(onDismiss)();
       } else {
-        translateY.value = withSpring(0, { damping: 15, stiffness: 150 });
+        translateY.value = reduceMotion
+          ? 0
+          : withSpring(0, { damping: 15, stiffness: 150 });
       }
     });
 
@@ -159,8 +128,17 @@ const ToastDisplay = memo(function ToastDisplay({
     transform: [{ translateY: translateY.value }],
   }));
 
-  const entering = reduceMotion ? FadeIn.duration(100) : SlideInUp.springify().damping(15).stiffness(150);
-  const exiting = reduceMotion ? FadeOut.duration(100) : SlideOutUp.springify().damping(15).stiffness(200);
+  const entering = reduceMotion
+    ? FadeIn.duration(100)
+    : SlideInUp.springify().damping(15).stiffness(150);
+  const exiting = reduceMotion
+    ? FadeOut.duration(100)
+    : SlideOutUp.springify().damping(15).stiffness(200);
+
+  const handleActionPress = useCallback(() => {
+    toast.onAction?.();
+    onDismiss();
+  }, [toast, onDismiss]);
 
   return (
     <GestureDetector gesture={panGesture}>
@@ -169,111 +147,120 @@ const ToastDisplay = memo(function ToastDisplay({
         exiting={exiting}
         style={[
           styles.toastContainer,
+          isTablet && styles.toastTablet,
           animatedStyle,
           {
             top: insets.top + SPACING.sm,
-            backgroundColor: colors.card,
+            backgroundColor: isDark ? colors.surfaceSubtle : colors.card,
+            borderColor: colors.border,
             borderLeftColor: accentColor,
-            shadowColor: colors.text,
           },
+          !isDark && SHADOWS.lg,
         ]}
         accessibilityRole="alert"
-        accessibilityLiveRegion="assertive"
+        accessibilityLiveRegion={type === 'error' ? 'assertive' : 'polite'}
         accessibilityLabel={`${type}: ${toast.message}`}
       >
-        <View style={[styles.toastIconContainer, { backgroundColor: bgColor }]}>
+        <View style={[styles.toastIconContainer, { backgroundColor: iconBgColor }]}>
           <Icon size={ICON_SIZE.lg} color={accentColor} strokeWidth={2} />
         </View>
         <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
           style={[styles.toastMessage, { color: colors.text }]}
           numberOfLines={3}
         >
           {toast.message}
         </Text>
-        {toast.action && toast.onAction && (
-          <Text
-            style={[styles.toastAction, { color: accentColor }]}
-            onPress={() => {
-              toast.onAction?.();
-              onDismiss();
-            }}
+        {toast.action && toast.onAction ? (
+          <Pressable
+            onPress={handleActionPress}
+            hitSlop={getHitSlop(48, 36, 48)}
+            style={({ pressed }) => [
+              styles.toastActionBtn,
+              pressed && styles.toastActionPressed,
+            ]}
             accessibilityRole="button"
+            accessibilityLabel={toast.action}
           >
-            {toast.action}
-          </Text>
-        )}
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.button}
+              style={[styles.toastActionText, { color: accentColor }]}
+            >
+              {toast.action}
+            </Text>
+          </Pressable>
+        ) : null}
       </Animated.View>
     </GestureDetector>
   );
 });
-
-// ============================================================================
-// TOAST PROVIDER
-// ============================================================================
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<ToastState | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idRef = useRef(0);
 
-  const hideToast = useCallback(() => {
-    setToast(null);
+  const clearPendingTimer = useCallback(() => {
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
   }, []);
 
+  useEffect(() => clearPendingTimer, [clearPendingTimer]);
+
+  const hideToast = useCallback(() => {
+    clearPendingTimer();
+    setToast(null);
+  }, [clearPendingTimer]);
+
   const showToast = useCallback(
     (config: ToastConfig) => {
-      // Clear existing timer
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      clearPendingTimer();
 
       const id = ++idRef.current;
       const duration = config.duration ?? 3000;
 
       setToast({ ...config, id, visible: true });
 
-      // Haptic feedback
-      const hapticType =
-        config.type === 'success'
-          ? 'success'
-          : config.type === 'error'
-            ? 'error'
-            : config.type === 'warning'
-              ? 'warning'
-              : 'light';
-      triggerHaptic(hapticType);
+      if (config.type === 'success') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      } else if (config.type === 'error') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      } else if (config.type === 'warning') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      } else {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
 
-      // Announce for screen readers
       AccessibilityInfo.announceForAccessibility(
-        `${config.type || 'info'}: ${config.message}`
+        `${config.type || 'info'}: ${config.message}`,
       );
 
-      // Auto-dismiss
       if (duration > 0) {
         timerRef.current = setTimeout(() => {
+          timerRef.current = null;
           setToast((current) => (current?.id === id ? null : current));
         }, duration);
       }
     },
-    []
+    [clearPendingTimer],
+  );
+
+  const contextValue = useMemo(
+    () => ({ showToast, hideToast }),
+    [showToast, hideToast],
   );
 
   return (
-    <ToastContext.Provider value={{ showToast, hideToast }}>
+    <ToastContext.Provider value={contextValue}>
       {children}
-      {toast && <ToastDisplay toast={toast} onDismiss={hideToast} />}
+      {toast ? <ToastDisplay key={toast.id} toast={toast} onDismiss={hideToast} /> : null}
     </ToastContext.Provider>
   );
 }
-
-// ============================================================================
-// STYLES
-// ============================================================================
 
 const styles = StyleSheet.create({
   toastContainer: {
@@ -286,13 +273,16 @@ const styles = StyleSheet.create({
     paddingVertical: SPACING.md,
     paddingHorizontal: SPACING.base,
     borderRadius: RADIUS.base,
+    borderWidth: StyleSheet.hairlineWidth,
     borderLeftWidth: 4,
     gap: SPACING.md,
-    // Shadow
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    elevation: 8,
+  },
+  toastTablet: {
+    maxWidth: 520,
+    width: '100%',
+    left: undefined,
+    right: undefined,
+    alignSelf: 'center',
   },
   toastIconContainer: {
     width: SPACING['2xl'] + SPACING.xs,
@@ -307,10 +297,18 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.md,
     lineHeight: TYPOGRAPHY.fontSize.md * TYPOGRAPHY.lineHeight.normal,
   },
-  toastAction: {
-    fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.md,
+  toastActionBtn: {
+    minHeight: 36,
+    justifyContent: 'center',
     paddingHorizontal: SPACING.sm,
     paddingVertical: SPACING.xs,
+    borderRadius: RADIUS.sm,
+  },
+  toastActionPressed: {
+    opacity: 0.7,
+  },
+  toastActionText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.md,
   },
 });

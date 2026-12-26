@@ -1,83 +1,57 @@
-/**
- * ProgressBar Component
- * A reusable progress bar with optional interactive seeking and buffering
- * 
- * @example
- * ```tsx
- * <ProgressBar
- *   progress={0.5}
- *   onSeek={(value) => setProgress(value)}
- *   showThumb
- *   animated
- *   bufferedProgress={0.7}
- * />
- * ```
- */
-
-import React, { memo, useCallback, useRef, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   StyleSheet,
+  type AccessibilityActionEvent,
+  type LayoutChangeEvent,
   type ViewStyle,
-  Animated,
-  LayoutChangeEvent,
   PanResponder,
 } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import {
-  useTheme,
   ANIMATION,
+  COMPONENT_SIZE,
+  useTheme,
+  withAlpha,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 
-/**
- * Progress bar size variants
- */
 export type ProgressBarSize = 'small' | 'medium' | 'large';
 
-/**
- * Props for the ProgressBar component
- */
 export interface ProgressBarProps {
-  /** Progress value between 0 and 1 */
   progress: number;
-  /** Callback when user seeks to a new position (on release) */
   onSeek?: (progress: number) => void;
-  /** Callback when seeking starts */
   onSeekStart?: () => void;
-  /** Callback during seeking with current preview position */
   onSeeking?: (progress: number) => void;
-  /** Size variant */
   size?: ProgressBarSize;
-  /** Track color (default: uses theme muted color) */
   trackColor?: string;
-  /** Fill color (default: uses theme primary color) */
   fillColor?: string;
-  /** Whether to show the thumb indicator */
   showThumb?: boolean;
-  /** Thumb color (default: uses fillColor) */
   thumbColor?: string;
-  /** Whether to animate progress changes */
   animated?: boolean;
-  /** Animation duration in ms */
   animationDuration?: number;
-  /** Custom container style */
   style?: ViewStyle;
-  /** Whether the progress bar is interactive */
   interactive?: boolean;
-  /** Buffered progress value between 0 and 1 */
   bufferedProgress?: number;
-  /** Buffered progress color */
   bufferedColor?: string;
-  /** Accessibility label */
   accessibilityLabel?: string;
-  /** Test ID for testing */
   testID?: string;
 }
 
-const SIZE_CONFIG: Record<ProgressBarSize, { height: number; thumbSize: number; activeThumbSize: number }> = {
+const SIZE_CONFIG: Record<
+  ProgressBarSize,
+  { height: number; thumbSize: number; activeThumbSize: number }
+> = {
   small: { height: 2, thumbSize: 8, activeThumbSize: 12 },
   medium: { height: 4, thumbSize: 12, activeThumbSize: 18 },
   large: { height: 6, thumbSize: 16, activeThumbSize: 24 },
 };
+
+const clampProgress = (value: number) => Math.max(0, Math.min(1, value));
 
 function ProgressBarComponent({
   progress,
@@ -99,109 +73,166 @@ function ProgressBarComponent({
   testID,
 }: ProgressBarProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const sizeConfig = SIZE_CONFIG[size];
-  const animatedProgress = useRef(new Animated.Value(progress)).current;
-  const containerWidth = useRef(0);
-  const [isSeeking, setIsSeeking] = useState(false);
-  const [seekProgress, setSeekProgress] = useState(progress);
 
+  const clampedProgress = clampProgress(progress);
+  const clampedBuffered = clampProgress(bufferedProgress);
+
+  const animatedProgress = useSharedValue(clampedProgress);
+  const trackWidth = useSharedValue(0);
+  const containerWidthRef = useRef(0);
+  const isSeekingRef = useRef(false);
+  const [isSeeking, setIsSeeking] = useState(false);
+  const [seekProgress, setSeekProgress] = useState(clampedProgress);
+
+  const interactiveRef = useRef(interactive);
+  const onSeekRef = useRef(onSeek);
+  const onSeekStartRef = useRef(onSeekStart);
+  const onSeekingRef = useRef(onSeeking);
+
+  useEffect(() => {
+    interactiveRef.current = interactive;
+    onSeekRef.current = onSeek;
+    onSeekStartRef.current = onSeekStart;
+    onSeekingRef.current = onSeeking;
+  }, [interactive, onSeek, onSeekStart, onSeeking]);
+
+  const isAdjustable = interactive && Boolean(onSeek);
   const effectiveTrackColor = trackColor || colors.border;
   const effectiveFillColor = fillColor || colors.primary;
   const effectiveThumbColor = thumbColor || effectiveFillColor;
-  const effectiveBufferedColor = bufferedColor || `${effectiveFillColor}50`;
-
-  // Current thumb size (larger when seeking)
+  const effectiveBufferedColor = bufferedColor || withAlpha(effectiveFillColor, 0.32);
   const currentThumbSize = isSeeking ? sizeConfig.activeThumbSize : sizeConfig.thumbSize;
 
   useEffect(() => {
-    if (!isSeeking) {
-      if (animated) {
-        Animated.timing(animatedProgress, {
-          toValue: progress,
-          duration: animationDuration,
-          useNativeDriver: false,
-        }).start();
-      } else {
-        animatedProgress.setValue(progress);
-      }
-      setSeekProgress(progress);
+    if (isSeekingRef.current) return;
+    if (animated && !reduceMotion) {
+      animatedProgress.value = withTiming(clampedProgress, { duration: animationDuration });
+    } else {
+      animatedProgress.value = clampedProgress;
     }
-  }, [progress, animated, animationDuration, animatedProgress, isSeeking]);
+  }, [clampedProgress, animated, animationDuration, animatedProgress, reduceMotion]);
 
-  const handleLayout = useCallback((event: LayoutChangeEvent) => {
-    containerWidth.current = event.nativeEvent.layout.width;
-  }, []);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const nextWidth = event.nativeEvent.layout.width;
+      containerWidthRef.current = nextWidth;
+      trackWidth.value = nextWidth;
+    },
+    [trackWidth],
+  );
 
-  // Calculate progress from touch position
   const calculateProgress = useCallback((locationX: number): number => {
-    if (containerWidth.current === 0) return 0;
-    return Math.max(0, Math.min(1, locationX / containerWidth.current));
+    if (containerWidthRef.current <= 0) return 0;
+    return clampProgress(locationX / containerWidthRef.current);
   }, []);
 
-  // Pan responder for smooth seeking
-  const panResponder = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => interactive && !!onSeek,
-      onMoveShouldSetPanResponder: () => interactive && !!onSeek,
-      onPanResponderGrant: (event) => {
-        if (!interactive || !onSeek) return;
-        setIsSeeking(true);
-        onSeekStart?.();
-        const newProgress = calculateProgress(event.nativeEvent.locationX);
-        setSeekProgress(newProgress);
-        onSeeking?.(newProgress);
-      },
-      onPanResponderMove: (event) => {
-        if (!interactive || !onSeek || !isSeeking) return;
-        const newProgress = calculateProgress(event.nativeEvent.locationX);
-        setSeekProgress(newProgress);
-        onSeeking?.(newProgress);
-      },
-      onPanResponderRelease: (event) => {
-        if (!interactive || !onSeek) return;
-        const newProgress = calculateProgress(event.nativeEvent.locationX);
-        setIsSeeking(false);
-        onSeek(newProgress);
-      },
-      onPanResponderTerminate: () => {
-        setIsSeeking(false);
-      },
-    })
-  ).current;
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => interactiveRef.current && Boolean(onSeekRef.current),
+        onMoveShouldSetPanResponder: () => interactiveRef.current && Boolean(onSeekRef.current),
+        onPanResponderGrant: (event) => {
+          if (!interactiveRef.current || !onSeekRef.current) return;
+          isSeekingRef.current = true;
+          setIsSeeking(true);
+          onSeekStartRef.current?.();
+          const nextProgress = calculateProgress(event.nativeEvent.locationX);
+          animatedProgress.value = nextProgress;
+          setSeekProgress(nextProgress);
+          onSeekingRef.current?.(nextProgress);
+        },
+        onPanResponderMove: (event) => {
+          if (!interactiveRef.current || !onSeekRef.current || !isSeekingRef.current) return;
+          const nextProgress = calculateProgress(event.nativeEvent.locationX);
+          animatedProgress.value = nextProgress;
+          setSeekProgress(nextProgress);
+          onSeekingRef.current?.(nextProgress);
+        },
+        onPanResponderRelease: (event) => {
+          isSeekingRef.current = false;
+          setIsSeeking(false);
+          if (!interactiveRef.current || !onSeekRef.current) return;
+          const nextProgress = calculateProgress(event.nativeEvent.locationX);
+          animatedProgress.value = nextProgress;
+          setSeekProgress(nextProgress);
+          onSeekRef.current(nextProgress);
+        },
+        onPanResponderTerminate: () => {
+          isSeekingRef.current = false;
+          setIsSeeking(false);
+        },
+      }),
+    [animatedProgress, calculateProgress],
+  );
 
-  // Progress to display (either current progress or seek preview)
-  const displayProgress = isSeeking ? seekProgress : progress;
-  const fillWidthValue = `${Math.max(0, Math.min(100, displayProgress * 100))}%` as const;
-  const bufferedWidthValue = `${Math.max(0, Math.min(100, bufferedProgress * 100))}%` as const;
+  const handleAccessibilityAction = useCallback(
+    (event: AccessibilityActionEvent) => {
+      if (!onSeek) return;
+      const step = 0.05;
+      if (event.nativeEvent.actionName === 'increment') {
+        onSeek(clampProgress(clampedProgress + step));
+      } else if (event.nativeEvent.actionName === 'decrement') {
+        onSeek(clampProgress(clampedProgress - step));
+      }
+    },
+    [onSeek, clampedProgress],
+  );
+
+  const fillAnimatedStyle = useAnimatedStyle(() => {
+    const p = Math.max(0, Math.min(1, animatedProgress.value));
+    const width = trackWidth.value;
+    if (width <= 0) {
+      return { transform: [{ scaleX: p }] };
+    }
+    return {
+      transform: [{ translateX: -((1 - p) * width) / 2 }, { scaleX: p }],
+    };
+  });
+
+  const displayProgress = isSeeking ? seekProgress : clampedProgress;
+  const bufferedWidthValue = `${clampedBuffered * 100}%` as const;
+  const trackHeight = isSeeking ? sizeConfig.height * 1.5 : sizeConfig.height;
 
   return (
     <View
       onLayout={handleLayout}
-      {...(interactive && onSeek ? panResponder.panHandlers : {})}
-      accessibilityRole="progressbar"
+      {...(isAdjustable ? panResponder.panHandlers : {})}
+      accessible
+      accessibilityRole={isAdjustable ? 'adjustable' : 'progressbar'}
       accessibilityLabel={accessibilityLabel}
-      accessibilityValue={{ min: 0, max: 100, now: Math.round(progress * 100) }}
+      accessibilityValue={{ min: 0, max: 100, now: Math.round(displayProgress * 100) }}
+      accessibilityActions={
+        isAdjustable
+          ? [
+              { name: 'increment', label: 'Increase by 5 percent' },
+              { name: 'decrement', label: 'Decrease by 5 percent' },
+            ]
+          : undefined
+      }
+      onAccessibilityAction={isAdjustable ? handleAccessibilityAction : undefined}
       testID={testID}
       style={[
         styles.container,
         {
-          height: interactive ? Math.max(sizeConfig.height * 4, 24) : sizeConfig.height,
+          minHeight: isAdjustable ? COMPONENT_SIZE.touchTarget : sizeConfig.height,
         },
         style,
       ]}
     >
       <View
+        pointerEvents="none"
         style={[
           styles.track,
           {
-            height: isSeeking ? sizeConfig.height * 1.5 : sizeConfig.height,
+            height: trackHeight,
             backgroundColor: effectiveTrackColor,
             borderRadius: sizeConfig.height / 2,
           },
         ]}
       >
-        {/* Buffered progress */}
-        {bufferedProgress > 0 && (
+        {clampedBuffered > 0 && (
           <View
             style={[
               styles.fill,
@@ -214,35 +245,18 @@ function ProgressBarComponent({
           />
         )}
 
-        {/* Main progress fill */}
-        {animated && !isSeeking ? (
-          <Animated.View
-            style={[
-              styles.fill,
-              {
-                width: animatedProgress.interpolate({
-                  inputRange: [0, 1],
-                  outputRange: ['0%', '100%'],
-                }),
-                backgroundColor: effectiveFillColor,
-                borderRadius: sizeConfig.height / 2,
-              },
-            ]}
-          />
-        ) : (
-          <View
-            style={[
-              styles.fill,
-              {
-                width: fillWidthValue,
-                backgroundColor: effectiveFillColor,
-                borderRadius: sizeConfig.height / 2,
-              },
-            ]}
-          />
-        )}
+        <Animated.View
+          style={[
+            styles.fill,
+            styles.fillFull,
+            {
+              backgroundColor: effectiveFillColor,
+              borderRadius: sizeConfig.height / 2,
+            },
+            fillAnimatedStyle,
+          ]}
+        />
 
-        {/* Thumb */}
         {showThumb && (
           <View
             style={[
@@ -254,16 +268,9 @@ function ProgressBarComponent({
                 backgroundColor: effectiveThumbColor,
                 left: `${displayProgress * 100}%`,
                 marginLeft: -currentThumbSize / 2,
-                top: ((isSeeking ? sizeConfig.height * 1.5 : sizeConfig.height) - currentThumbSize) / 2,
-                // Add shadow when seeking for depth
-                ...(isSeeking && {
-                  shadowColor: '#000',
-                  shadowOffset: { width: 0, height: 2 },
-                  shadowOpacity: 0.3,
-                  shadowRadius: 3,
-                  elevation: 5,
-                }),
+                top: (trackHeight - currentThumbSize) / 2,
               },
+              isSeeking && styles.thumbSeeking,
             ]}
           />
         )}
@@ -287,9 +294,20 @@ const styles = StyleSheet.create({
     left: 0,
     top: 0,
   },
+  fillFull: {
+    width: '100%',
+  },
   thumb: {
     position: 'absolute',
+  },
+  thumbSeeking: {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.3,
+    shadowRadius: 3,
+    elevation: 5,
   },
 });
 
 export const ProgressBar = memo(ProgressBarComponent);
+export default ProgressBar;

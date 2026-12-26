@@ -13,93 +13,31 @@
  * ```
  */
 
-import React, { useState, useEffect } from 'react';
-import { View, StyleSheet, Dimensions, AccessibilityInfo } from 'react-native';
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withRepeat,
-  withTiming,
-  interpolate,
-  Easing,
-} from 'react-native-reanimated';
-import { LinearGradient } from 'expo-linear-gradient';
+import React from 'react';
+import { View, StyleSheet, type DimensionValue, type StyleProp, type ViewStyle } from 'react-native';
 import {
   useTheme,
   SPACING,
   RADIUS,
   withAlpha,
 } from '@/utils/theme';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { Skeleton } from '@/components/ui/Skeleton';
 
 interface SkeletonBoxProps {
-  width: number | string;
+  width: DimensionValue;
   height: number;
   borderRadius?: number;
-  style?: any;
+  style?: StyleProp<ViewStyle>;
 }
 
 function SkeletonBox({ width, height, borderRadius = RADIUS.md, style }: SkeletonBoxProps) {
-  const { colors } = useTheme();
-  const shimmer = useSharedValue(0);
-
-  const [reduceMotion, setReduceMotion] = useState(false);
-
-  useEffect(() => {
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      (isEnabled) => setReduceMotion(isEnabled)
-    );
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    return () => subscription.remove();
-  }, []);
-
-  useEffect(() => {
-    if (reduceMotion) return;
-    shimmer.value = withRepeat(
-      withTiming(1, { duration: 1500, easing: Easing.bezier(0.4, 0, 0.2, 1) }),
-      -1,
-      false
-    );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reduceMotion]);
-
-  const animatedStyle = useAnimatedStyle(() => {
-    const translateX = interpolate(shimmer.value, [0, 1], [-SCREEN_WIDTH, SCREEN_WIDTH]);
-    return {
-      transform: [{ translateX }],
-    };
-  });
-
   return (
-    <View
-      style={[
-        {
-          width,
-          height,
-          borderRadius,
-          backgroundColor: withAlpha(colors.border, 0.5),
-          overflow: 'hidden',
-        },
-        style,
-      ]}
-      accessible
-      accessibilityLabel="Loading"
-    >
-      <Animated.View style={[StyleSheet.absoluteFill, animatedStyle]}>
-        <LinearGradient
-          colors={[
-            'transparent',
-            withAlpha(colors.card, 0.4),
-            'transparent',
-          ]}
-          start={{ x: 0, y: 0.5 }}
-          end={{ x: 1, y: 0.5 }}
-          style={StyleSheet.absoluteFill}
-        />
-      </Animated.View>
-    </View>
+    <Skeleton
+      width={width}
+      height={height}
+      borderRadius={borderRadius}
+      style={style}
+    />
   );
 }
 

@@ -56,7 +56,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   useTheme,
-  useThemeStore,
   SPACING,
   TYPOGRAPHY,
   RADIUS,
@@ -64,7 +63,10 @@ import {
   withAlpha,
   ICON_SIZE,
   COMPONENT_SIZE,
+  type ThemeMode,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   useAppSettingsStore,
   selectPushNotificationsEnabled,
@@ -125,12 +127,12 @@ const QuickToggleItem = React.memo(function QuickToggleItem({
   );
 
   return (
-    <View
+    <Pressable
+      onPress={() => handleToggle(!value)}
       style={[
         styles.toggleRow,
         !isLast && { borderBottomWidth: 1, borderBottomColor: withAlpha(colors.border, 0.4) },
       ]}
-      accessible
       accessibilityRole="switch"
       accessibilityLabel={label}
       accessibilityHint={accessibilityHint}
@@ -155,17 +157,18 @@ const QuickToggleItem = React.memo(function QuickToggleItem({
           {subtitle}
         </Text>
       </View>
-      <Switch
-        value={value}
-        onValueChange={handleToggle}
-        thumbColor={value ? colors.primary : colors.border}
-        trackColor={{
-          false: withAlpha(colors.border, 0.6),
-          true: withAlpha(colors.primary, 0.4),
-        }}
-        accessibilityLabel={`${label} toggle`}
-      />
-    </View>
+      <View pointerEvents="none" importantForAccessibility="no-hide-descendants">
+        <Switch
+          value={value}
+          onValueChange={handleToggle}
+          thumbColor={value ? colors.primary : colors.border}
+          trackColor={{
+            false: withAlpha(colors.border, 0.6),
+            true: withAlpha(colors.primary, 0.4),
+          }}
+        />
+      </View>
+    </Pressable>
   );
 });
 
@@ -173,14 +176,21 @@ const QuickToggleItem = React.memo(function QuickToggleItem({
 // MAIN COMPONENT
 // ============================================================================
 
+const THEME_OPTIONS: readonly { mode: ThemeMode; label: string }[] = [
+  { mode: 'system', label: 'System' },
+  { mode: 'light', label: 'Light' },
+  { mode: 'dark', label: 'Dark' },
+];
+
 export function QuickSettingsSheet({
   visible,
   onClose,
   onViewAllSettings,
 }: QuickSettingsSheetProps): React.ReactElement {
-  const { colors, isDark } = useTheme();
+  const { colors, isDark, themeMode, setThemeMode } = useTheme();
   const insets = useSafeAreaInsets();
-  const toggleTheme = useThemeStore((s) => s.toggleTheme);
+  const reduceMotion = useReducedMotion();
+  const { isTablet, sheetMaxWidth } = useResponsiveLayout();
 
   // App settings from store (atomic selectors — no extra re-renders)
   const pushEnabled = useAppSettingsStore(selectPushNotificationsEnabled);
@@ -192,13 +202,15 @@ export function QuickSettingsSheet({
   const toggleAutoSaverOnCellular = useAppSettingsStore(selectToggleAutoDataSaverOnCellular);
   const toggleHaptic = useAppSettingsStore(selectToggleHapticFeedback);
 
-  // Handlers
-  const handleToggleTheme = useCallback(() => {
-    if (hapticEnabled) {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    }
-    toggleTheme();
-  }, [toggleTheme, hapticEnabled]);
+  const handleSelectThemeMode = useCallback(
+    (mode: ThemeMode) => {
+      if (hapticEnabled) {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      }
+      setThemeMode(mode);
+    },
+    [setThemeMode, hapticEnabled],
+  );
 
   const handleViewAll = useCallback(() => {
     if (hapticEnabled) {
@@ -274,8 +286,8 @@ export function QuickSettingsSheet({
     >
       {/* Backdrop */}
       <Animated.View
-        entering={FadeIn.duration(200)}
-        exiting={FadeOut.duration(150)}
+        entering={reduceMotion ? undefined : FadeIn.duration(200)}
+        exiting={reduceMotion ? undefined : FadeOut.duration(150)}
         style={StyleSheet.absoluteFill}
       >
         <Pressable style={StyleSheet.absoluteFill} onPress={handleClose}>
@@ -289,10 +301,17 @@ export function QuickSettingsSheet({
 
       {/* Sheet */}
       <Animated.View
-        entering={SlideInDown.springify().damping(20).stiffness(200)}
-        exiting={SlideOutDown.duration(200)}
+        entering={reduceMotion ? undefined : SlideInDown.springify().damping(20).stiffness(200)}
+        exiting={reduceMotion ? undefined : SlideOutDown.duration(200)}
         style={[
           styles.sheet,
+          isTablet && {
+            maxWidth: sheetMaxWidth,
+            alignSelf: 'center',
+            left: undefined,
+            right: undefined,
+            width: '100%',
+          },
           {
             backgroundColor: colors.card,
             paddingBottom: Math.max(insets.bottom, SPACING.lg),
@@ -346,14 +365,77 @@ export function QuickSettingsSheet({
             },
           ]}
         >
-          <QuickToggleItem
-            icon={themeIcon}
-            label={isDark ? 'Dark Mode' : 'Light Mode'}
-            subtitle={isDark ? 'Easier on your eyes' : 'Bright and clear'}
-            value={isDark}
-            onToggle={handleToggleTheme}
-            accessibilityHint="Toggle between dark and light theme"
-          />
+          <View
+            style={[
+              styles.themeModeRow,
+              { borderBottomWidth: 1, borderBottomColor: withAlpha(colors.border, 0.4) },
+            ]}
+          >
+            <View style={styles.themeModeHeader}>
+              <View style={[styles.toggleIcon, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
+                {themeIcon}
+              </View>
+              <View style={styles.toggleContent}>
+                <Text
+                  style={[styles.toggleLabel, { color: colors.text }]}
+                  allowFontScaling
+                  maxFontSizeMultiplier={1.4}
+                >
+                  Appearance
+                </Text>
+                <Text
+                  style={[styles.toggleSubtitle, { color: colors.textMuted }]}
+                  allowFontScaling
+                  maxFontSizeMultiplier={1.4}
+                >
+                  {themeMode === 'system'
+                    ? 'Following device setting'
+                    : isDark
+                      ? 'Dark theme active'
+                      : 'Light theme active'}
+                </Text>
+              </View>
+            </View>
+            <View
+              style={[
+                styles.themeSegmentTrack,
+                {
+                  backgroundColor: colors.surfaceSubtle,
+                  borderColor: colors.border,
+                },
+              ]}
+              accessibilityRole="radiogroup"
+              accessibilityLabel="Theme appearance"
+            >
+              {THEME_OPTIONS.map((option) => {
+                const selected = themeMode === option.mode;
+                return (
+                  <Pressable
+                    key={option.mode}
+                    onPress={() => handleSelectThemeMode(option.mode)}
+                    accessibilityRole="radio"
+                    accessibilityLabel={`${option.label} theme`}
+                    accessibilityState={{ checked: selected }}
+                    style={[
+                      styles.themeSegmentBtn,
+                      selected && { backgroundColor: colors.primary },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.themeSegmentText,
+                        { color: selected ? colors.primaryText : colors.textSecondary },
+                      ]}
+                      allowFontScaling
+                      maxFontSizeMultiplier={1.3}
+                    >
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
           <QuickToggleItem
             icon={notifIcon}
             label="Push Notifications"
@@ -518,6 +600,34 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
     marginTop: SPACING.xxs,
+  },
+  themeModeRow: {
+    paddingVertical: SPACING.md,
+    paddingHorizontal: SPACING.md,
+    gap: SPACING.sm,
+  },
+  themeModeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  themeSegmentTrack: {
+    flexDirection: 'row',
+    borderRadius: RADIUS.base,
+    borderWidth: 1,
+    padding: 3,
+    gap: 3,
+  },
+  themeSegmentBtn: {
+    flex: 1,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    borderRadius: RADIUS.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.sm,
+  },
+  themeSegmentText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
   viewAllButton: {
     flexDirection: 'row',

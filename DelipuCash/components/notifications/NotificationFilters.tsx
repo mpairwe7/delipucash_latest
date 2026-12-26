@@ -1,11 +1,6 @@
-/**
- * NotificationFilters Component
- * Horizontal scrollable filter chips for notifications
- */
-
-import React, { useCallback } from 'react';
+import React, { memo, useCallback, useMemo } from 'react';
 import { StyleSheet, View, Pressable, ScrollView } from 'react-native';
-import Animated, { 
+import Animated, {
   FadeIn,
   useSharedValue,
   useAnimatedStyle,
@@ -14,7 +9,17 @@ import Animated, {
 import * as Haptics from '@/utils/haptics';
 
 import { ThemedText } from '@/components/themed-text';
-import { SPACING, RADIUS, ANIMATION, useTheme, withAlpha } from '@/utils/theme';
+import {
+  ANIMATION,
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  getHitSlop,
+  useTheme,
+  withAlpha,
+  type ThemeColors,
+} from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import type { NotificationFilterType } from '@/types';
 
 export type FilterOption = NotificationFilterType;
@@ -48,14 +53,16 @@ interface FilterChipProps {
   filter: FilterChipData;
   isSelected: boolean;
   onPress: (filter: FilterOption) => void;
-  colors: any;
+  colors: ThemeColors;
+  reduceMotion: boolean;
 }
 
-const FilterChip: React.FC<FilterChipProps> = ({
+const FilterChip = memo<FilterChipProps>(({
   filter,
   isSelected,
   onPress,
   colors,
+  reduceMotion,
 }) => {
   const scale = useSharedValue(1);
 
@@ -64,123 +71,169 @@ const FilterChip: React.FC<FilterChipProps> = ({
   }));
 
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.95, { stiffness: 400, damping: 15 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.95, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, { stiffness: 400, damping: 15 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(1, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onPress(filter.id);
   }, [filter.id, onPress]);
 
-  const styles = StyleSheet.create({
-    chip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.sm,
-      borderRadius: RADIUS.full,
-      backgroundColor: isSelected ? colors.primary : colors.card,
-      borderWidth: 1,
-      borderColor: isSelected ? colors.primary : colors.border,
-      marginRight: SPACING.xs,
-    },
-    label: {
-      fontSize: 13,
-      fontWeight: isSelected ? '600' : '500',
-      color: isSelected ? '#FFFFFF' : colors.textSecondary,
-    },
-    countBadge: {
-      backgroundColor: isSelected 
-        ? withAlpha('#FFFFFF', 0.2) 
-        : withAlpha(colors.primary, 0.1),
-      paddingHorizontal: SPACING.xs,
-      paddingVertical: 1,
-      borderRadius: RADIUS.full,
-      marginLeft: SPACING.xs,
-      minWidth: 18,
-      alignItems: 'center',
-    },
-    countText: {
-      fontSize: 10,
-      fontWeight: '600',
-      color: isSelected ? '#FFFFFF' : colors.primary,
-    },
-  });
+  const countLabel =
+    filter.count !== undefined && filter.count > 0
+      ? `, ${filter.count}`
+      : '';
 
   return (
     <AnimatedPressable
-      style={[styles.chip, animatedStyle]}
+      style={[
+        styles.chip,
+        {
+          backgroundColor: isSelected ? colors.primary : colors.card,
+          borderColor: isSelected ? colors.primary : colors.borderStrong,
+        },
+        animatedStyle,
+      ]}
+      hitSlop={getHitSlop(48, 40, 48)}
       onPress={handlePress}
       onPressIn={handlePressIn}
       onPressOut={handlePressOut}
+      accessibilityRole="tab"
+      accessibilityState={{ selected: isSelected }}
+      accessibilityLabel={`${filter.label}${countLabel}`}
     >
-      <ThemedText style={styles.label}>{filter.label}</ThemedText>
-      {filter.count !== undefined && filter.count > 0 && (
-        <View style={styles.countBadge}>
-          <ThemedText style={styles.countText}>
+      <ThemedText
+        style={[
+          styles.label,
+          { color: isSelected ? colors.primaryText : colors.textSecondary },
+        ]}
+      >
+        {filter.label}
+      </ThemedText>
+      {filter.count !== undefined && filter.count > 0 ? (
+        <View
+          style={[
+            styles.countBadge,
+            {
+              backgroundColor: isSelected
+                ? withAlpha(colors.primaryText, 0.22)
+                : colors.primarySubtle,
+            },
+          ]}
+        >
+          <ThemedText
+            style={[
+              styles.countText,
+              { color: isSelected ? colors.primaryText : colors.primaryAccent },
+            ]}
+          >
             {filter.count > 99 ? '99+' : filter.count}
           </ThemedText>
         </View>
-      )}
+      ) : null}
     </AnimatedPressable>
   );
-};
+});
 
-export const NotificationFilters: React.FC<NotificationFiltersProps> = ({
+FilterChip.displayName = 'FilterChip';
+
+function NotificationFiltersComponent({
   selectedFilter,
   onFilterChange,
   unreadCount = 0,
   categoryCounts = {},
-}) => {
+}: NotificationFiltersProps) {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
-  // Build filter data with counts
-  const filters: FilterChipData[] = DEFAULT_FILTERS.map(filter => {
-    if (filter.id === 'unread') {
-      return { ...filter, count: unreadCount };
-    }
-    if (filter.id in categoryCounts) {
-      return { ...filter, count: categoryCounts[filter.id] };
-    }
-    return filter;
-  });
-
-  const styles = StyleSheet.create({
-    container: {
-      marginBottom: SPACING.md,
-    },
-    scrollContent: {
-      paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.xs,
-    },
-  });
+  const filters: FilterChipData[] = useMemo(
+    () =>
+      DEFAULT_FILTERS.map((filter) => {
+        if (filter.id === 'unread') {
+          return { ...filter, count: unreadCount };
+        }
+        if (filter.id in categoryCounts) {
+          return { ...filter, count: categoryCounts[filter.id] };
+        }
+        return filter;
+      }),
+    [unreadCount, categoryCounts],
+  );
 
   return (
-    <Animated.View 
-      entering={FadeIn.duration(ANIMATION.duration.normal)}
+    <Animated.View
+      entering={reduceMotion ? undefined : FadeIn.duration(ANIMATION.duration.normal)}
       style={styles.container}
     >
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
+        accessibilityRole="tablist"
       >
-        {filters.map(filter => (
+        {filters.map((filter) => (
           <FilterChip
             key={filter.id}
             filter={filter}
             isSelected={selectedFilter === filter.id}
             onPress={onFilterChange}
             colors={colors}
+            reduceMotion={reduceMotion}
           />
         ))}
       </ScrollView>
     </Animated.View>
   );
-};
+}
 
+const styles = StyleSheet.create({
+  container: {
+    marginBottom: SPACING.md,
+  },
+  scrollContent: {
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs,
+    alignItems: 'center',
+  },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 40,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    borderRadius: RADIUS.full,
+    borderWidth: 1,
+    marginRight: SPACING.xs,
+  },
+  label: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.md,
+    lineHeight: 18,
+  },
+  countBadge: {
+    paddingHorizontal: SPACING.xs + 1,
+    paddingVertical: 1,
+    borderRadius: RADIUS.full,
+    marginLeft: SPACING.xs,
+    minWidth: 18,
+    alignItems: 'center',
+  },
+  countText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    lineHeight: 14,
+    fontVariant: ['tabular-nums'],
+  },
+});
+
+export const NotificationFilters = memo(NotificationFiltersComponent);
+NotificationFilters.displayName = 'NotificationFilters';
 export default NotificationFilters;

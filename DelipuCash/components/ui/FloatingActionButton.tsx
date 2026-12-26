@@ -1,93 +1,62 @@
-/**
- * FloatingActionButton (FAB) Component
- * A reusable expandable floating action button with animated menu
- * 
- * @example
- * ```tsx
- * <FloatingActionButton
- *   actions={[
- *     { icon: <Upload />, label: 'Upload', onPress: handleUpload },
- *     { icon: <Camera />, label: 'Camera', onPress: handleCamera },
- *   ]}
- *   position="bottom-right"
- * />
- * ```
- */
-
-import React, { memo, useRef, useCallback, useState, useEffect } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
-  View,
-  Text,
   Pressable,
-  TouchableOpacity,
   StyleSheet,
-  Animated,
+  Text,
+  View,
   type ViewStyle,
 } from 'react-native';
-import Reanimated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import Animated, {
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  type SharedValue,
+} from 'react-native-reanimated';
 import { Plus, Sparkles } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
 import {
-  useTheme,
-  SPACING,
-  TYPOGRAPHY,
+  ANIMATION,
+  COMPONENT_SIZE,
   RADIUS,
   SHADOWS,
+  SPACING,
+  TYPOGRAPHY,
+  Z_INDEX,
+  useTheme,
   withAlpha,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
-/**
- * FAB position options
- */
 export type FABPosition = 'bottom-right' | 'bottom-left' | 'bottom-center';
 
-/**
- * Individual action item for the FAB menu
- */
 export interface FABAction {
-  /** Icon element to display */
   icon: React.ReactElement;
-  /** Label text */
   label: string;
-  /** Press handler */
   onPress: () => void;
-  /** Optional background color for the action */
   color?: string;
-  /** Accessibility label (defaults to label) */
   accessibilityLabel?: string;
 }
 
-/**
- * Props for the FloatingActionButton component
- */
 export interface FloatingActionButtonProps {
-  /** Array of action items */
   actions: FABAction[];
-  /** Position of the FAB */
   position?: FABPosition;
-  /** Main FAB icon (defaults to Plus) */
   mainIcon?: React.ReactElement;
-  /** Main FAB icon when expanded (defaults to rotated Plus) */
   expandedIcon?: React.ReactElement;
-  /** Main FAB color */
   color?: string;
-  /** Whether the FAB starts expanded */
   defaultExpanded?: boolean;
-  /** Callback when expansion state changes */
   onExpandedChange?: (expanded: boolean) => void;
-  /** Bottom offset from safe area */
   bottomOffset?: number;
-  /** Custom container style */
+  hintText?: string;
   style?: ViewStyle;
-  /** Enable haptic feedback */
   haptic?: boolean;
-  /** Accessibility label for main button */
   accessibilityLabel?: string;
-  /** Parent-driven auto-hide translateY shared value (from scroll handler) */
   translateY?: SharedValue<number>;
-  /** Test ID for testing */
   testID?: string;
 }
+
+const FAB_SIZE = 56;
 
 function FloatingActionButtonComponent({
   actions,
@@ -98,6 +67,7 @@ function FloatingActionButtonComponent({
   defaultExpanded = false,
   onExpandedChange,
   bottomOffset = SPACING.lg,
+  hintText,
   style,
   haptic = true,
   accessibilityLabel = 'Actions menu',
@@ -105,38 +75,34 @@ function FloatingActionButtonComponent({
   testID,
 }: FloatingActionButtonProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const [expanded, setExpanded] = useState(defaultExpanded);
-  
-  const scaleAnim = useRef(new Animated.Value(defaultExpanded ? 1 : 0)).current;
-  const rotateAnim = useRef(new Animated.Value(defaultExpanded ? 1 : 0)).current;
 
+  const expandProgress = useSharedValue(defaultExpanded ? 1 : 0);
   const fabColor = color || colors.primary;
 
   useEffect(() => {
-    Animated.parallel([
-      Animated.spring(scaleAnim, {
-        toValue: expanded ? 1 : 0,
-        friction: 5,
-        tension: 40,
-        useNativeDriver: true,
-      }),
-      Animated.spring(rotateAnim, {
-        toValue: expanded ? 1 : 0,
-        friction: 5,
-        tension: 40,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  }, [expanded, scaleAnim, rotateAnim]);
+    expandProgress.value = reduceMotion
+      ? expanded
+        ? 1
+        : 0
+      : withSpring(expanded ? 1 : 0, ANIMATION.spring.snappy);
+  }, [expanded, expandProgress, reduceMotion]);
 
   const handleToggle = useCallback(() => {
     if (haptic) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     }
-    const newExpanded = !expanded;
-    setExpanded(newExpanded);
-    onExpandedChange?.(newExpanded);
+    const nextExpanded = !expanded;
+    setExpanded(nextExpanded);
+    onExpandedChange?.(nextExpanded);
   }, [expanded, haptic, onExpandedChange]);
+
+  const handleClose = useCallback(() => {
+    if (!expanded) return;
+    setExpanded(false);
+    onExpandedChange?.(false);
+  }, [expanded, onExpandedChange]);
 
   const handleActionPress = useCallback(
     (action: FABAction) => {
@@ -147,13 +113,8 @@ function FloatingActionButtonComponent({
       onExpandedChange?.(false);
       action.onPress();
     },
-    [haptic, onExpandedChange]
+    [haptic, onExpandedChange],
   );
-
-  const rotation = rotateAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0deg', '45deg'],
-  });
 
   const getPositionStyle = (): ViewStyle => {
     const base: ViewStyle = { bottom: bottomOffset };
@@ -168,144 +129,159 @@ function FloatingActionButtonComponent({
     }
   };
 
-  // Scroll hide/show — only translateY, isolated from expand animation
+  const containerAlign: ViewStyle['alignItems'] =
+    position === 'bottom-left'
+      ? 'flex-start'
+      : position === 'bottom-center'
+        ? 'center'
+        : 'flex-end';
+
   const scrollStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY ? (expanded ? 0 : translateY.value) : 0 }],
   }));
 
+  const actionsStyle = useAnimatedStyle(() => ({
+    opacity: expandProgress.value,
+    transform: [
+      { scale: interpolate(expandProgress.value, [0, 1], [0.85, 1]) },
+      { translateY: interpolate(expandProgress.value, [0, 1], [16, 0]) },
+    ],
+  }));
+
+  const rotateStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${expandProgress.value * 45}deg` }],
+  }));
+
   const renderMainIcon = () => {
-    if (expanded && expandedIcon) {
-      return expandedIcon;
-    }
-    if (mainIcon) {
-      return mainIcon;
-    }
+    if (expanded && expandedIcon) return expandedIcon;
+    if (mainIcon) return mainIcon;
     return (
-      <Animated.View style={{ transform: [{ rotate: rotation }] }}>
+      <Animated.View style={rotateStyle}>
         <Plus size={28} color={colors.primaryText} strokeWidth={2.5} />
       </Animated.View>
     );
   };
 
   return (
-    <Reanimated.View
-      style={[styles.wrapper, getPositionStyle(), style, scrollStyle]}
-      testID={testID}
-    >
-      <View style={styles.container}>
-        {/* Action items */}
-        <Animated.View
-          style={[
-            styles.actions,
-            {
-              opacity: scaleAnim,
-              transform: [
-                { scale: scaleAnim },
-                {
-                  translateY: scaleAnim.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [20, 0],
-                  }),
-                },
-              ],
-            },
-          ]}
-          pointerEvents={expanded ? 'auto' : 'none'}
-        >
-          {actions.map((action, index) => (
-            <TouchableOpacity
-              key={index}
-              onPress={() => handleActionPress(action)}
-              activeOpacity={0.8}
-              accessibilityRole="button"
-              accessibilityLabel={action.accessibilityLabel || action.label}
-              style={[
-                styles.action,
-                {
-                  backgroundColor: action.color || colors.card,
-                  ...SHADOWS.md,
-                },
-              ]}
-            >
-              {action.icon}
-              <Text
-                style={[
-                  styles.actionLabel,
-                  { color: action.color ? colors.primaryText : colors.text },
+    <>
+      {expanded && (
+        <Pressable
+          style={styles.backdrop}
+          onPress={handleClose}
+          accessibilityRole="button"
+          accessibilityLabel="Dismiss actions menu"
+        />
+      )}
+      <Animated.View
+        style={[styles.wrapper, getPositionStyle(), style, scrollStyle]}
+        testID={testID}
+      >
+        <View style={[styles.container, { alignItems: containerAlign }]}>
+          <Animated.View
+            style={[styles.actions, { alignItems: containerAlign }, actionsStyle]}
+            pointerEvents={expanded ? 'auto' : 'none'}
+          >
+            {actions.map((action, index) => (
+              <Pressable
+                key={index}
+                onPress={() => handleActionPress(action)}
+                accessibilityRole="button"
+                accessibilityLabel={action.accessibilityLabel || action.label}
+                style={({ pressed }) => [
+                  styles.action,
+                  {
+                    backgroundColor: action.color || colors.card,
+                    borderColor: colors.border,
+                    opacity: pressed ? 0.8 : 1,
+                  },
+                  SHADOWS.md,
                 ]}
               >
-                {action.label}
+                {action.icon}
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.button}
+                  style={[
+                    styles.actionLabel,
+                    { color: action.color ? colors.primaryText : colors.text },
+                  ]}
+                >
+                  {action.label}
+                </Text>
+              </Pressable>
+            ))}
+          </Animated.View>
+
+          {!expanded && hintText ? (
+            <View
+              accessible={false}
+              pointerEvents="none"
+              style={[
+                styles.hint,
+                {
+                  backgroundColor: colors.card,
+                  borderColor: withAlpha(colors.text, 0.12),
+                },
+                SHADOWS.sm,
+              ]}
+            >
+              <Sparkles size={14} color={fabColor} />
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                style={[styles.hintText, { color: colors.textMuted }]}
+              >
+                {hintText}
               </Text>
-            </TouchableOpacity>
-          ))}
-        </Animated.View>
+            </View>
+          ) : null}
 
-        {/* Quick hint — visible only when collapsed */}
-        {!expanded && (
-          <View
-            accessible={false}
-            pointerEvents="none"
-            style={[
-              styles.hint,
-              {
-                backgroundColor: colors.card,
-                borderColor: withAlpha(colors.text, 0.12),
-              },
-              SHADOWS.sm,
-            ]}
-          >
-            <Sparkles size={14} color={fabColor} />
-            <Text style={[styles.hintText, { color: colors.textMuted }]}>
-              Tap to create, hold for options
-            </Text>
+          <View style={styles.fabAnchor}>
+            {!expanded && (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.pulseRing,
+                  { borderColor: withAlpha(fabColor, 0.3) },
+                ]}
+              />
+            )}
+            <Pressable
+              onPress={handleToggle}
+              accessibilityRole="button"
+              accessibilityLabel={expanded ? 'Close actions menu' : accessibilityLabel}
+              accessibilityHint={
+                expanded
+                  ? 'Double tap to close the actions menu'
+                  : 'Double tap to open creation options'
+              }
+              accessibilityState={{ expanded }}
+              style={({ pressed }) => [
+                styles.fab,
+                {
+                  backgroundColor: fabColor,
+                  opacity: pressed ? 0.8 : 1,
+                },
+                SHADOWS.lg,
+              ]}
+            >
+              {renderMainIcon()}
+            </Pressable>
           </View>
-        )}
-
-        {/* Main FAB button */}
-        <Pressable
-          onPress={handleToggle}
-          hitSlop={8}
-          accessibilityRole="button"
-          accessibilityLabel={
-            expanded ? 'Close actions menu' : accessibilityLabel
-          }
-          accessibilityHint={
-            expanded
-              ? 'Double tap to close the actions menu'
-              : 'Double tap to open creation options'
-          }
-          accessibilityState={{ expanded }}
-          style={({ pressed }) => [
-            styles.fab,
-            {
-              backgroundColor: fabColor,
-              opacity: pressed ? 0.75 : 1,
-            },
-            SHADOWS.lg,
-          ]}
-        >
-          {renderMainIcon()}
-        </Pressable>
-
-        {/* Pulse ring — visible only when collapsed */}
-        {!expanded && (
-          <View
-            pointerEvents="none"
-            style={[
-              styles.pulseRing,
-              { borderColor: withAlpha(fabColor, 0.3) },
-            ]}
-          />
-        )}
-      </View>
-    </Reanimated.View>
+        </View>
+      </Animated.View>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  backdrop: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: Z_INDEX.fixed - 1,
+  },
   wrapper: {
     position: 'absolute',
-    zIndex: 1000,
+    zIndex: Z_INDEX.fixed,
   },
   container: {
     alignItems: 'flex-end',
@@ -318,34 +294,35 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.sm,
-    paddingVertical: SPACING.md,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.lg,
     borderRadius: RADIUS.full,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   actionLabel: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.base,
   },
-  fab: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+  fabAnchor: {
+    width: FAB_SIZE,
+    height: FAB_SIZE,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 6,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
+  },
+  fab: {
+    width: FAB_SIZE,
+    height: FAB_SIZE,
+    borderRadius: FAB_SIZE / 2,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pulseRing: {
     position: 'absolute',
-    width: 56 + 16,
-    height: 56 + 16,
-    borderRadius: (56 + 16) / 2,
+    width: FAB_SIZE + 14,
+    height: FAB_SIZE + 14,
+    borderRadius: (FAB_SIZE + 14) / 2,
     borderWidth: 2,
-    bottom: -8,
-    right: -8,
   },
   hint: {
     borderRadius: RADIUS.full,
@@ -364,3 +341,4 @@ const styles = StyleSheet.create({
 });
 
 export const FloatingActionButton = memo(FloatingActionButtonComponent);
+export default FloatingActionButton;

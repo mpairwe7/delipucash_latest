@@ -1,9 +1,4 @@
-/**
- * ProfileNotificationCard Component
- * Card for navigating to Notifications from profile screen with unread count
- */
-
-import React, { useCallback } from 'react';
+import React, { memo, useCallback } from 'react';
 import { StyleSheet, View, Pressable } from 'react-native';
 import Animated, {
   FadeInDown,
@@ -11,16 +6,23 @@ import Animated, {
   useAnimatedStyle,
   withSpring,
 } from 'react-native-reanimated';
-import {
-  Bell,
-  ChevronRight,
-} from 'lucide-react-native';
+import { Bell, ChevronRight } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
 import * as Haptics from '@/utils/haptics';
 
 import { ThemedText } from '@/components/themed-text';
 import { NotificationBadge } from '@/components/notifications';
-import { SPACING, RADIUS, ICON_SIZE, ANIMATION, useTheme, withAlpha } from '@/utils/theme';
+import {
+  ANIMATION,
+  COMPONENT_SIZE,
+  ICON_SIZE,
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  useTheme,
+  withAlpha,
+} from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { useUnreadNotificationCount } from '@/services/notificationHooks';
 
 interface ProfileNotificationCardProps {
@@ -29,10 +31,11 @@ interface ProfileNotificationCardProps {
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-export const ProfileNotificationCard: React.FC<ProfileNotificationCardProps> = ({
+function ProfileNotificationCardComponent({
   index = 0,
-}) => {
+}: ProfileNotificationCardProps) {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const router = useRouter();
   const scale = useSharedValue(1);
   const { data: unreadCount = 0 } = useUnreadNotificationCount();
@@ -42,99 +45,124 @@ export const ProfileNotificationCard: React.FC<ProfileNotificationCardProps> = (
   }));
 
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.98, { stiffness: 400, damping: 15 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.98, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, { stiffness: 400, damping: 15 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(1, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    router.push('/notifications' as any);
+    router.push('/notifications' as never);
   }, [router]);
 
-  const styles = StyleSheet.create({
-    container: {
-      backgroundColor: colors.card,
-      borderRadius: RADIUS.xl,
-      padding: SPACING.lg,
-      marginBottom: SPACING.md,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-    header: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      marginBottom: SPACING.md,
-    },
-    iconContainer: {
-      width: 48,
-      height: 48,
-      borderRadius: RADIUS.lg,
-      backgroundColor: withAlpha(colors.warning, 0.12),
-      justifyContent: 'center',
-      alignItems: 'center',
-      marginRight: SPACING.md,
-      position: 'relative',
-    },
-    badgeContainer: {
-      position: 'absolute',
-      top: -4,
-      right: -4,
-    },
-    headerContent: {
-      flex: 1,
-    },
-    title: {
-      fontSize: 17,
-      fontWeight: '600',
-      color: colors.text,
-    },
-    subtitle: {
-      fontSize: 13,
-      color: colors.textSecondary,
-      marginTop: 2,
-    },
-    arrow: {
-      opacity: 0.5,
-    },
-  });
-
+  const subtitleText =
+    unreadCount > 0
+      ? `${unreadCount} unread notification${unreadCount > 1 ? 's' : ''}`
+      : 'All caught up!';
 
   return (
-    <Animated.View entering={FadeInDown.delay(index * 50).duration(ANIMATION.duration.normal)}>
+    <Animated.View
+      entering={
+        reduceMotion
+          ? undefined
+          : FadeInDown.delay(index * 50).duration(ANIMATION.duration.normal)
+      }
+    >
       <AnimatedPressable
-        style={[styles.container, animatedStyle]}
+        style={[
+          styles.container,
+          { backgroundColor: colors.card, borderColor: colors.border },
+          animatedStyle,
+        ]}
         onPress={handlePress}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
+        accessibilityRole="button"
+        accessibilityLabel={`Notifications. ${subtitleText}`}
+        accessibilityHint="Opens your notifications"
       >
-      <View style={styles.header}>
-        <View style={styles.iconContainer}>
-          <Bell size={ICON_SIZE.md} color={colors.warning} />
-          {unreadCount > 0 && (
-            <View style={styles.badgeContainer}>
-              <NotificationBadge count={unreadCount} size="sm" />
-            </View>
-          )}
+        <View style={styles.header}>
+          <View
+            style={[
+              styles.iconContainer,
+              { backgroundColor: withAlpha(colors.warning, 0.14) },
+            ]}
+          >
+            <Bell size={ICON_SIZE.md} color={colors.warning} />
+            {unreadCount > 0 ? (
+              <View style={styles.badgeContainer}>
+                <NotificationBadge count={unreadCount} size="sm" />
+              </View>
+            ) : null}
+          </View>
+          <View style={styles.headerContent}>
+            <ThemedText style={[styles.title, { color: colors.text }]}>
+              Notifications
+            </ThemedText>
+            <ThemedText style={[styles.subtitle, { color: colors.textSecondary }]}>
+              {subtitleText}
+            </ThemedText>
+          </View>
+          <View style={styles.arrow}>
+            <ChevronRight size={ICON_SIZE.sm} color={colors.textSecondary} />
+          </View>
         </View>
-        <View style={styles.headerContent}>
-          <ThemedText style={styles.title}>Notifications</ThemedText>
-          <ThemedText style={styles.subtitle}>
-            {unreadCount > 0 
-              ? `${unreadCount} unread notification${unreadCount > 1 ? 's' : ''}`
-              : 'All caught up!'}
-          </ThemedText>
-        </View>
-        <View style={styles.arrow}>
-          <ChevronRight size={ICON_SIZE.sm} color={colors.textSecondary} />
-        </View>
-      </View>
-
       </AnimatedPressable>
     </Animated.View>
   );
-};
+}
 
+const styles = StyleSheet.create({
+  container: {
+    borderRadius: RADIUS.xl,
+    padding: SPACING.lg,
+    marginBottom: SPACING.md,
+    borderWidth: 1,
+    minHeight: COMPONENT_SIZE.card.compact,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  iconContainer: {
+    width: 48,
+    height: 48,
+    borderRadius: RADIUS.lg,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: SPACING.md,
+    position: 'relative',
+  },
+  badgeContainer: {
+    position: 'absolute',
+    top: -4,
+    right: -4,
+  },
+  headerContent: {
+    flex: 1,
+  },
+  title: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: 17,
+    lineHeight: 22,
+  },
+  subtitle: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.md,
+    lineHeight: 18,
+    marginTop: SPACING.xxs,
+  },
+  arrow: {
+    opacity: 0.7,
+  },
+});
+
+export const ProfileNotificationCard = memo(ProfileNotificationCardComponent);
+ProfileNotificationCard.displayName = 'ProfileNotificationCard';
 export default ProfileNotificationCard;

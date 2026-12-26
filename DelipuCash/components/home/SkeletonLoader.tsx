@@ -6,35 +6,25 @@
  * WCAG 2.2 AA: Reduced motion support, proper contrast
  */
 
-import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, Dimensions, AccessibilityInfo } from 'react-native';
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  withRepeat,
-  withTiming,
-  interpolate,
-  Easing,
-} from 'react-native-reanimated';
-import { LinearGradient } from 'expo-linear-gradient';
+import React from 'react';
+import { View, StyleSheet, type DimensionValue, type StyleProp, type ViewStyle } from 'react-native';
 import {
   useTheme,
   SPACING,
   RADIUS,
   withAlpha,
 } from '@/utils/theme';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { Skeleton } from '@/components/ui/Skeleton';
 
 interface SkeletonBaseProps {
-  width?: number | string;
+  width?: DimensionValue;
   height?: number;
   borderRadius?: number;
-  style?: any;
+  style?: StyleProp<ViewStyle>;
 }
 
 /**
- * Base skeleton component with shimmer animation
+ * Base skeleton component delegating to the canonical UI-thread Skeleton primitive.
  */
 export function SkeletonBase({
   width = '100%',
@@ -42,69 +32,13 @@ export function SkeletonBase({
   borderRadius = RADIUS.md,
   style,
 }: SkeletonBaseProps): React.ReactElement {
-  const { colors } = useTheme();
-  const shimmer = useSharedValue(0);
-  const [reduceMotion, setReduceMotion] = useState(false);
-
-  useEffect(() => {
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      (isEnabled) => setReduceMotion(isEnabled)
-    );
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    return () => subscription.remove();
-  }, []);
-
-  useEffect(() => {
-    if (reduceMotion) return;
-    shimmer.value = withRepeat(
-      withTiming(1, { duration: 1500, easing: Easing.linear }),
-      -1,
-      false
-    );
-  }, [shimmer, reduceMotion]);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        translateX: interpolate(
-          shimmer.value,
-          [0, 1],
-          [-SCREEN_WIDTH, SCREEN_WIDTH]
-        ),
-      },
-    ],
-  }));
-
   return (
-    <View
-      style={[
-        styles.skeletonBase,
-        {
-          width,
-          height,
-          borderRadius,
-          backgroundColor: withAlpha(colors.border, 0.5),
-        },
-        style,
-      ]}
-      accessible
-      accessibilityLabel="Loading content"
-      accessibilityRole="progressbar"
-    >
-      <Animated.View style={[styles.shimmerOverlay, animatedStyle]}>
-        <LinearGradient
-          colors={[
-            'transparent',
-            withAlpha(colors.background, 0.3),
-            'transparent',
-          ]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 0 }}
-          style={styles.shimmerGradient}
-        />
-      </Animated.View>
-    </View>
+    <Skeleton
+      width={width}
+      height={height}
+      borderRadius={borderRadius}
+      style={style}
+    />
   );
 }
 
@@ -309,16 +243,6 @@ export function DashboardSkeleton(): React.ReactElement {
 }
 
 const styles = StyleSheet.create({
-  skeletonBase: {
-    overflow: 'hidden',
-  },
-  shimmerOverlay: {
-    ...StyleSheet.absoluteFillObject,
-  },
-  shimmerGradient: {
-    flex: 1,
-    width: SCREEN_WIDTH,
-  },
 
   // Hero card skeleton
   heroSkeleton: {

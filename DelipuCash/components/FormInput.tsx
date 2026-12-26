@@ -1,246 +1,281 @@
-import React, { useState, useCallback, useRef, useEffect, memo, forwardRef } from 'react';
+import React, { useState, useCallback, memo, forwardRef } from 'react';
 import {
-  View,
+  Pressable,
+  StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
-  Animated,
-  AccessibilityInfo,
-  StyleSheet,
-  type ViewStyle,
-  type TextStyle,
+  View,
   type TextInputProps,
+  type TextStyle,
+  type ViewStyle,
 } from 'react-native';
+import Animated, {
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import { Eye, EyeOff } from 'lucide-react-native';
 import {
-  useTheme,
+  ANIMATION,
+  BORDER_WIDTH,
+  COMPONENT_SIZE,
+  ICON_SIZE,
+  RADIUS,
   SPACING,
   TYPOGRAPHY,
-  RADIUS,
-  ICON_SIZE,
-  COMPONENT_SIZE,
-  BORDER_WIDTH,
-  ANIMATION,
+  useTheme,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
-/**
- * Props for the FormInput component
- */
 export interface FormInputProps extends Omit<TextInputProps, 'onBlur' | 'style'> {
-  /** Label text displayed above the input */
   label?: string;
-  /** Current input value */
+  helperText?: string;
+  required?: boolean;
   value?: string;
-  /** Callback when text changes */
   onChangeText?: (text: string) => void;
-  /** Callback when input loses focus */
   onBlur?: () => void;
-  /** Placeholder text */
   placeholder?: string;
-  /** Error message to display */
   error?: string | null;
-  /** Whether the field has been touched/visited */
   touched?: boolean;
-  /** Whether to mask the input for passwords */
   secureTextEntry?: boolean;
-  /** Icon to display on the left side */
   leftIcon?: React.ReactNode;
-  /** Icon to display on the right side (not shown if secureTextEntry) */
   rightIcon?: React.ReactNode;
-  /** Container style */
   style?: ViewStyle;
-  /** Input text style */
   inputStyle?: TextStyle;
-  /** Test ID for testing */
   testID?: string;
 }
 
-/**
- * Reusable form input component with error states, animations, and password visibility toggle.
- * Follows React Native best practices with proper TypeScript types and memoization.
- *
- * @example
- * ```tsx
- * <FormInput
- *   label="Email"
- *   value={email}
- *   onChangeText={setEmail}
- *   error={errors.email}
- *   touched={touched.email}
- *   keyboardType="email-address"
- *   autoComplete="email"
- * />
- * ```
- */
-export const FormInput = memo(forwardRef<TextInput, FormInputProps>(({
-  label,
-  value,
-  onChangeText,
-  onBlur,
-  placeholder,
-  error,
-  touched = false,
-  secureTextEntry = false,
-  keyboardType = 'default',
-  autoCapitalize = 'none',
-  autoComplete,
-  editable = true,
-  leftIcon,
-  rightIcon,
-  multiline = false,
-  numberOfLines = 1,
-  maxLength,
-  style,
-  inputStyle,
-  testID,
-  ...props
-}, ref) => {
-  const { colors } = useTheme();
-  const [showPassword, setShowPassword] = useState(false);
-  const [reduceMotion, setReduceMotion] = useState(false);
-  const focusAnim = useRef(new Animated.Value(0)).current;
+export const FormInput = memo(
+  forwardRef<TextInput, FormInputProps>(
+    (
+      {
+        label,
+        helperText,
+        required = false,
+        value,
+        onChangeText,
+        onBlur,
+        placeholder,
+        error,
+        touched = false,
+        secureTextEntry = false,
+        keyboardType = 'default',
+        autoCapitalize = 'none',
+        autoComplete,
+        editable = true,
+        leftIcon,
+        rightIcon,
+        multiline = false,
+        numberOfLines = 1,
+        maxLength,
+        style,
+        inputStyle,
+        testID,
+        accessibilityLabel,
+        ...props
+      },
+      ref,
+    ) => {
+      const { colors } = useTheme();
+      const reduceMotion = useReducedMotion();
+      const [showPassword, setShowPassword] = useState(false);
+      const focusProgress = useSharedValue(0);
 
-  useEffect(() => {
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      (isEnabled) => setReduceMotion(isEnabled)
-    );
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    return () => subscription.remove();
-  }, []);
+      const hasError = Boolean(error && touched);
+      const showSecureEntry = secureTextEntry && !showPassword;
 
-  const handleFocus = useCallback(() => {
-    Animated.timing(focusAnim, {
-      toValue: 1,
-      duration: reduceMotion ? 0 : ANIMATION.duration.normal,
-      useNativeDriver: false,
-    }).start();
-  }, [focusAnim, reduceMotion]);
+      const handleFocus = useCallback(() => {
+        focusProgress.value = reduceMotion
+          ? 1
+          : withTiming(1, { duration: ANIMATION.duration.normal });
+      }, [focusProgress, reduceMotion]);
 
-  const handleBlur = useCallback(
-    () => {
-      Animated.timing(focusAnim, {
-        toValue: 0,
-        duration: reduceMotion ? 0 : ANIMATION.duration.normal,
-        useNativeDriver: false,
-      }).start();
-      onBlur?.();
-    },
-    [focusAnim, onBlur]
-  );
+      const handleBlur = useCallback(() => {
+        focusProgress.value = reduceMotion
+          ? 0
+          : withTiming(0, { duration: ANIMATION.duration.normal });
+        onBlur?.();
+      }, [focusProgress, reduceMotion, onBlur]);
 
-  const togglePasswordVisibility = useCallback(() => {
-    setShowPassword((prev) => !prev);
-  }, []);
+      const togglePasswordVisibility = useCallback(() => {
+        setShowPassword((prev) => !prev);
+      }, []);
 
-  const borderColor = focusAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [
-      error && touched ? colors.error : colors.border,
-      error && touched ? colors.error : colors.primary,
-    ],
-  });
+      const animatedBorderStyle = useAnimatedStyle(() => {
+        const unfocusedColor = hasError ? colors.error : colors.borderStrong;
+        const focusedColor = hasError ? colors.error : colors.borderFocus;
+        return {
+          borderColor: interpolateColor(
+            focusProgress.value,
+            [0, 1],
+            [unfocusedColor, focusedColor],
+          ),
+        };
+      });
 
-  const showSecureEntry = secureTextEntry && !showPassword;
-  const hasError = Boolean(error && touched);
+      const resolvedLabel =
+        accessibilityLabel ?? (label ? (required ? `${label}, required` : label) : placeholder);
 
-  const styles = StyleSheet.create({
-    container: {
-      marginBottom: SPACING.base,
-    },
-    label: {
-      fontFamily: TYPOGRAPHY.fontFamily.medium,
-      fontSize: TYPOGRAPHY.fontSize.base,
-      color: colors.text,
-      marginBottom: SPACING.sm,
-    },
-    inputContainer: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: colors.card,
-      borderRadius: RADIUS.base,
-      borderWidth: BORDER_WIDTH.base,
-      paddingHorizontal: SPACING.base,
-      minHeight: multiline ? 100 : COMPONENT_SIZE.input.medium,
-    },
-    leftIconContainer: {
-      marginRight: SPACING.md,
-    },
-    input: {
-      flex: 1,
-      fontFamily: TYPOGRAPHY.fontFamily.regular,
-      fontSize: TYPOGRAPHY.fontSize.lg,
-      color: colors.text,
-      paddingVertical: SPACING.base,
-      textAlignVertical: multiline ? 'top' : 'center',
-    },
-    rightIconContainer: {
-      marginLeft: SPACING.md,
-    },
-    errorText: {
-      fontFamily: TYPOGRAPHY.fontFamily.regular,
-      fontSize: TYPOGRAPHY.fontSize.sm,
-      color: colors.error,
-      marginTop: SPACING.xs + 2,
-      marginLeft: SPACING.xs,
-    },
-  });
+      return (
+        <View style={[styles.container, style]} testID={testID}>
+          {label && (
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[styles.label, { color: colors.text }]}
+            >
+              {label}
+              {required ? (
+                <Text style={{ color: colors.error }}> *</Text>
+              ) : null}
+            </Text>
+          )}
 
-  return (
-    <View style={[styles.container, style]} testID={testID}>
-      {label && <Text style={styles.label}>{label}</Text>}
-
-      <Animated.View style={[styles.inputContainer, { borderColor }]}>
-        {leftIcon && <View style={styles.leftIconContainer}>{leftIcon}</View>}
-
-        <TextInput
-          ref={ref}
-          value={value}
-          onChangeText={onChangeText}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
-          placeholder={placeholder}
-          placeholderTextColor={colors.textMuted}
-          secureTextEntry={showSecureEntry}
-          keyboardType={keyboardType}
-          autoCapitalize={autoCapitalize}
-          autoComplete={autoComplete}
-          editable={editable}
-          multiline={multiline}
-          numberOfLines={numberOfLines}
-          maxLength={maxLength}
-          style={[styles.input, inputStyle]}
-          accessibilityLabel={label}
-          accessibilityHint={placeholder}
-          accessibilityState={{ disabled: !editable }}
-          {...props}
-        />
-
-        {secureTextEntry && (
-          <TouchableOpacity
-            onPress={togglePasswordVisibility}
-            hitSlop={{ top: SPACING.sm, bottom: SPACING.sm, left: SPACING.sm, right: SPACING.sm }}
-            accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-            accessibilityRole="button"
+          <Animated.View
+            style={[
+              styles.inputContainer,
+              {
+                backgroundColor: editable ? colors.card : colors.surfaceSubtle,
+                minHeight: multiline ? 100 : COMPONENT_SIZE.input.medium,
+              },
+              animatedBorderStyle,
+            ]}
           >
-            {showPassword ? (
-              <EyeOff size={ICON_SIZE.lg} color={colors.textMuted} />
-            ) : (
-              <Eye size={ICON_SIZE.lg} color={colors.textMuted} />
+            {leftIcon && <View style={styles.leftIconContainer}>{leftIcon}</View>}
+
+            <TextInput
+              ref={ref}
+              value={value}
+              onChangeText={onChangeText}
+              onFocus={handleFocus}
+              onBlur={handleBlur}
+              placeholder={placeholder}
+              placeholderTextColor={colors.textMuted}
+              secureTextEntry={showSecureEntry}
+              keyboardType={keyboardType}
+              autoCapitalize={autoCapitalize}
+              autoComplete={autoComplete}
+              editable={editable}
+              multiline={multiline}
+              numberOfLines={numberOfLines}
+              maxLength={maxLength}
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.body}
+              style={[
+                styles.input,
+                {
+                  color: editable ? colors.text : colors.textDisabled,
+                  textAlignVertical: multiline ? 'top' : 'center',
+                },
+                inputStyle,
+              ]}
+              accessibilityLabel={resolvedLabel}
+              accessibilityHint={hasError ? String(error) : placeholder}
+              accessibilityState={{ disabled: !editable }}
+              {...props}
+            />
+
+            {secureTextEntry && (
+              <Pressable
+                onPress={togglePasswordVisibility}
+                style={({ pressed }) => [
+                  styles.passwordToggle,
+                  pressed && styles.passwordTogglePressed,
+                ]}
+                accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
+                accessibilityRole="button"
+              >
+                {showPassword ? (
+                  <EyeOff size={ICON_SIZE.lg} color={colors.textMuted} />
+                ) : (
+                  <Eye size={ICON_SIZE.lg} color={colors.textMuted} />
+                )}
+              </Pressable>
             )}
-          </TouchableOpacity>
-        )}
 
-        {rightIcon && !secureTextEntry && (
-          <View style={styles.rightIconContainer}>{rightIcon}</View>
-        )}
-      </Animated.View>
+            {rightIcon && !secureTextEntry && (
+              <View style={styles.rightIconContainer}>{rightIcon}</View>
+            )}
+          </Animated.View>
 
-      {hasError && <Text style={styles.errorText}>{error}</Text>}
-    </View>
-  );
-}));
+          {hasError ? (
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.body}
+              accessibilityLiveRegion="polite"
+              style={[styles.errorText, { color: colors.error }]}
+            >
+              {error}
+            </Text>
+          ) : helperText ? (
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.body}
+              style={[styles.helperText, { color: colors.textMuted }]}
+            >
+              {helperText}
+            </Text>
+          ) : null}
+        </View>
+      );
+    },
+  ),
+);
 
 FormInput.displayName = 'FormInput';
+
+const styles = StyleSheet.create({
+  container: {
+    marginBottom: SPACING.base,
+  },
+  label: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    marginBottom: SPACING.sm,
+  },
+  inputContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: RADIUS.base,
+    borderWidth: BORDER_WIDTH.base,
+    paddingHorizontal: SPACING.base,
+  },
+  leftIconContainer: {
+    marginRight: SPACING.md,
+  },
+  input: {
+    flex: 1,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.lg,
+    paddingVertical: SPACING.md,
+  },
+  passwordToggle: {
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: -SPACING.sm,
+  },
+  passwordTogglePressed: {
+    opacity: 0.7,
+  },
+  rightIconContainer: {
+    marginLeft: SPACING.md,
+  },
+  errorText: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+    marginTop: SPACING.xs + 2,
+    marginLeft: SPACING.xs,
+  },
+  helperText: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+    marginTop: SPACING.xs + 2,
+    marginLeft: SPACING.xs,
+  },
+});
 
 export default FormInput;

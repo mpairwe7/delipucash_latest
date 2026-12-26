@@ -8,7 +8,6 @@ import {
   View,
   Text,
   StyleSheet,
-  Dimensions,
 } from 'react-native';
 import {
   SPACING,
@@ -17,8 +16,7 @@ import {
   useTheme,
   withAlpha,
 } from '@/utils/theme';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
 // BAR CHART
@@ -50,6 +48,7 @@ export const BarChart: React.FC<BarChartProps> = ({
   horizontal = false,
 }) => {
   const { colors } = useTheme();
+  const { width: screenWidth } = useResponsiveLayout();
 
   if (!data || data.length === 0) {
     return (
@@ -91,7 +90,12 @@ export const BarChart: React.FC<BarChartProps> = ({
             const percentage = total > 0 ? ((item.value / total) * 100).toFixed(1) : '0';
 
             return (
-              <View key={index} style={styles.horizontalBarRow}>
+              <View
+                key={index}
+                style={styles.horizontalBarRow}
+                accessible
+                accessibilityLabel={`${item.label}: ${showPercentages ? `${percentage}%` : item.value}`}
+              >
                 <Text
                   style={[styles.barLabel, { color: colors.textSecondary }]}
                   numberOfLines={1}
@@ -121,7 +125,10 @@ export const BarChart: React.FC<BarChartProps> = ({
   }
 
   // Vertical bars
-  const barWidth = Math.min(40, (SCREEN_WIDTH - SPACING.xl * 2 - SPACING.sm * displayData.length) / displayData.length);
+  const barWidth = Math.max(
+    12,
+    Math.min(40, (screenWidth - SPACING.xl * 2 - SPACING.sm * displayData.length) / displayData.length),
+  );
 
   return (
     <View style={styles.chartContainer}>
@@ -135,7 +142,12 @@ export const BarChart: React.FC<BarChartProps> = ({
           const percentage = total > 0 ? ((item.value / total) * 100).toFixed(0) : '0';
 
           return (
-            <View key={index} style={styles.verticalBarColumn}>
+            <View
+              key={index}
+              style={styles.verticalBarColumn}
+              accessible
+              accessibilityLabel={`${item.label}: ${showPercentages ? `${percentage}%` : item.value}`}
+            >
               {showValues && (
                 <Text style={[styles.verticalBarValue, { color: colors.textSecondary }]}>
                   {showPercentages ? `${percentage}%` : item.value}
@@ -723,6 +735,7 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
     minWidth: 40,
+    fontVariant: ['tabular-nums'],
   },
 
   // Vertical Bar Chart
@@ -743,6 +756,7 @@ const styles = StyleSheet.create({
   verticalBarValue: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.xs,
+    fontVariant: ['tabular-nums'],
   },
   verticalBarLabel: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
@@ -965,6 +979,7 @@ const styles = StyleSheet.create({
   statCardValue: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize['2xl'],
+    fontVariant: ['tabular-nums'],
   },
   statCardFooter: {
     flexDirection: 'row',

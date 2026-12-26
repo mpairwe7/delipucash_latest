@@ -1,34 +1,27 @@
-/**
- * Error Boundary Component
- *
- * Catches rendering errors in child components and displays a fallback UI.
- * Inspired by production-grade patterns from Stack Overflow, Reddit, Quora.
- *
- * Features:
- * - Graceful error recovery with retry
- * - Error reporting hook
- * - Accessible error messages
- * - Customizable fallback UI
- */
-
 import React, { Component, type ErrorInfo, type ReactNode } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  Pressable,
   AccessibilityInfo,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
 } from 'react-native';
 import { AlertTriangle, RefreshCw } from 'lucide-react-native';
-import { useTheme, SPACING, TYPOGRAPHY, RADIUS, COMPONENT_SIZE } from '@/utils/theme';
+import {
+  COMPONENT_SIZE,
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  useTheme,
+  withAlpha,
+} from '@/utils/theme';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
-  /** Custom fallback component */
   fallback?: ReactNode | ((error: Error, retry: () => void) => ReactNode);
-  /** Called when an error is caught */
   onError?: (error: Error, errorInfo: ErrorInfo) => void;
-  /** Screen/component name for error context */
   screenName?: string;
 }
 
@@ -52,9 +45,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     this.setState((prev) => ({ errorCount: prev.errorCount + 1 }));
     this.props.onError?.(error, errorInfo);
 
-    // Announce to screen readers
     AccessibilityInfo.announceForAccessibility(
-      `An error occurred${this.props.screenName ? ` in ${this.props.screenName}` : ''}. Please try again.`
+      `An error occurred${this.props.screenName ? ` in ${this.props.screenName}` : ''}. Please try again.`,
     );
 
     if (__DEV__) {
@@ -75,7 +67,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         if (error) {
           return fallback(error, this.handleRetry);
         }
-        // fallback is a render function but error is null — fall through to default UI
       } else if (fallback) {
         return fallback;
       }
@@ -94,9 +85,6 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 }
 
-// ---------------------------------------------------------------------------
-// Theme-aware fallback UI (functional component so it can use useTheme hook)
-// ---------------------------------------------------------------------------
 interface DefaultErrorFallbackProps {
   screenName?: string;
   errorCount: number;
@@ -104,34 +92,76 @@ interface DefaultErrorFallbackProps {
   onRetry: () => void;
 }
 
-function DefaultErrorFallback({ screenName, errorCount, error, onRetry }: DefaultErrorFallbackProps) {
+function DefaultErrorFallback({
+  screenName,
+  errorCount,
+  error,
+  onRetry,
+}: DefaultErrorFallbackProps) {
   const { colors } = useTheme();
+  const { modalMaxWidth, isTablet } = useResponsiveLayout();
 
   return (
-    <View style={[styles.container, { backgroundColor: colors.background }]} accessibilityRole="alert">
-      <AlertTriangle size={48} color={colors.error} strokeWidth={1.5} />
-      <Text style={[styles.title, { color: colors.text }]}>Something went wrong</Text>
-      <Text style={[styles.message, { color: colors.textMuted }]}>
-        {screenName ? `Error in ${screenName}. ` : ''}
-        {errorCount > 2
-          ? 'This issue persists. Try restarting the app.'
-          : 'Please try again.'}
-      </Text>
-      {__DEV__ && error && (
-        <Text style={[styles.debug, { color: colors.textMuted }]} numberOfLines={3}>
-          {error.message}
+    <View
+      style={[styles.container, { backgroundColor: colors.background }]}
+      accessibilityRole="alert"
+    >
+      <View style={[styles.content, isTablet && { maxWidth: modalMaxWidth }]}>
+        <AlertTriangle size={48} color={colors.error} strokeWidth={1.5} />
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.heading}
+          accessibilityRole="header"
+          style={[styles.title, { color: colors.text }]}
+        >
+          Something went wrong
         </Text>
-      )}
-      <Pressable
-        style={[styles.retryButton, { backgroundColor: colors.primary }]}
-        onPress={onRetry}
-        accessibilityRole="button"
-        accessibilityLabel="Retry"
-        android_ripple={{ color: 'rgba(255,255,255,0.2)' }}
-      >
-        <RefreshCw size={18} color="#FFFFFF" strokeWidth={2} />
-        <Text style={styles.retryText}>Try Again</Text>
-      </Pressable>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
+          style={[styles.message, { color: colors.textMuted }]}
+        >
+          {screenName ? `Error in ${screenName}. ` : ''}
+          {errorCount > 2
+            ? 'This issue persists. Try restarting the app.'
+            : 'Please try again.'}
+        </Text>
+        {__DEV__ && error ? (
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={[styles.debug, { color: colors.textMuted }]}
+            numberOfLines={3}
+          >
+            {error.message}
+          </Text>
+        ) : null}
+        <Pressable
+          style={({ pressed }) => [
+            styles.retryButton,
+            {
+              backgroundColor: pressed ? colors.primaryPressed : colors.primary,
+            },
+          ]}
+          onPress={onRetry}
+          accessibilityRole="button"
+          accessibilityLabel="Retry"
+          android_ripple={
+            Platform.OS === 'android'
+              ? { color: withAlpha(colors.primaryText, 0.2) }
+              : undefined
+          }
+        >
+          <RefreshCw size={18} color={colors.primaryText} strokeWidth={2} />
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.button}
+            style={[styles.retryText, { color: colors.primaryText }]}
+          >
+            Try Again
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -142,17 +172,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     padding: SPACING.xl,
+  },
+  content: {
+    alignItems: 'center',
     gap: SPACING.sm,
+    width: '100%',
   },
   title: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.lg,
-    fontWeight: '700',
     marginTop: SPACING.xs,
+    textAlign: 'center',
   },
   message: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
     textAlign: 'center',
-    lineHeight: 20,
+    lineHeight: TYPOGRAPHY.fontSize.sm * TYPOGRAPHY.lineHeight.relaxed,
   },
   debug: {
     fontSize: 11,
@@ -172,9 +208,8 @@ const styles = StyleSheet.create({
     minHeight: COMPONENT_SIZE.touchTarget,
   },
   retryText: {
-    color: '#FFFFFF',
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.md,
-    fontWeight: '600',
   },
 });
 

@@ -33,7 +33,7 @@ import {
 } from '@/services/queryClient';
 import { useAuthStore, initializeAuth } from '@/utils/auth/store';
 import { silentRefresh } from '@/services/tokenRefresh';
-import { useThemeStore } from '@/utils/theme';
+import { useTheme } from '@/utils/theme';
 import { purchasesService } from '@/services/purchasesService';
 import { SSEProvider } from '@/providers/SSEProvider';
 import { AdFrequencyManager } from '@/services/adFrequencyManager';
@@ -193,8 +193,22 @@ function GlobalSystemBars({ isDark }: { isDark: boolean }) {
 function RootLayoutInner() {
   // Read isReady directly from Zustand — no TanStack dependency
   const isReady = useAuthStore(s => s.isReady);
-  // Get theme state from custom theme store for StatusBar
-  const isDark = useThemeStore(s => s.isDark);
+  const { colors, isDark } = useTheme();
+  const navigationTheme = useMemo(() => {
+    const base = isDark ? DarkTheme : DefaultTheme;
+    return {
+      ...base,
+      colors: {
+        ...base.colors,
+        primary: colors.primary,
+        background: colors.background,
+        card: colors.card,
+        text: colors.text,
+        border: colors.border,
+        notification: colors.error,
+      },
+    };
+  }, [isDark, colors]);
 
   // Preload Roboto fonts + vector icon font families so they're available
   // before any component renders. Prevents ExpoAsset.downloadAsync rejections
@@ -348,10 +362,10 @@ function RootLayoutInner() {
       >
         <SSEProvider>
         <NotificationProvider>
-          <ThemeProvider value={isDark ? DarkTheme : DefaultTheme}>
+          <ThemeProvider value={navigationTheme}>
             <ToastProvider>
             <GlobalProcessors />
-            <Stack screenOptions={{ contentStyle: { backgroundColor: isDark ? '#000000' : '#FFFFFF' } }}>
+            <Stack screenOptions={{ contentStyle: { backgroundColor: colors.background } }}>
               <Stack.Screen name="index" options={{ headerShown: false }} />
               <Stack.Screen name="(auth)" options={{ headerShown: false }} />
               <Stack.Screen name="(tabs)" options={{ headerShown: false }} />

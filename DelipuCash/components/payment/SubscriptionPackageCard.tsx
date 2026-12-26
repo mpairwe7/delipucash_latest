@@ -1,60 +1,35 @@
-/**
- * Subscription Package Card Component
- * 
- * Displays RevenueCat subscription packages in a beautiful card format.
- * Works with Google Play Billing / App Store purchases.
- * 
- * @module components/payment/SubscriptionPackageCard
- */
-
-import React from 'react';
+import React, { memo } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
   Pressable,
+  StyleSheet,
+  Text,
+  View,
 } from 'react-native';
-import { PurchasesPackage } from 'react-native-purchases';
+import type { PurchasesPackage } from 'react-native-purchases';
 import { Check, Star, Zap, Crown } from 'lucide-react-native';
 
 import {
-  useTheme,
+  BORDER_WIDTH,
+  RADIUS,
+  SHADOWS,
   SPACING,
   TYPOGRAPHY,
-  RADIUS,
-  BORDER_WIDTH,
-  SHADOWS,
-  withAlpha,
+  useTheme,
 } from '@/utils/theme';
-
-// ============================================================================
-// TYPES
-// ============================================================================
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
 interface SubscriptionPackageCardProps {
-  /** The RevenueCat package to display */
   package: PurchasesPackage;
-  /** Whether this package is selected */
   isSelected: boolean;
-  /** Callback when the card is pressed */
   onSelect: () => void;
-  /** Whether the card is disabled */
   disabled?: boolean;
-  /** Optional label like "Most Popular" or "Best Value" */
   badge?: 'popular' | 'best-value' | 'recommended';
 }
 
-// ============================================================================
-// HELPERS
-// ============================================================================
-
-/**
- * Get the period label for a package type
- */
 const getPeriodLabel = (packageType: string): string => {
   switch (packageType) {
-      case 'DAILY':
-          return 'day';
+    case 'DAILY':
+      return 'day';
     case 'WEEKLY':
       return 'week';
     case 'MONTHLY':
@@ -62,13 +37,13 @@ const getPeriodLabel = (packageType: string): string => {
     case 'TWO_MONTH':
       return '2 months';
     case 'THREE_MONTH':
-      case 'QUARTERLY':
+    case 'QUARTERLY':
       return '3 months';
     case 'SIX_MONTH':
-      case 'HALF_YEARLY':
+    case 'HALF_YEARLY':
       return '6 months';
     case 'ANNUAL':
-      case 'YEARLY':
+    case 'YEARLY':
       return 'year';
     case 'LIFETIME':
       return 'one-time';
@@ -77,13 +52,10 @@ const getPeriodLabel = (packageType: string): string => {
   }
 };
 
-/**
- * Get friendly title for package type
- */
 const getPackageTitle = (packageType: string): string => {
   switch (packageType) {
-      case 'DAILY':
-          return 'Daily';
+    case 'DAILY':
+      return 'Daily';
     case 'WEEKLY':
       return 'Weekly';
     case 'MONTHLY':
@@ -91,13 +63,13 @@ const getPackageTitle = (packageType: string): string => {
     case 'TWO_MONTH':
       return '2 Months';
     case 'THREE_MONTH':
-      case 'QUARTERLY':
-          return 'Quarterly';
+    case 'QUARTERLY':
+      return 'Quarterly';
     case 'SIX_MONTH':
-      case 'HALF_YEARLY':
-          return 'Half Yearly';
+    case 'HALF_YEARLY':
+      return 'Half Yearly';
     case 'ANNUAL':
-      case 'YEARLY':
+    case 'YEARLY':
       return 'Yearly';
     case 'LIFETIME':
       return 'Lifetime';
@@ -108,9 +80,6 @@ const getPackageTitle = (packageType: string): string => {
   }
 };
 
-/**
- * Get badge icon
- */
 const getBadgeIcon = (badge: string) => {
   switch (badge) {
     case 'popular':
@@ -124,155 +93,197 @@ const getBadgeIcon = (badge: string) => {
   }
 };
 
-// ============================================================================
-// COMPONENT
-// ============================================================================
-
-export const SubscriptionPackageCard: React.FC<SubscriptionPackageCardProps> = ({
+function SubscriptionPackageCardComponent({
   package: pkg,
   isSelected,
   onSelect,
   disabled = false,
   badge,
-}) => {
+}: SubscriptionPackageCardProps) {
   const { colors } = useTheme();
 
   const periodLabel = getPeriodLabel(pkg.packageType);
   const title = getPackageTitle(pkg.packageType);
   const BadgeIcon = badge ? getBadgeIcon(badge) : null;
 
-  const styles = StyleSheet.create({
-    container: {
-      marginBottom: SPACING.base,
-    },
-    card: {
-      backgroundColor: isSelected ? withAlpha(colors.primary, 0.1) : colors.card,
-      borderRadius: RADIUS.lg,
-      padding: SPACING.lg,
-      borderWidth: isSelected ? BORDER_WIDTH.thick : BORDER_WIDTH.thin,
-      borderColor: isSelected ? colors.primary : colors.border,
-      opacity: disabled ? 0.5 : 1,
-      ...SHADOWS.sm,
-    },
-    badge: {
-      position: 'absolute',
-      top: -12,
-      right: SPACING.lg,
-      flexDirection: 'row',
-      alignItems: 'center',
-      backgroundColor: badge === 'popular' 
-        ? colors.warning 
-        : badge === 'best-value' 
-          ? colors.success 
-          : colors.primary,
-      paddingHorizontal: SPACING.sm,
-      paddingVertical: SPACING.xs,
-      borderRadius: RADIUS.full,
-      gap: SPACING.xs,
-    },
-    badgeText: {
-      fontFamily: TYPOGRAPHY.fontFamily.bold,
-      fontSize: TYPOGRAPHY.fontSize.xs,
-      color: '#FFFFFF',
-      textTransform: 'uppercase',
-    },
-    content: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
-    },
-    left: {
-      flex: 1,
-    },
-    title: {
-      fontFamily: TYPOGRAPHY.fontFamily.bold,
-      fontSize: TYPOGRAPHY.fontSize.lg,
-      color: colors.text,
-      marginBottom: SPACING.xs,
-    },
-    description: {
-      fontFamily: TYPOGRAPHY.fontFamily.regular,
-      fontSize: TYPOGRAPHY.fontSize.sm,
-      color: colors.textSecondary,
-    },
-    right: {
-      alignItems: 'flex-end',
-    },
-    price: {
-      fontFamily: TYPOGRAPHY.fontFamily.bold,
-      fontSize: TYPOGRAPHY.fontSize.xl,
-      color: isSelected ? colors.primary : colors.text,
-    },
-    period: {
-      fontFamily: TYPOGRAPHY.fontFamily.regular,
-      fontSize: TYPOGRAPHY.fontSize.sm,
-      color: colors.textMuted,
-    },
-    checkCircle: {
-      position: 'absolute',
-      top: SPACING.base,
-      left: SPACING.base,
-      width: 24,
-      height: 24,
-      borderRadius: RADIUS.full,
-      backgroundColor: isSelected ? colors.primary : 'transparent',
-      borderWidth: isSelected ? 0 : BORDER_WIDTH.thick,
-      borderColor: colors.border,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-  });
+  const badgeLabel =
+    badge === 'popular'
+      ? 'Most Popular'
+      : badge === 'best-value'
+        ? 'Best Value'
+        : badge === 'recommended'
+          ? 'Recommended'
+          : '';
 
-  const badgeLabel = badge === 'popular' 
-    ? 'Most Popular' 
-    : badge === 'best-value' 
-      ? 'Best Value' 
-      : badge === 'recommended' 
-        ? 'Recommended' 
-        : '';
+  const badgeBg =
+    badge === 'popular'
+      ? colors.warning
+      : badge === 'best-value'
+        ? colors.success
+        : colors.primary;
+  const badgeFg =
+    badge === 'popular'
+      ? colors.onWarning
+      : badge === 'best-value'
+        ? colors.onSuccess
+        : colors.primaryText;
 
   return (
     <View style={styles.container}>
       <Pressable
         style={({ pressed }) => [
           styles.card,
-          pressed && !disabled && { opacity: 0.8 },
+          {
+            backgroundColor: isSelected ? colors.primarySubtle : colors.card,
+            borderWidth: isSelected ? BORDER_WIDTH.thick : BORDER_WIDTH.thin,
+            borderColor: isSelected ? colors.primaryAccent : colors.borderStrong,
+            opacity: disabled ? 0.5 : pressed ? 0.8 : 1,
+          },
         ]}
         onPress={onSelect}
         disabled={disabled}
         accessibilityRole="radio"
-        accessibilityState={{ selected: isSelected, disabled }}
-        accessibilityLabel={`${title} subscription, ${pkg.product.priceString} per ${periodLabel}`}
+        accessibilityState={{ checked: isSelected, disabled }}
+        accessibilityLabel={`${title} subscription, ${pkg.product.priceString}${periodLabel ? ` per ${periodLabel}` : ''}`}
       >
-        {badge && BadgeIcon && (
-          <View style={styles.badge}>
-            <BadgeIcon size={12} color="#FFFFFF" />
-            <Text style={styles.badgeText}>{badgeLabel}</Text>
+        {badge && BadgeIcon ? (
+          <View style={[styles.badge, { backgroundColor: badgeBg }]}>
+            <BadgeIcon size={12} color={badgeFg} />
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[styles.badgeText, { color: badgeFg }]}
+            >
+              {badgeLabel}
+            </Text>
           </View>
-        )}
+        ) : null}
 
-        <View style={styles.checkCircle}>
-          {isSelected && <Check size={16} color="#FFFFFF" />}
+        <View
+          style={[
+            styles.checkCircle,
+            {
+              backgroundColor: isSelected ? colors.primary : 'transparent',
+              borderWidth: isSelected ? 0 : BORDER_WIDTH.thick,
+              borderColor: colors.borderStrong,
+            },
+          ]}
+        >
+          {isSelected ? <Check size={16} color={colors.primaryText} /> : null}
         </View>
 
-        <View style={[styles.content, { marginLeft: 36 }]}>
+        <View style={styles.content}>
           <View style={styles.left}>
-            <Text style={styles.title}>{title}</Text>
-            <Text style={styles.description}>
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.heading}
+              style={[styles.title, { color: colors.text }]}
+            >
+              {title}
+            </Text>
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.body}
+              style={[styles.description, { color: colors.textSecondary }]}
+            >
               {pkg.product.description || `Access for ${periodLabel}`}
             </Text>
           </View>
 
           <View style={styles.right}>
-            <Text style={styles.price}>{pkg.product.priceString}</Text>
-            {periodLabel && periodLabel !== 'one-time' && (
-              <Text style={styles.period}>per {periodLabel}</Text>
-            )}
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.heading}
+              style={[
+                styles.price,
+                { color: isSelected ? colors.primaryAccent : colors.text },
+              ]}
+            >
+              {pkg.product.priceString}
+            </Text>
+            {periodLabel && periodLabel !== 'one-time' ? (
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                style={[styles.period, { color: colors.textMuted }]}
+              >
+                per {periodLabel}
+              </Text>
+            ) : null}
           </View>
         </View>
       </Pressable>
     </View>
   );
-};
+}
 
+const styles = StyleSheet.create({
+  container: {
+    marginBottom: SPACING.base,
+  },
+  card: {
+    borderRadius: RADIUS.lg,
+    padding: SPACING.lg,
+    ...SHADOWS.sm,
+  },
+  badge: {
+    position: 'absolute',
+    top: -12,
+    right: SPACING.lg,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.xs,
+    borderRadius: RADIUS.full,
+    gap: SPACING.xs,
+  },
+  badgeText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    textTransform: 'uppercase',
+  },
+  content: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginLeft: 36,
+  },
+  left: {
+    flex: 1,
+  },
+  title: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.lg,
+    marginBottom: SPACING.xs,
+  },
+  description: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  right: {
+    alignItems: 'flex-end',
+  },
+  price: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.xl,
+    fontVariant: ['tabular-nums'],
+  },
+  period: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  checkCircle: {
+    position: 'absolute',
+    top: SPACING.base,
+    left: SPACING.base,
+    width: 24,
+    height: 24,
+    borderRadius: RADIUS.full,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
+
+export const SubscriptionPackageCard = memo(SubscriptionPackageCardComponent);
+SubscriptionPackageCard.displayName = 'SubscriptionPackageCard';
 export default SubscriptionPackageCard;

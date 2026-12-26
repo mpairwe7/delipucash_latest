@@ -1,97 +1,65 @@
-/**
- * RecentQuestionCard Component
- * Enhanced question card specifically for home screen display
- * Features user avatar, stats, and modern UI design
- *
- * @example
- * ```tsx
- * <RecentQuestionCard
- *   question={questionData}
- *   onPress={() => router.push(`/question-answer/${question.id}`)}
- * />
- * ```
- */
-
-import React, { useCallback, memo } from "react";
+import React, { useCallback, memo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  StyleProp,
-  ViewStyle,
+  type StyleProp,
+  type ViewStyle,
   Pressable,
   Platform,
-} from "react-native";
+} from 'react-native';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withSpring,
   FadeIn,
-} from "react-native-reanimated";
-import { MaterialCommunityIcons } from "@expo/vector-icons";
-import * as Haptics from "@/utils/haptics";
+} from 'react-native-reanimated';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import * as Haptics from '@/utils/haptics';
 import {
-  useTheme,
+  ANIMATION,
   SPACING,
   TYPOGRAPHY,
   RADIUS,
   SHADOWS,
+  useTheme,
   withAlpha,
-} from "@/utils/theme";
-import { Question } from "@/types";
+} from '@/utils/theme';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { useReducedMotion } from '@/utils/accessibility';
+import type { Question } from '@/types';
 
-// Create AnimatedPressable
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-import { getResponsiveSize } from '@/utils/responsive';
-
 export interface RecentQuestionCardProps {
-  /** Question data object */
   question: Question;
-  /** Press handler */
   onPress?: () => void;
-  /** Custom container style */
   style?: StyleProp<ViewStyle>;
-  /** Animation delay for staggered entrance */
   index?: number;
-  /** Test ID for testing */
   testID?: string;
 }
 
-/**
- * Spring animation config for press feedback
- */
-const SPRING_CONFIG = {
-  damping: 15,
-  stiffness: 150,
-  mass: 0.5,
-};
-
-/**
- * Format date to relative time
- */
 const formatDate = (date: string | Date | undefined): string => {
-  if (!date) return "";
-  
+  if (!date) return '';
   try {
-    const dateObj = typeof date === "string" ? new Date(date) : date;
+    const dateObj = typeof date === 'string' ? new Date(date) : date;
     const now = new Date();
     const diffMs = now.getTime() - dateObj.getTime();
     const diffMins = Math.floor(diffMs / (1000 * 60));
     const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
     const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
 
-    if (diffMins < 1) return "Just now";
+    if (diffMins < 1) return 'Just now';
     if (diffMins < 60) return `${diffMins}m ago`;
     if (diffHours < 24) return `${diffHours}h ago`;
     if (diffDays < 7) return `${diffDays}d ago`;
-    
-    return dateObj.toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
+
+    return dateObj.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
     });
   } catch {
-    return "";
+    return '';
   }
 };
 
@@ -103,38 +71,42 @@ function RecentQuestionCardComponent({
   testID,
 }: RecentQuestionCardProps): React.ReactElement {
   const { colors } = useTheme();
-
-  // Animation values
+  const { responsiveValue } = useResponsiveLayout();
+  const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
 
-  // Press handlers
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.98, SPRING_CONFIG);
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.98, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, SPRING_CONFIG);
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(1, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     onPress?.();
   }, [onPress]);
 
-  // Animated styles
   const animatedCardStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
 
-  // Get user initial
   const userInitial = question.user?.firstName
     ? question.user.firstName.charAt(0).toUpperCase()
-    : "A";
+    : 'A';
 
-  const userName = question.user?.firstName || "Anonymous";
+  const userName = question.user?.firstName || 'Anonymous';
+  const avatarSize = responsiveValue(28, 32, 36);
 
   return (
-    <Animated.View entering={FadeIn.delay(index * 80).duration(400)}>
+    <Animated.View
+      entering={reduceMotion ? undefined : FadeIn.delay(index * 80).duration(400)}
+    >
       <AnimatedPressable
         onPress={handlePress}
         onPressIn={handlePressIn}
@@ -152,12 +124,9 @@ function RecentQuestionCardComponent({
           style,
         ]}
       >
-        {/* Left accent border */}
         <View style={[styles.accentBorder, { backgroundColor: colors.primary }]} />
 
-        {/* Content */}
         <View style={styles.content}>
-          {/* Header - User info and timestamp */}
           <View style={styles.header}>
             <View style={styles.userInfo}>
               <View
@@ -165,27 +134,32 @@ function RecentQuestionCardComponent({
                   styles.avatar,
                   {
                     backgroundColor: colors.primary,
-                    width: getResponsiveSize(28, 32, 36),
-                    height: getResponsiveSize(28, 32, 36),
-                    borderRadius: getResponsiveSize(14, 16, 18),
+                    width: avatarSize,
+                    height: avatarSize,
+                    borderRadius: avatarSize / 2,
                   },
                 ]}
               >
                 <Text
                   style={[
                     styles.avatarText,
-                    { fontSize: getResponsiveSize(11, 12, 14) },
+                    {
+                      color: colors.primaryText,
+                      fontSize: responsiveValue(11, 12, 14),
+                    },
                   ]}
                 >
                   {userInitial}
                 </Text>
               </View>
               <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
                 style={[
                   styles.userName,
                   {
                     color: colors.textSecondary,
-                    fontSize: getResponsiveSize(12, 13, 14),
+                    fontSize: responsiveValue(12, 13, 14),
                   },
                 ]}
               >
@@ -195,15 +169,17 @@ function RecentQuestionCardComponent({
             <View style={styles.timestampContainer}>
               <MaterialCommunityIcons
                 name="clock-outline"
-                size={getResponsiveSize(12, 14, 16)}
+                size={responsiveValue(12, 14, 16)}
                 color={colors.textMuted}
               />
               <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
                 style={[
                   styles.timestamp,
                   {
                     color: colors.textMuted,
-                    fontSize: getResponsiveSize(10, 11, 12),
+                    fontSize: responsiveValue(10, 11, 12),
                   },
                 ]}
               >
@@ -212,13 +188,14 @@ function RecentQuestionCardComponent({
             </View>
           </View>
 
-          {/* Question text */}
           <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
             style={[
               styles.questionText,
               {
                 color: colors.text,
-                fontSize: getResponsiveSize(13, 14, 16),
+                fontSize: responsiveValue(13, 14, 16),
               },
             ]}
             numberOfLines={2}
@@ -226,27 +203,25 @@ function RecentQuestionCardComponent({
             {question.text}
           </Text>
 
-          {/* Footer - Stats */}
           <View style={styles.footer}>
             <View style={styles.stat}>
               <View
-                style={[
-                  styles.statIcon,
-                  { backgroundColor: withAlpha(colors.info, 0.1) },
-                ]}
+                style={[styles.statIcon, { backgroundColor: colors.infoSubtle }]}
               >
                 <MaterialCommunityIcons
                   name="comment-outline"
-                  size={getResponsiveSize(12, 14, 16)}
+                  size={responsiveValue(12, 14, 16)}
                   color={colors.info}
                 />
               </View>
               <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
                 style={[
                   styles.statText,
                   {
                     color: colors.textMuted,
-                    fontSize: getResponsiveSize(10, 11, 12),
+                    fontSize: responsiveValue(10, 11, 12),
                   },
                 ]}
               >
@@ -257,55 +232,58 @@ function RecentQuestionCardComponent({
               <View
                 style={[
                   styles.statIcon,
-                  { backgroundColor: withAlpha(colors.textMuted, 0.1) },
+                  { backgroundColor: withAlpha(colors.textMuted, 0.12) },
                 ]}
               >
                 <MaterialCommunityIcons
                   name="eye-outline"
-                  size={getResponsiveSize(12, 14, 16)}
+                  size={responsiveValue(12, 14, 16)}
                   color={colors.textMuted}
                 />
               </View>
               <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
                 style={[
                   styles.statText,
                   {
                     color: colors.textMuted,
-                    fontSize: getResponsiveSize(10, 11, 12),
+                    fontSize: responsiveValue(10, 11, 12),
                   },
                 ]}
               >
                 {question.viewCount || 0} views
               </Text>
             </View>
-            {question.rewardAmount && question.rewardAmount > 0 && (
+            {question.rewardAmount && question.rewardAmount > 0 ? (
               <View style={styles.rewardBadge}>
                 <MaterialCommunityIcons
                   name="gift-outline"
-                  size={getResponsiveSize(10, 12, 14)}
+                  size={responsiveValue(10, 12, 14)}
                   color={colors.success}
                 />
                 <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
                   style={[
                     styles.rewardText,
                     {
                       color: colors.success,
-                      fontSize: getResponsiveSize(10, 11, 12),
+                      fontSize: responsiveValue(10, 11, 12),
                     },
                   ]}
                 >
                   ${question.rewardAmount.toFixed(2)}
                 </Text>
               </View>
-            )}
+            ) : null}
           </View>
         </View>
 
-        {/* Arrow indicator */}
         <View style={styles.arrowContainer}>
           <MaterialCommunityIcons
             name="chevron-right"
-            size={getResponsiveSize(18, 20, 24)}
+            size={responsiveValue(18, 20, 24)}
             color={colors.textMuted}
           />
         </View>
@@ -316,11 +294,11 @@ function RecentQuestionCardComponent({
 
 const styles = StyleSheet.create({
   container: {
-    flexDirection: "row",
+    flexDirection: 'row',
     borderRadius: RADIUS.lg,
     marginBottom: SPACING.md,
     borderWidth: 1,
-    overflow: "hidden",
+    overflow: 'hidden',
     ...SHADOWS.sm,
   },
   accentBorder: {
@@ -331,81 +309,80 @@ const styles = StyleSheet.create({
     padding: SPACING.md,
   },
   header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: SPACING.sm,
   },
   userInfo: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   avatar: {
-    justifyContent: "center",
-    alignItems: "center",
+    justifyContent: 'center',
+    alignItems: 'center',
     marginRight: SPACING.sm,
   },
   avatarText: {
-    color: "#FFFFFF",
-    fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.bold,
-    fontWeight: "700",
+    fontFamily: Platform.OS === 'ios' ? 'System' : TYPOGRAPHY.fontFamily.bold,
+    fontWeight: '700',
   },
   userName: {
-    fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.medium,
-    fontWeight: "500",
+    fontFamily: Platform.OS === 'ios' ? 'System' : TYPOGRAPHY.fontFamily.medium,
+    fontWeight: '500',
   },
   timestampContainer: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 4,
   },
   timestamp: {
-    fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.regular,
+    fontFamily: Platform.OS === 'ios' ? 'System' : TYPOGRAPHY.fontFamily.regular,
   },
   questionText: {
-    fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.medium,
-    fontWeight: "500",
+    fontFamily: Platform.OS === 'ios' ? 'System' : TYPOGRAPHY.fontFamily.medium,
+    fontWeight: '500',
     lineHeight: 22,
     marginBottom: SPACING.md,
   },
   footer: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: SPACING.md,
   },
   stat: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: SPACING.xs,
   },
   statIcon: {
     width: 24,
     height: 24,
     borderRadius: RADIUS.full,
-    justifyContent: "center",
-    alignItems: "center",
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   statText: {
-    fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.regular,
+    fontFamily: Platform.OS === 'ios' ? 'System' : TYPOGRAPHY.fontFamily.regular,
+    fontVariant: ['tabular-nums'],
   },
   rewardBadge: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 4,
-    marginLeft: "auto",
+    marginLeft: 'auto',
   },
   rewardText: {
-    fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.bold,
-    fontWeight: "700",
+    fontFamily: Platform.OS === 'ios' ? 'System' : TYPOGRAPHY.fontFamily.bold,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   arrowContainer: {
-    justifyContent: "center",
+    justifyContent: 'center',
     paddingRight: SPACING.sm,
   },
 });
 
-// Memoize to prevent unnecessary re-renders in lists
 export const RecentQuestionCard = memo(RecentQuestionCardComponent);
 RecentQuestionCard.displayName = 'RecentQuestionCard';
-
 export default RecentQuestionCard;

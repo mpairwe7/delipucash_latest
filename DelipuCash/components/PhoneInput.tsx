@@ -1,60 +1,55 @@
-import React, { useState, useCallback, useRef, memo } from 'react';
+import React, { useState, useCallback, memo } from 'react';
 import {
-  View,
+  FlatList,
+  Modal,
+  Pressable,
+  StyleSheet,
   Text,
   TextInput,
-  TouchableOpacity,
-  Modal,
-  FlatList,
-  Animated,
-  StyleSheet,
-  type ViewStyle,
+  View,
   type ListRenderItemInfo,
+  type ViewStyle,
 } from 'react-native';
+import Animated, {
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronDown, Search, X } from 'lucide-react-native';
-import { useTheme } from '@/utils/theme';
+import {
+  ANIMATION,
+  BORDER_WIDTH,
+  COMPONENT_SIZE,
+  ICON_SIZE,
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  useTheme,
+} from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
-/**
- * Country data structure
- */
 export interface CountryCode {
-  /** Dial code (e.g., "+256") */
   code: string;
-  /** Country name */
   country: string;
-  /** Flag emoji */
   flag: string;
 }
 
-/**
- * Props for the PhoneInput component
- */
 export interface PhoneInputProps {
-  /** Label text displayed above the input */
   label?: string;
-  /** Current phone value including country code */
   value?: string;
-  /** Callback when phone number changes */
   onChangeText?: (text: string) => void;
-  /** Callback when input loses focus */
   onBlur?: () => void;
-  /** Error message to display */
   error?: string | null;
-  /** Whether the field has been touched/visited */
   touched?: boolean;
-  /** Placeholder text */
   placeholder?: string;
-  /** Container style */
   style?: ViewStyle;
-  /** Default country code to select */
   defaultCountryCode?: string;
-  /** Test ID for testing */
   testID?: string;
 }
 
-/**
- * Common country codes for Africa and international
- */
 export const COUNTRY_CODES: readonly CountryCode[] = [
   { code: '+256', country: 'Uganda', flag: '🇺🇬' },
   { code: '+254', country: 'Kenya', flag: '🇰🇪' },
@@ -72,22 +67,6 @@ export const COUNTRY_CODES: readonly CountryCode[] = [
   { code: '+971', country: 'UAE', flag: '🇦🇪' },
 ] as const;
 
-/**
- * Phone input component with country code picker.
- * Includes searchable country list modal and proper formatting.
- *
- * @example
- * ```tsx
- * <PhoneInput
- *   label="Phone Number"
- *   value={phone}
- *   onChangeText={setPhone}
- *   error={errors.phone}
- *   touched={touched.phone}
- *   defaultCountryCode="+256"
- * />
- * ```
- */
 export const PhoneInput = memo<PhoneInputProps>(({
   label,
   value,
@@ -101,32 +80,30 @@ export const PhoneInput = memo<PhoneInputProps>(({
   testID,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
+  const { isTablet, modalMaxWidth } = useResponsiveLayout();
   const [showPicker, setShowPicker] = useState(false);
   const [selectedCountry, setSelectedCountry] = useState<CountryCode>(
-    () => COUNTRY_CODES.find((c) => c.code === defaultCountryCode) || COUNTRY_CODES[0]
+    () => COUNTRY_CODES.find((c) => c.code === defaultCountryCode) || COUNTRY_CODES[0],
   );
   const [searchQuery, setSearchQuery] = useState('');
-  const focusAnim = useRef(new Animated.Value(0)).current;
+  const focusProgress = useSharedValue(0);
+
+  const hasError = Boolean(error && touched);
 
   const handleFocus = useCallback(() => {
-    Animated.timing(focusAnim, {
-      toValue: 1,
-      duration: 200,
-      useNativeDriver: false,
-    }).start();
-  }, [focusAnim]);
+    focusProgress.value = reduceMotion
+      ? 1
+      : withTiming(1, { duration: ANIMATION.duration.normal });
+  }, [focusProgress, reduceMotion]);
 
-  const handleBlur = useCallback(
-    () => {
-      Animated.timing(focusAnim, {
-        toValue: 0,
-        duration: 200,
-        useNativeDriver: false,
-      }).start();
-      onBlur?.();
-    },
-    [focusAnim, onBlur]
-  );
+  const handleBlur = useCallback(() => {
+    focusProgress.value = reduceMotion
+      ? 0
+      : withTiming(0, { duration: ANIMATION.duration.normal });
+    onBlur?.();
+  }, [focusProgress, reduceMotion, onBlur]);
 
   const handleCountrySelect = useCallback(
     (country: CountryCode) => {
@@ -136,7 +113,7 @@ export const PhoneInput = memo<PhoneInputProps>(({
       const phoneWithoutCode = value?.replace(/^\+\d+\s*/, '') || '';
       onChangeText?.(`${country.code} ${phoneWithoutCode}`);
     },
-    [value, onChangeText]
+    [value, onChangeText],
   );
 
   const handlePhoneChange = useCallback(
@@ -144,7 +121,7 @@ export const PhoneInput = memo<PhoneInputProps>(({
       const cleanNumber = text.replace(/^0+/, '');
       onChangeText?.(`${selectedCountry.code} ${cleanNumber}`);
     },
-    [selectedCountry.code, onChangeText]
+    [selectedCountry.code, onChangeText],
   );
 
   const openPicker = useCallback(() => setShowPicker(true), []);
@@ -156,82 +133,109 @@ export const PhoneInput = memo<PhoneInputProps>(({
   const filteredCountries = COUNTRY_CODES.filter(
     (c) =>
       c.country.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      c.code.includes(searchQuery)
+      c.code.includes(searchQuery),
   );
 
-  const borderColor = focusAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [
-      error && touched ? colors.error : colors.border,
-      error && touched ? colors.error : colors.primary,
-    ],
-  });
+  const animatedBorderStyle = useAnimatedStyle(() => ({
+    borderColor: interpolateColor(
+      focusProgress.value,
+      [0, 1],
+      [
+        hasError ? colors.error : colors.borderStrong,
+        hasError ? colors.error : colors.borderFocus,
+      ],
+    ),
+  }));
 
   const displayNumber = value?.replace(/^\+\d+\s*/, '') || '';
-  const hasError = Boolean(error && touched);
 
   const renderCountryItem = useCallback(
-    ({ item }: ListRenderItemInfo<CountryCode>) => (
-      <TouchableOpacity
-        onPress={() => handleCountrySelect(item)}
-        style={[
-          styles.countryItem,
-          {
-            backgroundColor:
-              selectedCountry.code === item.code ? colors.elevated : 'transparent',
-          },
-        ]}
-        accessibilityLabel={`${item.country} ${item.code}`}
-        accessibilityRole="button"
-      >
-        <Text style={styles.countryFlag}>{item.flag}</Text>
-        <Text style={[styles.countryName, { color: colors.text }]}>
-          {item.country}
-        </Text>
-        <Text style={[styles.countryCode, { color: colors.textSecondary }]}>
-          {item.code}
-        </Text>
-      </TouchableOpacity>
-    ),
-    [selectedCountry.code, colors, handleCountrySelect]
+    ({ item }: ListRenderItemInfo<CountryCode>) => {
+      const isSelected = selectedCountry.code === item.code;
+      return (
+        <Pressable
+          onPress={() => handleCountrySelect(item)}
+          style={({ pressed }) => [
+            styles.countryItem,
+            {
+              backgroundColor: isSelected
+                ? colors.primarySubtle
+                : pressed
+                  ? colors.elevated
+                  : 'transparent',
+            },
+          ]}
+          accessibilityLabel={`${item.country} ${item.code}`}
+          accessibilityRole="radio"
+          accessibilityState={{ checked: isSelected }}
+        >
+          <Text style={styles.countryFlag}>{item.flag}</Text>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={[styles.countryName, { color: colors.text }]}
+          >
+            {item.country}
+          </Text>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.label}
+            style={[styles.countryCode, { color: colors.textSecondary }]}
+          >
+            {item.code}
+          </Text>
+        </Pressable>
+      );
+    },
+    [selectedCountry.code, colors, handleCountrySelect],
   );
 
   const keyExtractor = useCallback((item: CountryCode) => item.code, []);
 
   return (
     <View style={[styles.container, style]} testID={testID}>
-      {label && (
-        <Text style={[styles.label, { color: colors.text }]}>{label}</Text>
-      )}
+      {label ? (
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.label}
+          style={[styles.label, { color: colors.text }]}
+        >
+          {label}
+        </Text>
+      ) : null}
 
       <Animated.View
         style={[
           styles.inputContainer,
-          { backgroundColor: colors.card, borderColor },
+          { backgroundColor: colors.card },
+          animatedBorderStyle,
         ]}
       >
-        {/* Country Code Selector */}
-        <TouchableOpacity
+        <Pressable
           onPress={openPicker}
-          style={[
+          style={({ pressed }) => [
             styles.countrySelector,
             {
               borderRightColor: colors.border,
               backgroundColor: colors.elevated,
+              opacity: pressed ? 0.75 : 1,
             },
           ]}
-          accessibilityLabel={`Selected country: ${selectedCountry.country}`}
+          accessibilityLabel={`Selected country: ${selectedCountry.country} ${selectedCountry.code}`}
           accessibilityHint="Double tap to change country"
           accessibilityRole="button"
         >
           <Text style={styles.selectedFlag}>{selectedCountry.flag}</Text>
-          <Text style={[styles.selectedCode, { color: colors.text }]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.label}
+            style={[styles.selectedCode, { color: colors.text }]}
+          >
             {selectedCountry.code}
           </Text>
-          <ChevronDown size={16} color={colors.textMuted} />
-        </TouchableOpacity>
+          <ChevronDown size={ICON_SIZE.md} color={colors.textMuted} />
+        </Pressable>
 
-        {/* Phone Number Input */}
         <TextInput
           value={displayNumber}
           onChangeText={handlePhoneChange}
@@ -242,58 +246,79 @@ export const PhoneInput = memo<PhoneInputProps>(({
           keyboardType="phone-pad"
           autoComplete="tel"
           textContentType="telephoneNumber"
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
           style={[styles.phoneInput, { color: colors.text }]}
           accessibilityLabel={label || 'Phone number'}
         />
       </Animated.View>
 
-      {hasError && (
-        <Text style={[styles.errorText, { color: colors.error }]}>{error}</Text>
-      )}
+      {hasError ? (
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
+          accessibilityLiveRegion="polite"
+          style={[styles.errorText, { color: colors.error }]}
+        >
+          {error}
+        </Text>
+      ) : null}
 
-      {/* Country Picker Modal */}
       <Modal
         visible={showPicker}
-        animationType="slide"
+        animationType={reduceMotion ? 'none' : 'slide'}
         transparent
         onRequestClose={closePicker}
       >
-        <View style={styles.modalOverlay}>
+        <View style={[styles.modalOverlay, { backgroundColor: colors.backdrop }]}>
           <View
-            style={[styles.modalContent, { backgroundColor: colors.background }]}
+            style={[
+              styles.modalContent,
+              isTablet && { maxWidth: modalMaxWidth, alignSelf: 'center', width: '100%' },
+              {
+                backgroundColor: colors.background,
+                paddingBottom: Math.max(insets.bottom, SPACING.lg),
+              },
+            ]}
           >
-            {/* Header */}
-            <View
-              style={[styles.modalHeader, { borderBottomColor: colors.border }]}
-            >
-              <Text style={[styles.modalTitle, { color: colors.text }]}>
+            <View style={[styles.modalHeader, { borderBottomColor: colors.border }]}>
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.heading}
+                accessibilityRole="header"
+                style={[styles.modalTitle, { color: colors.text }]}
+              >
                 Select Country
               </Text>
-              <TouchableOpacity
+              <Pressable
                 onPress={closePicker}
-                accessibilityLabel="Close"
+                style={styles.closeButton}
+                accessibilityLabel="Close country picker"
                 accessibilityRole="button"
               >
-                <X size={24} color={colors.text} />
-              </TouchableOpacity>
+                <X size={ICON_SIZE.xl} color={colors.text} />
+              </Pressable>
             </View>
 
-            {/* Search */}
             <View
-              style={[styles.searchContainer, { backgroundColor: colors.card }]}
+              style={[
+                styles.searchContainer,
+                { backgroundColor: colors.card, borderColor: colors.borderStrong },
+              ]}
             >
-              <Search size={20} color={colors.textMuted} />
+              <Search size={ICON_SIZE.lg} color={colors.textMuted} />
               <TextInput
                 value={searchQuery}
                 onChangeText={setSearchQuery}
                 placeholder="Search country..."
                 placeholderTextColor={colors.textMuted}
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.body}
                 style={[styles.searchInput, { color: colors.text }]}
-                autoFocus
+                accessibilityLabel="Search country"
               />
             </View>
 
-            {/* Country List */}
             <FlatList
               data={filteredCountries}
               keyExtractor={keyExtractor}
@@ -301,11 +326,6 @@ export const PhoneInput = memo<PhoneInputProps>(({
               initialNumToRender={10}
               maxToRenderPerBatch={10}
               windowSize={5}
-              getItemLayout={(_, index) => ({
-                length: 52,
-                offset: 52 * index,
-                index,
-              })}
             />
           </View>
         </View>
@@ -318,103 +338,115 @@ PhoneInput.displayName = 'PhoneInput';
 
 const styles = StyleSheet.create({
   container: {
-    marginBottom: 16,
+    marginBottom: SPACING.base,
   },
   label: {
-    fontFamily: 'Roboto_500Medium',
-    fontSize: 14,
-    marginBottom: 8,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    marginBottom: SPACING.sm,
   },
   inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 12,
-    borderWidth: 1.5,
+    borderRadius: RADIUS.base,
+    borderWidth: BORDER_WIDTH.base,
+    minHeight: COMPONENT_SIZE.input.medium,
     overflow: 'hidden',
   },
   countrySelector: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 14,
-    borderRightWidth: 1,
+    minHeight: COMPONENT_SIZE.input.medium,
+    paddingHorizontal: SPACING.md,
+    borderRightWidth: BORDER_WIDTH.thin,
+    gap: SPACING.xs,
   },
   selectedFlag: {
-    fontSize: 20,
-    marginRight: 4,
+    fontSize: TYPOGRAPHY.fontSize['2xl'],
   },
   selectedCode: {
-    fontFamily: 'Roboto_500Medium',
-    fontSize: 14,
-    marginRight: 4,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    fontVariant: ['tabular-nums'],
   },
   phoneInput: {
     flex: 1,
-    fontFamily: 'Roboto_400Regular',
-    fontSize: 16,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.lg,
+    paddingHorizontal: SPACING.base,
+    paddingVertical: SPACING.md,
+    fontVariant: ['tabular-nums'],
   },
   errorText: {
-    fontFamily: 'Roboto_400Regular',
-    fontSize: 12,
-    marginTop: 6,
-    marginLeft: 4,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+    marginTop: SPACING.xs + 2,
+    marginLeft: SPACING.xs,
   },
   modalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'flex-end',
   },
   modalContent: {
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    maxHeight: '70%',
-    paddingBottom: 34,
+    borderTopLeftRadius: RADIUS['2xl'],
+    borderTopRightRadius: RADIUS['2xl'],
+    maxHeight: '75%',
   },
   modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 20,
-    borderBottomWidth: 1,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
+    borderBottomWidth: BORDER_WIDTH.thin,
   },
   modalTitle: {
-    fontFamily: 'Roboto_700Bold',
-    fontSize: 18,
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.xl,
+  },
+  closeButton: {
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: RADIUS.full,
   },
   searchContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    margin: 16,
-    borderRadius: 12,
-    paddingHorizontal: 16,
+    margin: SPACING.base,
+    borderRadius: RADIUS.base,
+    borderWidth: BORDER_WIDTH.thin,
+    paddingHorizontal: SPACING.base,
+    minHeight: COMPONENT_SIZE.input.small,
   },
   searchInput: {
     flex: 1,
-    fontFamily: 'Roboto_400Regular',
-    fontSize: 16,
-    paddingVertical: 12,
-    paddingHorizontal: 12,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.lg,
+    paddingVertical: SPACING.md,
+    paddingHorizontal: SPACING.md,
   },
   countryItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 14,
-    paddingHorizontal: 20,
+    minHeight: 52,
+    paddingVertical: SPACING.md,
+    paddingHorizontal: SPACING.lg,
   },
   countryFlag: {
-    fontSize: 24,
-    marginRight: 12,
+    fontSize: TYPOGRAPHY.fontSize['3xl'],
+    marginRight: SPACING.md,
   },
   countryName: {
     flex: 1,
-    fontFamily: 'Roboto_400Regular',
-    fontSize: 16,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.lg,
   },
   countryCode: {
-    fontFamily: 'Roboto_500Medium',
-    fontSize: 14,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    fontVariant: ['tabular-nums'],
   },
 });
 

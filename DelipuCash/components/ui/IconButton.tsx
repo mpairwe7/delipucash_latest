@@ -1,67 +1,35 @@
-/**
- * IconButton Component
- * A reusable button component for icon-only interactions
- * 
- * @example
- * ```tsx
- * <IconButton
- *   icon={<Heart size={24} />}
- *   onPress={() => handleLike()}
- *   variant="filled"
- *   size="medium"
- * />
- * ```
- */
-
 import React, { memo, useCallback } from 'react';
 import {
-  TouchableOpacity,
+  Platform,
+  Pressable,
   StyleSheet,
+  type PressableProps,
   type ViewStyle,
-  type TouchableOpacityProps,
 } from 'react-native';
 import * as Haptics from '@/utils/haptics';
 import {
-  useTheme,
+  BORDER_WIDTH,
+  COMPONENT_SIZE,
   SPACING,
+  getHitSlop,
+  useTheme,
   withAlpha,
 } from '@/utils/theme';
 
-/**
- * Icon button size variants
- */
 export type IconButtonSize = 'small' | 'medium' | 'large';
+export type IconButtonVariant = 'ghost' | 'filled' | 'tonal' | 'outline' | 'transparent';
 
-/**
- * Icon button visual variants
- */
-export type IconButtonVariant = 'ghost' | 'filled' | 'outline' | 'transparent';
-
-/**
- * Props for the IconButton component
- */
-export interface IconButtonProps extends Omit<TouchableOpacityProps, 'style'> {
-  /** Icon element to display */
+export interface IconButtonProps extends Omit<PressableProps, 'style' | 'children'> {
   icon: React.ReactNode;
-  /** Callback when button is pressed */
   onPress?: () => void;
-  /** Button size variant */
   size?: IconButtonSize;
-  /** Visual style variant */
   variant?: IconButtonVariant;
-  /** Custom background color (overrides variant) */
   backgroundColor?: string;
-  /** Disables the button */
   disabled?: boolean;
-  /** Enable haptic feedback on press */
   haptic?: boolean;
-  /** Haptic feedback style */
   hapticStyle?: Haptics.ImpactFeedbackStyle;
-  /** Custom container style */
   style?: ViewStyle;
-  /** Accessibility label */
   accessibilityLabel: string;
-  /** Test ID for testing */
   testID?: string;
 }
 
@@ -82,6 +50,7 @@ function IconButtonComponent({
   hapticStyle = Haptics.ImpactFeedbackStyle.Light,
   style,
   accessibilityLabel,
+  hitSlop,
   testID,
   ...props
 }: IconButtonProps): React.ReactElement {
@@ -89,59 +58,75 @@ function IconButtonComponent({
   const sizeConfig = SIZE_CONFIG[size];
 
   const handlePress = useCallback(() => {
+    if (disabled) return;
     if (haptic) {
       Haptics.impactAsync(hapticStyle);
     }
     onPress?.();
-  }, [haptic, hapticStyle, onPress]);
+  }, [disabled, haptic, hapticStyle, onPress]);
 
-  const getVariantStyle = (): ViewStyle => {
-    if (backgroundColor) {
-      return { backgroundColor };
-    }
+  const variantStyle: ViewStyle = backgroundColor
+    ? { backgroundColor }
+    : (() => {
+        switch (variant) {
+          case 'filled':
+            return { backgroundColor: colors.primary };
+          case 'tonal':
+            return { backgroundColor: colors.primarySubtle };
+          case 'outline':
+            return {
+              backgroundColor: 'transparent',
+              borderWidth: BORDER_WIDTH.thin,
+              borderColor: colors.borderStrong,
+            };
+          case 'transparent':
+            return { backgroundColor: 'transparent' };
+          case 'ghost':
+          default:
+            return { backgroundColor: withAlpha(colors.card, 0.85) };
+        }
+      })();
 
-    switch (variant) {
-      case 'filled':
-        return { backgroundColor: colors.primary };
-      case 'outline':
-        return {
-          backgroundColor: 'transparent',
-          borderWidth: 1,
-          borderColor: colors.border,
-        };
-      case 'transparent':
-        return { backgroundColor: 'transparent' };
-      case 'ghost':
-      default:
-        return { backgroundColor: withAlpha(colors.card, 0.8) };
-    }
-  };
+  const resolvedHitSlop =
+    hitSlop ??
+    (sizeConfig.size < COMPONENT_SIZE.touchTarget
+      ? getHitSlop(sizeConfig.size, sizeConfig.size)
+      : undefined);
 
   return (
-    <TouchableOpacity
+    <Pressable
       onPress={handlePress}
       disabled={disabled}
-      activeOpacity={0.7}
+      hitSlop={resolvedHitSlop}
+      android_ripple={
+        Platform.OS === 'android' && !disabled
+          ? {
+              color: withAlpha(colors.text, 0.14),
+              borderless: true,
+              radius: sizeConfig.size / 2,
+            }
+          : undefined
+      }
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled }}
       testID={testID}
-      style={[
+      style={({ pressed }) => [
         styles.container,
         {
           width: sizeConfig.size,
           height: sizeConfig.size,
           borderRadius: sizeConfig.size / 2,
           padding: sizeConfig.padding,
-          opacity: disabled ? 0.5 : 1,
+          opacity: disabled ? 0.45 : pressed && Platform.OS !== 'android' ? 0.72 : 1,
         },
-        getVariantStyle(),
+        variantStyle,
         style,
       ]}
       {...props}
     >
       {icon}
-    </TouchableOpacity>
+    </Pressable>
   );
 }
 
@@ -153,3 +138,4 @@ const styles = StyleSheet.create({
 });
 
 export const IconButton = memo(IconButtonComponent);
+export default IconButton;

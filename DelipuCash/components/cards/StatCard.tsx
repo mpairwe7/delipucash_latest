@@ -1,20 +1,14 @@
-/**
- * StatCard Component
- * Reusable statistics card with animated counting transitions
- */
-
 import React, { memo, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
   Pressable,
   StyleSheet,
-  StyleProp,
-  ViewStyle,
+  type StyleProp,
+  type ViewStyle,
 } from 'react-native';
 import {
   useSharedValue,
-  useAnimatedReaction,
   withTiming,
   Easing,
   runOnJS,
@@ -27,9 +21,10 @@ import {
   SHADOWS,
 } from '@/utils/theme';
 import { triggerHaptic } from '@/utils/quiz-utils';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
-/** Lightweight number animation — single runOnJS at animation end (no per-frame churn). */
-function useAnimatedNumber(target: number): string {
+function useAnimatedNumber(target: number, reduceMotion: boolean): string {
   const sv = useSharedValue(target);
   const [display, setDisplay] = React.useState(target.toLocaleString());
 
@@ -38,32 +33,32 @@ function useAnimatedNumber(target: number): string {
   }, []);
 
   useEffect(() => {
-    sv.value = withTiming(target, { duration: 400, easing: Easing.out(Easing.cubic) }, (finished) => {
-      if (finished) runOnJS(update)(target);
-    });
-  }, [target, sv, update]);
+    if (reduceMotion) {
+      sv.value = target;
+      setDisplay(Math.round(target).toLocaleString());
+      return;
+    }
+    sv.value = withTiming(
+      target,
+      { duration: 400, easing: Easing.out(Easing.cubic) },
+      (finished) => {
+        if (finished) runOnJS(update)(target);
+      },
+    );
+  }, [target, sv, update, reduceMotion]);
 
   return display;
 }
 
 export interface StatCardProps {
-  /** Icon element to display */
   icon: React.ReactNode;
-  /** Main title/label */
   title: string;
-  /** Primary value to display */
   value: string | number;
-  /** Optional subtitle or trend indicator */
   subtitle?: string;
-  /** Optional subtitle color override */
   subtitleColor?: string;
-  /** Optional press handler */
   onPress?: () => void;
-  /** Custom container style */
   style?: StyleProp<ViewStyle>;
-  /** Card variant: default or compact */
   variant?: 'default' | 'compact';
-  /** Test ID for testing */
   testID?: string;
 }
 
@@ -79,8 +74,11 @@ function StatCardComponent({
   testID,
 }: StatCardProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const isNumeric = typeof value === 'number';
-  const animatedDisplay = useAnimatedNumber(isNumeric ? value : 0);
+  const animatedDisplay = useAnimatedNumber(isNumeric ? value : 0, reduceMotion);
+
+  const labelSummary = subtitle ? `${title}: ${value}, ${subtitle}` : `${title}: ${value}`;
 
   const content = (
     <View
@@ -90,9 +88,14 @@ function StatCardComponent({
         { backgroundColor: colors.card },
         style,
       ]}
+      accessible={!onPress}
+      accessibilityLabel={!onPress ? labelSummary : undefined}
+      testID={onPress ? undefined : testID}
     >
       <View style={styles.iconContainer}>{icon}</View>
       <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.heading}
         style={[
           styles.value,
           variant === 'compact' && styles.valueCompact,
@@ -103,13 +106,17 @@ function StatCardComponent({
         {isNumeric ? animatedDisplay : value}
       </Text>
       <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.label}
         style={[styles.title, { color: colors.textMuted }]}
         numberOfLines={1}
       >
         {title}
       </Text>
-      {subtitle && (
+      {subtitle ? (
         <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.label}
           style={[
             styles.subtitle,
             { color: subtitleColor || colors.textSecondary },
@@ -118,7 +125,7 @@ function StatCardComponent({
         >
           {subtitle}
         </Text>
-      )}
+      ) : null}
     </View>
   );
 
@@ -130,7 +137,7 @@ function StatCardComponent({
           onPress();
         }}
         accessibilityRole="button"
-        accessibilityLabel={`${title}: ${value}`}
+        accessibilityLabel={labelSummary}
         accessibilityHint={`Tap to view ${title.toLowerCase()} details`}
         testID={testID}
       >
@@ -159,6 +166,7 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize['2xl'],
     marginBottom: SPACING.xs,
+    fontVariant: ['tabular-nums'],
   },
   valueCompact: {
     fontSize: TYPOGRAPHY.fontSize.xl,
@@ -176,5 +184,4 @@ const styles = StyleSheet.create({
 
 export const StatCard = memo(StatCardComponent);
 StatCard.displayName = 'StatCard';
-
 export default StatCard;

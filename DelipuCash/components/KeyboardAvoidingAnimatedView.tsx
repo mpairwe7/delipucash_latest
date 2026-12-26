@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, forwardRef, memo } from 'react';
+import React, { useRef, forwardRef, memo, useEffect } from 'react';
 import {
   Platform,
   Keyboard,
@@ -12,15 +12,10 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
+import { useReducedMotion } from '@/utils/accessibility';
 
-/**
- * Keyboard avoiding behavior types
- */
 export type KeyboardBehavior = 'height' | 'padding' | 'position';
 
-/**
- * Layout reference for the animated view
- */
 interface LayoutRef {
   x: number;
   y: number;
@@ -28,46 +23,19 @@ interface LayoutRef {
   height: number;
 }
 
-/**
- * Props for the KeyboardAvoidingAnimatedView component
- */
 export interface KeyboardAvoidingAnimatedViewProps {
-  /** Child components */
   children: React.ReactNode;
-  /** Keyboard avoiding behavior */
   behavior?: KeyboardBehavior;
-  /** Vertical offset for keyboard */
   keyboardVerticalOffset?: number;
-  /** Container style */
   style?: ViewStyle;
-  /** Content container style (used with 'position' behavior) */
   contentContainerStyle?: ViewStyle;
-  /** Whether keyboard avoiding is enabled */
   enabled?: boolean;
-  /** Layout change callback */
   onLayout?: (event: LayoutChangeEvent) => void;
-  /** Test ID for testing */
   testID?: string;
 }
 
-const DEFAULT_ANIMATION_DURATION = 300;
+const DEFAULT_ANIMATION_DURATION = 250;
 
-/**
- * Animated keyboard avoiding view with smooth transitions.
- * Uses react-native-reanimated for performant animations.
- * Falls back to standard KeyboardAvoidingView on web.
- *
- * @example
- * ```tsx
- * <KeyboardAvoidingAnimatedView
- *   behavior="padding"
- *   keyboardVerticalOffset={100}
- *   style={{ flex: 1 }}
- * >
- *   <YourContent />
- * </KeyboardAvoidingAnimatedView>
- * ```
- */
 const KeyboardAvoidingAnimatedViewComponent = forwardRef<
   Animated.View,
   KeyboardAvoidingAnimatedViewProps
@@ -84,45 +52,62 @@ const KeyboardAvoidingAnimatedViewComponent = forwardRef<
     ...restProps
   } = props;
 
+  const reduceMotion = useReducedMotion();
   const animatedViewRef = useRef<LayoutRef | null>(null);
-  const initialHeightRef = useRef<number>(0);
+  const initialHeight = useSharedValue(0);
   const bottomHeight = useSharedValue(0);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      bottomHeight.value = 0;
+      return;
+    }
+
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
 
     const onKeyboardShow = (event: KeyboardEvent) => {
       const { duration, endCoordinates } = event;
       const animatedView = animatedViewRef.current;
-
       if (!animatedView) return;
 
       const keyboardY = endCoordinates.screenY - keyboardVerticalOffset;
       const height = Math.max(animatedView.y + animatedView.height - keyboardY, 0);
+      const animDuration = reduceMotion
+        ? 0
+        : duration > 10
+          ? duration
+          : DEFAULT_ANIMATION_DURATION;
 
-      bottomHeight.value = withTiming(height, {
-        duration: duration > 10 ? duration : DEFAULT_ANIMATION_DURATION,
-      });
+      bottomHeight.value = withTiming(height, { duration: animDuration });
     };
 
-    const onKeyboardHide = () => {
-      bottomHeight.value = withTiming(0, { duration: DEFAULT_ANIMATION_DURATION });
+    const onKeyboardHide = (event: KeyboardEvent) => {
+      const animDuration = reduceMotion
+        ? 0
+        : event?.duration && event.duration > 10
+          ? event.duration
+          : DEFAULT_ANIMATION_DURATION;
+      bottomHeight.value = withTiming(0, { duration: animDuration });
     };
 
-    const showListener = Keyboard.addListener('keyboardWillShow', onKeyboardShow);
-    const hideListener = Keyboard.addListener('keyboardWillHide', onKeyboardHide);
+    const showListener = Keyboard.addListener(showEvent, onKeyboardShow);
+    const hideListener = Keyboard.addListener(hideEvent, onKeyboardHide);
 
     return () => {
       showListener.remove();
       hideListener.remove();
     };
-  }, [keyboardVerticalOffset, enabled, bottomHeight]);
+  }, [keyboardVerticalOffset, enabled, bottomHeight, reduceMotion]);
 
   const animatedStyle = useAnimatedStyle(() => {
     if (behavior === 'height') {
+      if (initialHeight.value <= 0 || bottomHeight.value <= 0) {
+        return {};
+      }
       return {
-        height: initialHeightRef.current - bottomHeight.value,
-        flex: bottomHeight.value > 0 ? 0 : undefined,
+        height: Math.max(0, initialHeight.value - bottomHeight.value),
+        flex: 0,
       };
     }
     if (behavior === 'padding') {
@@ -141,8 +126,8 @@ const KeyboardAvoidingAnimatedViewComponent = forwardRef<
     const { layout } = event.nativeEvent;
     animatedViewRef.current = layout;
 
-    if (!initialHeightRef.current) {
-      initialHeightRef.current = layout.height;
+    if (bottomHeight.value === 0 && layout.height > 0) {
+      initialHeight.value = layout.height;
     }
 
     onLayout?.(event);
@@ -159,7 +144,6 @@ const KeyboardAvoidingAnimatedViewComponent = forwardRef<
     return children;
   };
 
-  // For web, use standard KeyboardAvoidingView
   if (Platform.OS === 'web') {
     return (
       <KeyboardAvoidingView

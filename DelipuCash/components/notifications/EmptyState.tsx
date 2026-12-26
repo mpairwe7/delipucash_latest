@@ -1,21 +1,25 @@
-/**
- * EmptyState Component
- * Reusable empty state display with icon and action
- */
-
-import React from 'react';
+import React, { memo } from 'react';
 import { StyleSheet, View, Pressable } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
-import { 
-  Bell, 
-  Inbox, 
-  Search, 
+import {
+  Bell,
+  Inbox,
+  Search,
   CheckCircle,
-  LucideIcon,
+  type LucideIcon,
 } from 'lucide-react-native';
 
 import { ThemedText } from '@/components/themed-text';
-import { SPACING, RADIUS, ICON_SIZE, ANIMATION, useTheme, withAlpha } from '@/utils/theme';
+import {
+  ANIMATION,
+  COMPONENT_SIZE,
+  ICON_SIZE,
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  useTheme,
+} from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 
 interface EmptyStateProps {
   type?: 'notifications' | 'search' | 'inbox' | 'success';
@@ -36,85 +40,105 @@ const getEmptyStateIcon = (type: EmptyStateProps['type']): LucideIcon => {
   return iconMap[type || 'inbox'];
 };
 
-export const EmptyState: React.FC<EmptyStateProps> = ({
+function EmptyStateComponent({
   type = 'inbox',
   title,
   description,
   actionLabel,
   onAction,
   customIcon,
-}) => {
+}: EmptyStateProps) {
   const { colors } = useTheme();
-  
+  const reduceMotion = useReducedMotion();
   const Icon = customIcon || getEmptyStateIcon(type);
 
-  const styles = StyleSheet.create({
-    container: {
-      flex: 1,
-      justifyContent: 'center',
-      alignItems: 'center',
-      paddingHorizontal: SPACING.xl,
-      paddingVertical: SPACING['2xl'],
-    },
-    iconContainer: {
-      width: 80,
-      height: 80,
-      borderRadius: RADIUS.full,
-      backgroundColor: withAlpha(colors.primary, 0.1),
-      justifyContent: 'center',
-      alignItems: 'center',
-      marginBottom: SPACING.lg,
-    },
-    title: {
-      fontSize: 18,
-      fontWeight: '600',
-      color: colors.text,
-      textAlign: 'center',
-      marginBottom: SPACING.xs,
-    },
-    description: {
-      fontSize: 14,
-      color: colors.textSecondary,
-      textAlign: 'center',
-      lineHeight: 21,
-      maxWidth: 280,
-    },
-    actionButton: {
-      marginTop: SPACING.lg,
-      paddingVertical: SPACING.sm,
-      paddingHorizontal: SPACING.lg,
-      backgroundColor: colors.primary,
-      borderRadius: RADIUS.md,
-    },
-    actionLabel: {
-      fontSize: 14,
-      fontWeight: '600',
-      color: '#FFFFFF',
-    },
-  });
-
   return (
-    <Animated.View 
-      entering={FadeIn.duration(ANIMATION.duration.normal)}
+    <Animated.View
+      entering={reduceMotion ? undefined : FadeIn.duration(ANIMATION.duration.normal)}
       style={styles.container}
     >
-      <View style={styles.iconContainer}>
-        <Icon size={ICON_SIZE.xl} color={colors.primary} />
+      <View style={[styles.iconContainer, { backgroundColor: colors.primarySubtle }]}>
+        <Icon size={ICON_SIZE.xl} color={colors.primaryAccent} />
       </View>
-      
-      <ThemedText style={styles.title}>{title}</ThemedText>
-      
-      {description && (
-        <ThemedText style={styles.description}>{description}</ThemedText>
-      )}
-      
-      {actionLabel && onAction && (
-        <Pressable style={styles.actionButton} onPress={onAction}>
-          <ThemedText style={styles.actionLabel}>{actionLabel}</ThemedText>
+
+      <ThemedText
+        accessibilityRole="header"
+        style={[styles.title, { color: colors.text }]}
+      >
+        {title}
+      </ThemedText>
+
+      {description ? (
+        <ThemedText style={[styles.description, { color: colors.textSecondary }]}>
+          {description}
+        </ThemedText>
+      ) : null}
+
+      {actionLabel && onAction ? (
+        <Pressable
+          style={({ pressed }) => [
+            styles.actionButton,
+            { backgroundColor: pressed ? colors.primaryPressed : colors.primary },
+          ]}
+          onPress={onAction}
+          accessibilityRole="button"
+          accessibilityLabel={actionLabel}
+        >
+          <ThemedText style={[styles.actionLabel, { color: colors.primaryText }]}>
+            {actionLabel}
+          </ThemedText>
         </Pressable>
-      )}
+      ) : null}
     </Animated.View>
   );
-};
+}
 
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING['2xl'],
+  },
+  iconContainer: {
+    width: 80,
+    height: 80,
+    borderRadius: RADIUS.full,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: SPACING.lg,
+  },
+  title: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.xl,
+    lineHeight: 24,
+    textAlign: 'center',
+    marginBottom: SPACING.xs,
+  },
+  description: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    textAlign: 'center',
+    lineHeight: 21,
+    maxWidth: 280,
+  },
+  actionButton: {
+    marginTop: SPACING.lg,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: RADIUS.md,
+  },
+  actionLabel: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    lineHeight: 20,
+  },
+});
+
+export const EmptyState = memo(EmptyStateComponent);
+EmptyState.displayName = 'EmptyState';
 export default EmptyState;

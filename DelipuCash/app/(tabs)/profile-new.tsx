@@ -636,6 +636,7 @@ export default function ProfileScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const { colors, style: statusBarStyle, isDark } = useStatusBar(); // Focus-aware status bar management
   const layout = useResponsiveLayout();
+  const themeMode = useThemeStore(s => s.themeMode);
   const toggleTheme = useThemeStore(s => s.toggleTheme);
   const { signOut } = useAuth();
   const { showToast } = useToast();
@@ -1319,8 +1320,13 @@ export default function ProfileScreen(): React.ReactElement {
     {
       type: 'toggle',
       id: 'darkMode',
-      label: isDark ? 'Dark Mode' : 'Light Mode',
-      subtitle: isDark ? 'Easier on your eyes' : 'Bright and clear',
+      label: themeMode === 'system' ? 'System Theme' : isDark ? 'Dark Mode' : 'Light Mode',
+      subtitle:
+        themeMode === 'system'
+          ? 'Following device setting'
+          : isDark
+            ? 'Easier on your eyes'
+            : 'Bright and clear',
       icon: isDark
         ? <Moon size={ICON_SIZE.base} color={colors.primary} />
         : <Sun size={ICON_SIZE.base} color={colors.warning} />,
@@ -1345,7 +1351,7 @@ export default function ProfileScreen(): React.ReactElement {
       subtitle: 'English (Default)',
       icon: <Globe size={ICON_SIZE.base} color={colors.textMuted} />,
     },
-  ], [isDark, colors, toggleTheme]);
+  ], [isDark, themeMode, colors, toggleTheme]);
 
   // ============================================================================
   // FLAT LIST SECTIONS

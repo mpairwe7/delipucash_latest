@@ -9,35 +9,24 @@
  * - WCAG 2.2 AA: accessibilityRole="progressbar", accessibilityLabel
  */
 
-import React, { memo, useEffect, useState } from 'react';
-import { AccessibilityInfo, Dimensions, StyleSheet, View } from 'react-native';
-import Animated, {
-  Easing,
-  interpolate,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
-import { LinearGradient } from 'expo-linear-gradient';
+import React, { memo } from 'react';
+import { StyleSheet, View, type DimensionValue, type StyleProp, type ViewStyle } from 'react-native';
 import {
   RADIUS,
   SPACING,
   useTheme,
-  withAlpha,
 } from '@/utils/theme';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { Skeleton } from '@/components/ui/Skeleton';
 
 // ============================================================================
 // SHIMMER BASE
 // ============================================================================
 
 interface ShimmerProps {
-  width: number | string;
+  width: DimensionValue;
   height: number;
   borderRadius?: number;
-  style?: object;
+  style?: StyleProp<ViewStyle>;
 }
 
 const Shimmer = memo(function Shimmer({
@@ -46,60 +35,13 @@ const Shimmer = memo(function Shimmer({
   borderRadius = RADIUS.md,
   style,
 }: ShimmerProps) {
-  const { colors } = useTheme();
-  const shimmerPosition = useSharedValue(-1);
-  const [reduceMotion, setReduceMotion] = useState(false);
-
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
-    return () => sub.remove();
-  }, []);
-
-  useEffect(() => {
-    if (reduceMotion) return;
-    shimmerPosition.value = withRepeat(
-      withTiming(1, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
-      -1,
-      false,
-    );
-  }, [reduceMotion, shimmerPosition]);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    transform: [
-      {
-        translateX: interpolate(
-          shimmerPosition.value,
-          [-1, 1],
-          [-SCREEN_WIDTH, SCREEN_WIDTH],
-        ),
-      },
-    ],
-  }));
-
-  const baseColor = withAlpha(colors.textMuted, 0.1);
-  const shimmerColor = withAlpha(colors.textMuted, 0.2);
-
   return (
-    <View
-      style={[
-        { width, height, borderRadius, backgroundColor: baseColor, overflow: 'hidden' },
-        style,
-      ]}
-      accessibilityLabel="Loading content"
-      accessibilityRole="progressbar"
-    >
-      {!reduceMotion && (
-        <Animated.View style={[StyleSheet.absoluteFill, animatedStyle]}>
-          <LinearGradient
-            colors={['transparent', shimmerColor, 'transparent']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 0 }}
-            style={StyleSheet.absoluteFill}
-          />
-        </Animated.View>
-      )}
-    </View>
+    <Skeleton
+      width={width}
+      height={height}
+      borderRadius={borderRadius}
+      style={style}
+    />
   );
 });
 

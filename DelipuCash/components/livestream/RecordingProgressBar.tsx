@@ -1,88 +1,94 @@
-/**
- * RecordingProgressBar Component
- * Progress bar showing recording duration
- * Design System Compliant
- */
-
-import React, { memo, useEffect, useRef } from 'react';
+import React, { memo, useCallback, useEffect } from 'react';
 import {
-  View,
   StyleSheet,
-  Animated,
+  View,
+  type LayoutChangeEvent,
 } from 'react-native';
-import { Z_INDEX } from '@/utils/theme';
-
-// ============================================================================
-// TYPES
-// ============================================================================
+import Animated, {
+  Easing,
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import { Z_INDEX, useTheme } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 
 export interface RecordingProgressBarProps {
-  /** Whether recording is in progress */
   isRecording: boolean;
-  /** Maximum recording duration in milliseconds */
   maxDuration: number;
-  /** Progress bar height */
   height?: number;
-  /** Progress bar color */
   color?: string;
-  /** Background color */
   backgroundColor?: string;
 }
-
-// ============================================================================
-// COMPONENT
-// ============================================================================
 
 export const RecordingProgressBar = memo<RecordingProgressBarProps>(({
   isRecording,
   maxDuration,
   height = 4,
-  color = '#FF3B30',
+  color,
   backgroundColor = 'rgba(255, 255, 255, 0.3)',
 }) => {
-  const progressAnim = useRef(new Animated.Value(0)).current;
-  const animationRef = useRef<Animated.CompositeAnimation | null>(null);
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
+  const progress = useSharedValue(0);
+  const trackWidth = useSharedValue(0);
+
+  const resolvedColor = color ?? colors.error;
 
   useEffect(() => {
     if (isRecording) {
-      // Reset and start progress animation
-      progressAnim.setValue(0);
-      animationRef.current = Animated.timing(progressAnim, {
-        toValue: 1,
-        duration: maxDuration,
-        useNativeDriver: false,
-      });
-      animationRef.current.start();
-    } else {
-      // Stop and reset animation
-      if (animationRef.current) {
-        animationRef.current.stop();
+      progress.value = 0;
+      if (reduceMotion) {
+        progress.value = 1;
+      } else {
+        progress.value = withTiming(1, {
+          duration: maxDuration,
+          easing: Easing.linear,
+        });
       }
-      progressAnim.setValue(0);
+    } else {
+      cancelAnimation(progress);
+      progress.value = 0;
     }
 
     return () => {
-      if (animationRef.current) {
-        animationRef.current.stop();
-      }
+      cancelAnimation(progress);
     };
-  }, [isRecording, maxDuration, progressAnim]);
+  }, [isRecording, maxDuration, progress, reduceMotion]);
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      trackWidth.value = event.nativeEvent.layout.width;
+    },
+    [trackWidth],
+  );
+
+  const animatedStyle = useAnimatedStyle(() => {
+    const p = Math.max(0, Math.min(1, progress.value));
+    const width = trackWidth.value;
+    if (width <= 0) {
+      return { transform: [{ scaleX: p }] };
+    }
+    return {
+      transform: [{ translateX: -((1 - p) * width) / 2 }, { scaleX: p }],
+    };
+  });
 
   if (!isRecording) return null;
 
   return (
-    <View style={[styles.container, { height, backgroundColor }]}>
+    <View
+      style={[styles.container, { height, backgroundColor }]}
+      onLayout={handleLayout}
+      accessibilityRole="progressbar"
+      accessibilityLabel="Recording duration"
+    >
       <Animated.View
         style={[
           styles.progress,
-          {
-            height,
-            backgroundColor: color,
-            width: progressAnim.interpolate({
-              inputRange: [0, 1],
-              outputRange: ['0%', '100%'],
-            }),
-          },
+          { height, backgroundColor: resolvedColor },
+          animatedStyle,
         ]}
       />
     </View>
@@ -91,10 +97,6 @@ export const RecordingProgressBar = memo<RecordingProgressBarProps>(({
 
 RecordingProgressBar.displayName = 'RecordingProgressBar';
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
   container: {
     position: 'absolute',
@@ -102,11 +104,13 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: Z_INDEX.fixed + 1,
+    overflow: 'hidden',
   },
   progress: {
     position: 'absolute',
     left: 0,
     top: 0,
+    width: '100%',
   },
 });
 

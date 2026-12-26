@@ -23,10 +23,16 @@ import {
   KeyboardAvoidingView,
   Platform,
   Animated,
-  Dimensions,
-  AccessibilityInfo,
   Alert,
+  type LayoutChangeEvent,
 } from 'react-native';
+import Reanimated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   ArrowLeft,
@@ -50,9 +56,9 @@ import {
   Save,
   Eye,
   GripVertical,
+  Upload,
 } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
-import { Upload } from 'lucide-react-native';
 import {
   SPACING,
   RADIUS,
@@ -61,15 +67,13 @@ import {
   useTheme,
   withAlpha,
 } from '@/utils/theme';
+import { useShallow } from 'zustand/react/shallow';
 import {
   useSurveyBuilderStore,
   selectQuestions,
   type BuilderQuestionData,
   type BuilderQuestionType,
 } from '@/store/SurveyBuilderStore';
-import { UndoRedoToolbar } from './UndoRedoToolbar';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 // ============================================================================
 // TYPES — backed by SurveyBuilderStore
@@ -291,18 +295,21 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
 }) => {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
-  const [reducedMotion, setReducedMotion] = useState(false);
+  const reducedMotion = useReducedMotion();
+  const { width: screenWidth } = useResponsiveLayout();
 
   // Questions state — backed by SurveyBuilderStore for cross-mode persistence + undo
   const questions = useSurveyBuilderStore(selectQuestions);
-  const storeActions = useSurveyBuilderStore((s) => ({
-    addQuestion: s.addQuestion,
-    removeQuestion: s.removeQuestion,
-    updateQuestion: s.updateQuestion,
-    loadQuestions: s.loadQuestions,
-    setSurveyTitle: s.setSurveyTitle,
-    checkBadges: s.checkBadges,
-  }));
+  const storeActions = useSurveyBuilderStore(
+    useShallow((s) => ({
+      addQuestion: s.addQuestion,
+      removeQuestion: s.removeQuestion,
+      updateQuestion: s.updateQuestion,
+      loadQuestions: s.loadQuestions,
+      setSurveyTitle: s.setSurveyTitle,
+      checkBadges: s.checkBadges,
+    })),
+  );
 
   // Load initial questions into store on mount (if provided and store is empty/default)
   useEffect(() => {
@@ -333,31 +340,38 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
   // Animation refs
   const slideAnim = useRef(new Animated.Value(0)).current;
   const fadeAnim = useRef(new Animated.Value(1)).current;
-  const progressAnim = useRef(new Animated.Value(0)).current;
+  const progressValue = useSharedValue(0);
+  const progressTrackWidth = useSharedValue(0);
   const saveIndicatorAnim = useRef(new Animated.Value(0)).current;
 
   // Input ref for auto-focus
   const questionInputRef = useRef<TextInput>(null);
 
-  // Accessibility
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReducedMotion);
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReducedMotion
-    );
-    return () => subscription.remove();
-  }, []);
-
   // Update progress animation
   useEffect(() => {
     const progress = (currentIndex + 1) / Math.max(questions.length, 1);
-    Animated.timing(progressAnim, {
-      toValue: progress,
-      duration: reducedMotion ? 0 : 300,
-      useNativeDriver: false,
-    }).start();
-  }, [currentIndex, questions.length, progressAnim, reducedMotion]);
+    progressValue.value = reducedMotion
+      ? progress
+      : withTiming(progress, { duration: 300 });
+  }, [currentIndex, questions.length, progressValue, reducedMotion]);
+
+  const handleProgressTrackLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      progressTrackWidth.value = event.nativeEvent.layout.width;
+    },
+    [progressTrackWidth],
+  );
+
+  const progressFillAnimatedStyle = useAnimatedStyle(() => {
+    const p = Math.max(0, Math.min(1, progressValue.value));
+    const width = progressTrackWidth.value;
+    if (width <= 0) {
+      return { transform: [{ scaleX: p }] };
+    }
+    return {
+      transform: [{ translateX: -((1 - p) * width) / 2 }, { scaleX: p }],
+    };
+  });
 
   // Auto-save indicator animation
   useEffect(() => {
@@ -393,7 +407,7 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
         return;
       }
 
-      const toValue = direction === 'next' ? -SCREEN_WIDTH : SCREEN_WIDTH;
+      const toValue = direction === 'next' ? -screenWidth : screenWidth;
 
       Animated.parallel([
         Animated.timing(slideAnim, {
@@ -408,7 +422,7 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
         }),
       ]).start(() => {
         callback();
-        slideAnim.setValue(direction === 'next' ? SCREEN_WIDTH : -SCREEN_WIDTH);
+        slideAnim.setValue(direction === 'next' ? screenWidth : -screenWidth);
 
         Animated.parallel([
           Animated.timing(slideAnim, {
@@ -426,7 +440,7 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
         });
       });
     },
-    [slideAnim, fadeAnim, reducedMotion]
+    [slideAnim, fadeAnim, reducedMotion, screenWidth]
   );
 
   const goToNext = useCallback(() => {
@@ -536,18 +550,25 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
   // ============================================================================
 
   const renderProgressBar = () => {
-    const progressWidth = progressAnim.interpolate({
-      inputRange: [0, 1],
-      outputRange: ['0%', '100%'],
-    });
+    const percent = Math.round(((currentIndex + 1) / Math.max(questions.length, 1)) * 100);
 
     return (
-      <View style={styles.progressContainer}>
-        <View style={[styles.progressTrack, { backgroundColor: withAlpha(colors.primary, 0.15) }]}>
-          <Animated.View
+      <View
+        style={styles.progressContainer}
+        accessible
+        accessibilityRole="progressbar"
+        accessibilityLabel={`Question ${currentIndex + 1} of ${questions.length}`}
+        accessibilityValue={{ min: 0, max: 100, now: percent }}
+      >
+        <View
+          style={[styles.progressTrack, { backgroundColor: withAlpha(colors.primary, 0.15) }]}
+          onLayout={handleProgressTrackLayout}
+        >
+          <Reanimated.View
             style={[
               styles.progressFill,
-              { backgroundColor: colors.primary, width: progressWidth },
+              { backgroundColor: colors.primary, width: '100%' },
+              progressFillAnimatedStyle,
             ]}
           />
         </View>
@@ -667,10 +688,10 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
     const suggestions = getSuggestions(suggestionTone, suggestionDetail, category);
 
     return (
-      <View style={[styles.aiSuggestionsContainer, { backgroundColor: withAlpha(colors.secondary, 0.08) }]}>
+      <View style={[styles.aiSuggestionsContainer, { backgroundColor: colors.primarySubtle }]}>
         <View style={styles.aiSuggestionsHeader}>
-          <Sparkles size={16} color={colors.secondary} />
-          <Text style={[styles.aiSuggestionsTitle, { color: colors.secondary }]}>
+          <Sparkles size={16} color={colors.primaryAccent} />
+          <Text style={[styles.aiSuggestionsTitle, { color: colors.primaryAccent }]}>
             AI Suggestions
           </Text>
         </View>
@@ -689,7 +710,7 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
               accessibilityLabel="Formal tone"
               accessibilityState={{ selected: suggestionTone === 'formal' }}
             >
-              <Text style={[styles.toneChipText, { color: suggestionTone === 'formal' ? '#FFF' : colors.text }]}>Formal</Text>
+              <Text style={[styles.toneChipText, { color: suggestionTone === 'formal' ? colors.primaryText : colors.text }]}>Formal</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[
@@ -701,7 +722,7 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
               accessibilityLabel="Casual tone"
               accessibilityState={{ selected: suggestionTone === 'casual' }}
             >
-              <Text style={[styles.toneChipText, { color: suggestionTone === 'casual' ? '#FFF' : colors.text }]}>Casual</Text>
+              <Text style={[styles.toneChipText, { color: suggestionTone === 'casual' ? colors.primaryText : colors.text }]}>Casual</Text>
             </TouchableOpacity>
           </View>
           <View style={styles.toneRow}>
@@ -709,26 +730,26 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
             <TouchableOpacity
               style={[
                 styles.toneChip,
-                { backgroundColor: suggestionDetail === 'brief' ? colors.secondary : withAlpha(colors.card, 0.8), borderColor: colors.border },
+                { backgroundColor: suggestionDetail === 'brief' ? colors.primary : withAlpha(colors.card, 0.8), borderColor: colors.border },
               ]}
               onPress={() => setSuggestionDetail('brief')}
               accessibilityRole="button"
               accessibilityLabel="Brief suggestions"
               accessibilityState={{ selected: suggestionDetail === 'brief' }}
             >
-              <Text style={[styles.toneChipText, { color: suggestionDetail === 'brief' ? '#FFF' : colors.text }]}>Brief</Text>
+              <Text style={[styles.toneChipText, { color: suggestionDetail === 'brief' ? colors.primaryText : colors.text }]}>Brief</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[
                 styles.toneChip,
-                { backgroundColor: suggestionDetail === 'detailed' ? colors.secondary : withAlpha(colors.card, 0.8), borderColor: colors.border },
+                { backgroundColor: suggestionDetail === 'detailed' ? colors.primary : withAlpha(colors.card, 0.8), borderColor: colors.border },
               ]}
               onPress={() => setSuggestionDetail('detailed')}
               accessibilityRole="button"
               accessibilityLabel="Detailed suggestions"
               accessibilityState={{ selected: suggestionDetail === 'detailed' }}
             >
-              <Text style={[styles.toneChipText, { color: suggestionDetail === 'detailed' ? '#FFF' : colors.text }]}>Detailed</Text>
+              <Text style={[styles.toneChipText, { color: suggestionDetail === 'detailed' ? colors.primaryText : colors.text }]}>Detailed</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -846,7 +867,7 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
           <TextInput
             ref={questionInputRef}
             style={[styles.questionInput, { color: colors.text }]}
-            value={currentQuestion.text}
+            value={currentQuestion?.text ?? ''}
             onChangeText={(text) => updateQuestion({ text })}
             placeholder="Type your question here..."
             placeholderTextColor={colors.textMuted}
@@ -862,8 +883,8 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
             accessibilityRole="button"
             accessibilityLabel={showAISuggestions ? 'Hide AI suggestions' : 'Show AI suggestions'}
           >
-            <Wand2 size={16} color={colors.secondary} />
-            <Text style={[styles.aiToggleText, { color: colors.secondary }]}>
+            <Wand2 size={16} color={colors.primaryAccent} />
+            <Text style={[styles.aiToggleText, { color: colors.primaryAccent }]}>
               {showAISuggestions ? 'Hide suggestions' : 'Get AI suggestions'}
             </Text>
           </TouchableOpacity>

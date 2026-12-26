@@ -1,20 +1,11 @@
 import React, { memo, useMemo } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
-import { useTheme, type ThemeColors, TYPOGRAPHY, SPACING, RADIUS } from '@/utils/theme';
+import { StyleSheet, Text, View } from 'react-native';
+import { SPACING, TYPOGRAPHY, useTheme, type ThemeColors } from '@/utils/theme';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
-/**
- * Password strength levels
- */
 export type StrengthLevel = 0 | 1 | 2 | 3 | 4 | 5;
-
-/**
- * Password strength labels
- */
 export type StrengthLabel = '' | 'Weak' | 'Fair' | 'Good' | 'Strong' | 'Excellent';
 
-/**
- * Password requirements check results
- */
 export interface PasswordChecks {
   length: boolean;
   lowercase: boolean;
@@ -23,9 +14,6 @@ export interface PasswordChecks {
   special: boolean;
 }
 
-/**
- * Password strength analysis result
- */
 export interface PasswordStrength {
   level: StrengthLevel;
   label: StrengthLabel;
@@ -33,78 +21,44 @@ export interface PasswordStrength {
   checks?: PasswordChecks;
 }
 
-/**
- * Props for the PasswordStrengthIndicator component
- */
 export interface PasswordStrengthIndicatorProps {
-  /** Password to analyze */
   password: string;
-  /** Show detailed requirements list */
   showRequirements?: boolean;
-  /** Test ID for testing */
   testID?: string;
 }
 
-/**
- * Props for the PasswordRequirement component
- */
 interface PasswordRequirementProps {
   met: boolean;
   text: string;
-  colors: {
-    success: string;
-    textMuted: string;
-  };
+  colors: ThemeColors;
 }
 
 const STRENGTH_LEVELS = [1, 2, 3, 4, 5] as const;
 const STRENGTH_BAR_HEIGHT = 4;
 const REQUIREMENT_DOT_SIZE = 6;
 
-/**
- * Individual password requirement indicator
- */
-const PasswordRequirement = memo<PasswordRequirementProps>(({ met, text, colors }) => (
-  <View style={requirementStyles.container}>
+const PasswordRequirement = memo<PasswordRequirementProps>(({ met, text, colors }) => {
+  const color = met ? colors.success : colors.textMuted;
+  return (
     <View
-      style={[
-        requirementStyles.dot,
-        { backgroundColor: met ? colors.success : colors.textMuted },
-      ]}
-    />
-    <Text
-      style={[
-        requirementStyles.text,
-        { color: met ? colors.success : colors.textMuted },
-      ]}
+      style={styles.requirementRow}
+      accessible
+      accessibilityLabel={`${met ? 'Met' : 'Not met'}: ${text}`}
     >
-      {text}
-    </Text>
-  </View>
-));
+      <View style={[styles.requirementDot, { backgroundColor: color }]} />
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.body}
+        style={[styles.requirementText, { color }]}
+      >
+        {text}
+      </Text>
+    </View>
+  );
+});
 
 PasswordRequirement.displayName = 'PasswordRequirement';
 
-const requirementStyles = StyleSheet.create({
-  container: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  dot: {
-    width: REQUIREMENT_DOT_SIZE,
-    height: REQUIREMENT_DOT_SIZE,
-    borderRadius: REQUIREMENT_DOT_SIZE / 2,
-    marginRight: SPACING.sm,
-  },
-  text: {
-    fontFamily: TYPOGRAPHY.fontFamily.regular,
-    fontSize: TYPOGRAPHY.fontSize.sm,
-  },
-});
-
-/**
- * Analyzes password strength based on multiple criteria.
- */
 const analyzePassword = (password: string, colors: ThemeColors): PasswordStrength => {
   if (!password) {
     return { level: 0, label: '', color: colors.border };
@@ -127,7 +81,7 @@ const analyzePassword = (password: string, colors: ThemeColors): PasswordStrengt
     return { level: 2, label: 'Fair', color: colors.warning, checks };
   }
   if (score <= 3) {
-    return { level: 3, label: 'Good', color: '#FFA500', checks };
+    return { level: 3, label: 'Good', color: colors.info, checks };
   }
   if (score <= 4) {
     return { level: 4, label: 'Strong', color: colors.success, checks };
@@ -135,18 +89,6 @@ const analyzePassword = (password: string, colors: ThemeColors): PasswordStrengt
   return { level: 5, label: 'Excellent', color: colors.success, checks };
 };
 
-/**
- * Password strength indicator with visual bars and requirement checklist.
- * Provides real-time feedback on password strength.
- *
- * @example
- * ```tsx
- * <PasswordStrengthIndicator
- *   password={password}
- *   showRequirements={true}
- * />
- * ```
- */
 export const PasswordStrengthIndicator = memo<PasswordStrengthIndicatorProps>(({
   password,
   showRequirements = true,
@@ -156,46 +98,18 @@ export const PasswordStrengthIndicator = memo<PasswordStrengthIndicatorProps>(({
 
   const strength = useMemo(
     () => analyzePassword(password, colors),
-    [password, colors]
+    [password, colors],
   );
 
   if (!password) return null;
 
-  const styles = StyleSheet.create({
-    container: {
-      marginTop: -SPACING.sm,
-      marginBottom: SPACING.base,
-    },
-    barsContainer: {
-      flexDirection: 'row',
-      gap: SPACING.xs,
-      marginBottom: SPACING.sm,
-    },
-    bar: {
-      flex: 1,
-      height: STRENGTH_BAR_HEIGHT,
-      borderRadius: STRENGTH_BAR_HEIGHT / 2,
-    },
-    labelContainer: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-    },
-    label: {
-      fontFamily: TYPOGRAPHY.fontFamily.medium,
-      fontSize: TYPOGRAPHY.fontSize.sm,
-      color: strength.color,
-    },
-    requirementsContainer: {
-      marginTop: SPACING.md,
-      gap: SPACING.sm - 2,
-    },
-  });
-
   return (
     <View style={styles.container} testID={testID}>
-      {/* Strength bars */}
-      <View style={styles.barsContainer}>
+      <View
+        style={styles.barsContainer}
+        accessible={false}
+        importantForAccessibility="no-hide-descendants"
+      >
         {STRENGTH_LEVELS.map((level) => (
           <View
             key={level}
@@ -210,15 +124,19 @@ export const PasswordStrengthIndicator = memo<PasswordStrengthIndicatorProps>(({
         ))}
       </View>
 
-      {/* Strength label */}
       <View style={styles.labelContainer}>
-        <Text style={styles.label} accessibilityLabel={`Password strength: ${strength.label}`}>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.label}
+          style={[styles.label, { color: strength.color }]}
+          accessibilityLiveRegion="polite"
+          accessibilityLabel={`Password strength: ${strength.label}`}
+        >
           {strength.label}
         </Text>
       </View>
 
-      {/* Password requirements */}
-      {showRequirements && strength.checks && (
+      {showRequirements && strength.checks ? (
         <View style={styles.requirementsContainer}>
           <PasswordRequirement
             met={strength.checks.length}
@@ -241,11 +159,55 @@ export const PasswordStrengthIndicator = memo<PasswordStrengthIndicatorProps>(({
             colors={colors}
           />
         </View>
-      )}
+      ) : null}
     </View>
   );
 });
 
 PasswordStrengthIndicator.displayName = 'PasswordStrengthIndicator';
+
+const styles = StyleSheet.create({
+  container: {
+    marginTop: -SPACING.sm,
+    marginBottom: SPACING.base,
+  },
+  barsContainer: {
+    flexDirection: 'row',
+    gap: SPACING.xs,
+    marginBottom: SPACING.sm,
+  },
+  bar: {
+    flex: 1,
+    height: STRENGTH_BAR_HEIGHT,
+    borderRadius: STRENGTH_BAR_HEIGHT / 2,
+  },
+  labelContainer: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  label: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  requirementsContainer: {
+    marginTop: SPACING.md,
+    gap: SPACING.sm - 2,
+  },
+  requirementRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  requirementDot: {
+    width: REQUIREMENT_DOT_SIZE,
+    height: REQUIREMENT_DOT_SIZE,
+    borderRadius: REQUIREMENT_DOT_SIZE / 2,
+    marginRight: SPACING.sm,
+  },
+  requirementText: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+});
 
 export default PasswordStrengthIndicator;

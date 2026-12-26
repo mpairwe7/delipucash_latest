@@ -1,59 +1,53 @@
-import React, { memo, useMemo } from 'react';
+import React, { memo, useCallback, useMemo } from 'react';
 import {
-  TouchableOpacity,
-  Text,
   ActivityIndicator,
-  View,
+  Platform,
+  Pressable,
   StyleSheet,
-  type ViewStyle,
+  Text,
+  View,
+  type PressableProps,
+  type StyleProp,
   type TextStyle,
-  type TouchableOpacityProps,
+  type ViewStyle,
 } from 'react-native';
+import * as Haptics from '@/utils/haptics';
 import {
-  useTheme,
+  BORDER_WIDTH,
+  COMPONENT_SIZE,
+  OPACITY,
+  RADIUS,
   SPACING,
   TYPOGRAPHY,
-  RADIUS,
-  COMPONENT_SIZE,
-  BORDER_WIDTH,
-  OPACITY,
+  getHitSlop,
+  useTheme,
+  withAlpha,
 } from '@/utils/theme';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
-/**
- * Button variant types
- */
-export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost';
+export type ButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'tonal'
+  | 'outline'
+  | 'ghost'
+  | 'danger';
 
-/**
- * Button size types
- */
 export type ButtonSize = 'small' | 'medium' | 'large';
 
-/**
- * Props for the PrimaryButton component
- */
-export interface PrimaryButtonProps extends Omit<TouchableOpacityProps, 'style'> {
-  /** Button text */
+export interface PrimaryButtonProps extends Omit<PressableProps, 'style' | 'children'> {
   title: string;
-  /** Callback when button is pressed */
   onPress?: () => void;
-  /** Shows loading spinner and disables button */
   loading?: boolean;
-  /** Disables the button */
   disabled?: boolean;
-  /** Visual style variant */
   variant?: ButtonVariant;
-  /** Button size */
   size?: ButtonSize;
-  /** Icon to display on the left */
+  fullWidth?: boolean;
+  haptic?: boolean;
   leftIcon?: React.ReactNode;
-  /** Icon to display on the right */
   rightIcon?: React.ReactNode;
-  /** Container style */
-  style?: ViewStyle;
-  /** Text style override */
-  textStyle?: TextStyle;
-  /** Test ID for testing */
+  style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
   testID?: string;
 }
 
@@ -61,52 +55,39 @@ interface SizeStyle {
   paddingVertical: number;
   paddingHorizontal: number;
   fontSize: number;
-  height: number;
+  minHeight: number;
 }
 
 interface VariantStyle {
   backgroundColor: string;
+  pressedBackgroundColor: string;
   borderWidth: number;
   borderColor?: string;
   textColor: string;
+  rippleColor: string;
 }
 
 const SIZE_STYLES: Record<ButtonSize, SizeStyle> = {
   small: {
-    paddingVertical: SPACING.sm + 2,
+    paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.base,
     fontSize: TYPOGRAPHY.fontSize.base,
-    height: COMPONENT_SIZE.button.small,
+    minHeight: COMPONENT_SIZE.button.small,
   },
   medium: {
-    paddingVertical: SPACING.base,
+    paddingVertical: SPACING.md,
     paddingHorizontal: SPACING.xl,
     fontSize: TYPOGRAPHY.fontSize.lg,
-    height: COMPONENT_SIZE.button.medium,
+    minHeight: COMPONENT_SIZE.button.medium,
   },
   large: {
-    paddingVertical: SPACING.lg,
+    paddingVertical: SPACING.base,
     paddingHorizontal: SPACING['2xl'],
     fontSize: TYPOGRAPHY.fontSize.xl,
-    height: COMPONENT_SIZE.button.large,
+    minHeight: COMPONENT_SIZE.button.large,
   },
 };
 
-/**
- * Primary button component with loading state, variants, and sizes.
- * Follows React Native accessibility best practices.
- *
- * @example
- * ```tsx
- * <PrimaryButton
- *   title="Submit"
- *   onPress={handleSubmit}
- *   loading={isSubmitting}
- *   variant="primary"
- *   size="medium"
- * />
- * ```
- */
 export const PrimaryButton = memo<PrimaryButtonProps>(({
   title,
   onPress,
@@ -114,11 +95,16 @@ export const PrimaryButton = memo<PrimaryButtonProps>(({
   disabled = false,
   variant = 'primary',
   size = 'medium',
+  fullWidth = false,
+  haptic = true,
   leftIcon,
   rightIcon,
   style,
   textStyle,
   testID,
+  hitSlop,
+  accessibilityLabel,
+  accessibilityState,
   ...props
 }) => {
   const { colors } = useTheme();
@@ -129,70 +115,103 @@ export const PrimaryButton = memo<PrimaryButtonProps>(({
     switch (variant) {
       case 'secondary':
         return {
-          backgroundColor: colors.secondary,
+          backgroundColor: isDisabled ? colors.surfaceSubtle : colors.secondary,
+          pressedBackgroundColor: colors.surfaceHighest,
           borderWidth: BORDER_WIDTH.none,
           textColor: isDisabled ? colors.textDisabled : colors.secondaryText,
+          rippleColor: withAlpha(colors.text, 0.08),
+        };
+      case 'tonal':
+        return {
+          backgroundColor: isDisabled ? colors.surfaceSubtle : colors.primarySubtle,
+          pressedBackgroundColor: withAlpha(colors.primaryAccent, 0.22),
+          borderWidth: BORDER_WIDTH.none,
+          textColor: isDisabled ? colors.textDisabled : colors.primaryAccent,
+          rippleColor: withAlpha(colors.primaryAccent, 0.16),
         };
       case 'outline':
         return {
           backgroundColor: 'transparent',
+          pressedBackgroundColor: colors.primarySubtle,
           borderWidth: BORDER_WIDTH.base,
-          borderColor: isDisabled ? colors.border : colors.primary,
-          textColor: isDisabled ? colors.textDisabled : colors.primary,
+          borderColor: isDisabled ? colors.border : colors.primaryAccent,
+          textColor: isDisabled ? colors.textDisabled : colors.primaryAccent,
+          rippleColor: withAlpha(colors.primaryAccent, 0.12),
         };
       case 'ghost':
         return {
           backgroundColor: 'transparent',
+          pressedBackgroundColor: colors.primarySubtle,
           borderWidth: BORDER_WIDTH.none,
-          textColor: isDisabled ? colors.textDisabled : colors.primary,
+          textColor: isDisabled ? colors.textDisabled : colors.primaryAccent,
+          rippleColor: withAlpha(colors.primaryAccent, 0.12),
+        };
+      case 'danger':
+        return {
+          backgroundColor: isDisabled ? colors.surfaceSubtle : colors.error,
+          pressedBackgroundColor: withAlpha(colors.error, 0.85),
+          borderWidth: BORDER_WIDTH.none,
+          textColor: isDisabled ? colors.textDisabled : colors.onError,
+          rippleColor: withAlpha(colors.onError, 0.18),
         };
       case 'primary':
       default:
         return {
-          backgroundColor: isDisabled ? colors.textMuted : colors.primary,
+          backgroundColor: isDisabled ? colors.surfaceSubtle : colors.primary,
+          pressedBackgroundColor: colors.primaryPressed,
           borderWidth: BORDER_WIDTH.none,
-          textColor: colors.primaryText,
+          textColor: isDisabled ? colors.textDisabled : colors.primaryText,
+          rippleColor: withAlpha(colors.primaryText, 0.18),
         };
     }
   }, [variant, isDisabled, colors]);
 
-  const styles = StyleSheet.create({
-    button: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: variantStyles.backgroundColor,
-      borderWidth: variantStyles.borderWidth,
-      borderColor: variantStyles.borderColor,
-      borderRadius: RADIUS.base,
-      minHeight: currentSize.height,
-      paddingVertical: currentSize.paddingVertical,
-      paddingHorizontal: currentSize.paddingHorizontal,
-    },
-    iconLeft: {
-      marginRight: SPACING.sm,
-    },
-    iconRight: {
-      marginLeft: SPACING.sm,
-    },
-    text: {
-      fontFamily: TYPOGRAPHY.fontFamily.bold,
-      fontSize: currentSize.fontSize,
-      color: variantStyles.textColor,
-      textAlign: 'center',
-    },
-  });
+  const handlePress = useCallback(() => {
+    if (isDisabled) return;
+    if (haptic) {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    }
+    onPress?.();
+  }, [isDisabled, haptic, onPress]);
+
+  const resolvedHitSlop =
+    hitSlop ?? (currentSize.minHeight < COMPONENT_SIZE.touchTarget ? getHitSlop(currentSize.minHeight, currentSize.minHeight) : undefined);
 
   return (
-    <TouchableOpacity
-      onPress={onPress}
+    <Pressable
+      onPress={handlePress}
       disabled={isDisabled}
-      activeOpacity={OPACITY.subtle}
-      style={[styles.button, style]}
+      hitSlop={resolvedHitSlop}
+      android_ripple={
+        Platform.OS === 'android' && !isDisabled
+          ? { color: variantStyles.rippleColor }
+          : undefined
+      }
+      style={({ pressed }) => [
+        styles.button,
+        {
+          backgroundColor:
+            pressed && !isDisabled
+              ? variantStyles.pressedBackgroundColor
+              : variantStyles.backgroundColor,
+          borderWidth: variantStyles.borderWidth,
+          borderColor: variantStyles.borderColor,
+          minHeight: currentSize.minHeight,
+          paddingVertical: currentSize.paddingVertical,
+          paddingHorizontal: currentSize.paddingHorizontal,
+          opacity: pressed && Platform.OS !== 'android' && !isDisabled ? OPACITY.subtle : 1,
+        },
+        fullWidth && styles.fullWidth,
+        style,
+      ]}
       testID={testID}
       accessibilityRole="button"
-      accessibilityState={{ disabled: isDisabled, busy: loading }}
-      accessibilityLabel={title}
+      accessibilityState={{
+        ...accessibilityState,
+        disabled: isDisabled,
+        busy: loading,
+      }}
+      accessibilityLabel={accessibilityLabel ?? title}
       {...props}
     >
       {loading ? (
@@ -200,14 +219,49 @@ export const PrimaryButton = memo<PrimaryButtonProps>(({
       ) : (
         <>
           {leftIcon && <View style={styles.iconLeft}>{leftIcon}</View>}
-          <Text style={[styles.text, textStyle]}>{title}</Text>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.button}
+            style={[
+              styles.text,
+              {
+                fontSize: currentSize.fontSize,
+                color: variantStyles.textColor,
+              },
+              textStyle,
+            ]}
+          >
+            {title}
+          </Text>
           {rightIcon && <View style={styles.iconRight}>{rightIcon}</View>}
         </>
       )}
-    </TouchableOpacity>
+    </Pressable>
   );
 });
 
 PrimaryButton.displayName = 'PrimaryButton';
+
+const styles = StyleSheet.create({
+  button: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: RADIUS.base,
+  },
+  fullWidth: {
+    width: '100%',
+  },
+  iconLeft: {
+    marginRight: SPACING.sm,
+  },
+  iconRight: {
+    marginLeft: SPACING.sm,
+  },
+  text: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    textAlign: 'center',
+  },
+});
 
 export default PrimaryButton;

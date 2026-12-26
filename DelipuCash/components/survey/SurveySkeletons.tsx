@@ -8,28 +8,26 @@
  * - Accessible (hidden from screen readers, proper roles)
  */
 
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import {
   View,
   StyleSheet,
-  Animated,
-  Easing,
-  ViewStyle,
-  AccessibilityInfo,
+  type DimensionValue,
+  type ViewStyle,
 } from 'react-native';
 import {
   SPACING,
   RADIUS,
   useTheme,
-  withAlpha,
 } from '@/utils/theme';
+import { Skeleton as CanonicalSkeleton } from '@/components/ui/Skeleton';
 
 // ============================================================================
 // BASE SKELETON COMPONENT
 // ============================================================================
 
 interface SkeletonProps {
-  width?: number | string;
+  width?: DimensionValue;
   height?: number;
   borderRadius?: number;
   style?: ViewStyle;
@@ -40,70 +38,14 @@ export const Skeleton: React.FC<SkeletonProps> = ({
   height = 16,
   borderRadius = RADIUS.sm,
   style,
-}) => {
-  const { colors } = useTheme();
-  const shimmerAnim = useRef(new Animated.Value(0)).current;
-  const [reducedMotion, setReducedMotion] = React.useState(false);
-
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReducedMotion);
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReducedMotion
-    );
-    return () => subscription.remove();
-  }, []);
-
-  useEffect(() => {
-    if (reducedMotion) return;
-    
-    const animation = Animated.loop(
-      Animated.timing(shimmerAnim, {
-        toValue: 1,
-        duration: 1200,
-        easing: Easing.linear,
-        useNativeDriver: true,
-      })
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [shimmerAnim, reducedMotion]);
-
-  const translateX = shimmerAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: [-200, 200],
-  });
-
-  return (
-    <View
-      style={[
-        styles.skeletonBase,
-        {
-          width: width as number,
-          height,
-          borderRadius,
-          backgroundColor: withAlpha(colors.text, 0.08),
-          overflow: 'hidden',
-        },
-        style,
-      ]}
-      accessible={false}
-      importantForAccessibility="no-hide-descendants"
-    >
-      {!reducedMotion && (
-        <Animated.View
-          style={[
-            styles.shimmer,
-            {
-              backgroundColor: withAlpha(colors.text, 0.04),
-              transform: [{ translateX }],
-            },
-          ]}
-        />
-      )}
-    </View>
-  );
-};
+}) => (
+  <CanonicalSkeleton
+    width={width}
+    height={height}
+    borderRadius={borderRadius}
+    style={style}
+  />
+);
 
 // ============================================================================
 // SURVEY CARD SKELETON
@@ -322,16 +264,6 @@ export const TemplateListSkeleton: React.FC<{ count?: number }> = ({
 // ============================================================================
 
 const styles = StyleSheet.create({
-  skeletonBase: {
-    position: 'relative',
-  },
-  shimmer: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    width: 100,
-    transform: [{ skewX: '-20deg' }],
-  },
 
   // Card skeletons
   cardDetailed: {

@@ -1,201 +1,154 @@
-/**
- * Accessibility Utilities
- * Helper functions and hooks for WCAG 2.2 AA compliance
- * 
- * Features:
- * - Dynamic type scaling helpers
- * - Touch target validation
- * - Contrast ratio utilities
- * - Screen reader announcements
- * - Reduced motion detection
- * - Focus management
- */
-
-import { useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import {
   AccessibilityInfo,
   PixelRatio,
   Platform,
 } from 'react-native';
 
-// ============================================================================
-// CONSTANTS
-// ============================================================================
-
-/**
- * Minimum touch target size per WCAG 2.2 AA (44x44 dp)
- */
 export const MIN_TOUCH_TARGET = 44;
-
-/**
- * Recommended touch target size for better accessibility
- */
 export const RECOMMENDED_TOUCH_TARGET = 48;
-
-/**
- * Minimum contrast ratio for normal text (WCAG 2.2 AA)
- */
 export const MIN_CONTRAST_RATIO_NORMAL = 4.5;
-
-/**
- * Minimum contrast ratio for large text (WCAG 2.2 AA)
- */
 export const MIN_CONTRAST_RATIO_LARGE = 3;
-
-/**
- * Large text threshold (18px or 14px bold)
- */
 export const LARGE_TEXT_SIZE = 18;
 export const LARGE_TEXT_BOLD_SIZE = 14;
 
-// ============================================================================
-// HOOKS
-// ============================================================================
+type AccessibilityKey =
+  | 'isScreenReaderEnabled'
+  | 'isReduceMotionEnabled'
+  | 'isBoldTextEnabled'
+  | 'isGrayscaleEnabled'
+  | 'isInvertColorsEnabled';
 
-/**
- * Hook to detect if screen reader is enabled
- */
-export function useScreenReader(): boolean {
-  const [isEnabled, setIsEnabled] = useState(false);
+type AccessibilityState = Record<AccessibilityKey, boolean>;
 
-  useEffect(() => {
-    const checkScreenReader = async () => {
-      const enabled = await AccessibilityInfo.isScreenReaderEnabled();
-      setIsEnabled(enabled);
-    };
+const DEFAULT_STATE: AccessibilityState = {
+  isScreenReaderEnabled: false,
+  isReduceMotionEnabled: false,
+  isBoldTextEnabled: false,
+  isGrayscaleEnabled: false,
+  isInvertColorsEnabled: false,
+};
 
-    checkScreenReader();
+let storeState: AccessibilityState = { ...DEFAULT_STATE };
+const subscribers: Record<AccessibilityKey, Set<() => void>> = {
+  isScreenReaderEnabled: new Set(),
+  isReduceMotionEnabled: new Set(),
+  isBoldTextEnabled: new Set(),
+  isGrayscaleEnabled: new Set(),
+  isInvertColorsEnabled: new Set(),
+};
+const activeSubscriptions: Partial<Record<AccessibilityKey, { remove: () => void }>> = {};
+const initializedKeys = new Set<AccessibilityKey>();
+const eventReceivedKeys = new Set<AccessibilityKey>();
 
-    const subscription = AccessibilityInfo.addEventListener(
-      'screenReaderChanged',
-      setIsEnabled
-    );
+const KEY_CONFIG: Record<
+  AccessibilityKey,
+  {
+    iosOnly?: boolean;
+    event:
+      | 'screenReaderChanged'
+      | 'reduceMotionChanged'
+      | 'boldTextChanged'
+      | 'grayscaleChanged'
+      | 'invertColorsChanged';
+    query: () => Promise<boolean>;
+  }
+> = {
+  isScreenReaderEnabled: {
+    event: 'screenReaderChanged',
+    query: () => AccessibilityInfo.isScreenReaderEnabled(),
+  },
+  isReduceMotionEnabled: {
+    event: 'reduceMotionChanged',
+    query: () => AccessibilityInfo.isReduceMotionEnabled(),
+  },
+  isBoldTextEnabled: {
+    iosOnly: true,
+    event: 'boldTextChanged',
+    query: () => AccessibilityInfo.isBoldTextEnabled(),
+  },
+  isGrayscaleEnabled: {
+    iosOnly: true,
+    event: 'grayscaleChanged',
+    query: () => AccessibilityInfo.isGrayscaleEnabled(),
+  },
+  isInvertColorsEnabled: {
+    iosOnly: true,
+    event: 'invertColorsChanged',
+    query: () => AccessibilityInfo.isInvertColorsEnabled(),
+  },
+};
 
-    return () => {
-      subscription.remove();
-    };
-  }, []);
-
-  return isEnabled;
+function notify(key: AccessibilityKey, nextValue: boolean): void {
+  if (storeState[key] === nextValue) return;
+  storeState = { ...storeState, [key]: nextValue };
+  subscribers[key].forEach((listener) => listener());
 }
 
-/**
- * Hook to detect if reduce motion is enabled
- */
-export function useReducedMotion(): boolean {
-  const [isEnabled, setIsEnabled] = useState(false);
+function ensureInitialized(key: AccessibilityKey): void {
+  if (initializedKeys.has(key)) return;
+  const cfg = KEY_CONFIG[key];
+  if (cfg.iosOnly && Platform.OS !== 'ios') return;
 
-  useEffect(() => {
-    const checkReducedMotion = async () => {
-      const enabled = await AccessibilityInfo.isReduceMotionEnabled();
-      setIsEnabled(enabled);
-    };
+  initializedKeys.add(key);
 
-    checkReducedMotion();
+  if (typeof cfg.query === 'function') {
+    try {
+      Promise.resolve(cfg.query())
+        .then((enabled) => {
+          if (initializedKeys.has(key) && !eventReceivedKeys.has(key)) {
+            notify(key, Boolean(enabled));
+          }
+        })
+        .catch(() => {});
+    } catch {
+      // Ignore synchronous native bridge errors so listener registration still proceeds.
+    }
+  }
 
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setIsEnabled
-    );
-
-    return () => {
-      subscription.remove();
-    };
-  }, []);
-
-  return isEnabled;
+  if (typeof AccessibilityInfo?.addEventListener === 'function') {
+    activeSubscriptions[key] = AccessibilityInfo.addEventListener(cfg.event, (enabled) => {
+      eventReceivedKeys.add(key);
+      notify(key, Boolean(enabled));
+    });
+  }
 }
 
-/**
- * Hook to detect if bold text is enabled (iOS)
- */
-export function useBoldText(): boolean {
-  const [isEnabled, setIsEnabled] = useState(false);
-
-  useEffect(() => {
-    if (Platform.OS !== 'ios') return;
-
-    const checkBoldText = async () => {
-      const enabled = await AccessibilityInfo.isBoldTextEnabled();
-      setIsEnabled(enabled);
-    };
-
-    checkBoldText();
-
-    const subscription = AccessibilityInfo.addEventListener(
-      'boldTextChanged',
-      setIsEnabled
-    );
-
+function createAccessibilityHook(key: AccessibilityKey): () => boolean {
+  const subscribe = (listener: () => void) => {
+    ensureInitialized(key);
+    subscribers[key].add(listener);
     return () => {
-      subscription.remove();
+      subscribers[key].delete(listener);
     };
-  }, []);
+  };
+  const getSnapshot = () => storeState[key];
+  const getServerSnapshot = () => false;
 
-  return isEnabled;
+  return function useAccessibilityFlag(): boolean {
+    return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  };
 }
 
-/**
- * Hook to detect if grayscale is enabled (iOS)
- */
-export function useGrayscale(): boolean {
-  const [isEnabled, setIsEnabled] = useState(false);
+export const useScreenReader = createAccessibilityHook('isScreenReaderEnabled');
+export const useReducedMotion = createAccessibilityHook('isReduceMotionEnabled');
+export const useBoldText = createAccessibilityHook('isBoldTextEnabled');
+export const useGrayscale = createAccessibilityHook('isGrayscaleEnabled');
+export const useInvertColors = createAccessibilityHook('isInvertColorsEnabled');
 
-  useEffect(() => {
-    if (Platform.OS !== 'ios') return;
-
-    const checkGrayscale = async () => {
-      const enabled = await AccessibilityInfo.isGrayscaleEnabled();
-      setIsEnabled(enabled);
-    };
-
-    checkGrayscale();
-
-    const subscription = AccessibilityInfo.addEventListener(
-      'grayscaleChanged',
-      setIsEnabled
-    );
-
-    return () => {
-      subscription.remove();
-    };
-  }, []);
-
-  return isEnabled;
+export function __resetAccessibilityStoreForTests(): void {
+  (Object.keys(activeSubscriptions) as AccessibilityKey[]).forEach((key) => {
+    activeSubscriptions[key]?.remove?.();
+    delete activeSubscriptions[key];
+  });
+  initializedKeys.clear();
+  eventReceivedKeys.clear();
+  (Object.keys(subscribers) as AccessibilityKey[]).forEach((key) => {
+    subscribers[key].clear();
+  });
+  storeState = { ...DEFAULT_STATE };
 }
 
-/**
- * Hook to detect if invert colors is enabled (iOS)
- */
-export function useInvertColors(): boolean {
-  const [isEnabled, setIsEnabled] = useState(false);
-
-  useEffect(() => {
-    if (Platform.OS !== 'ios') return;
-
-    const checkInvertColors = async () => {
-      const enabled = await AccessibilityInfo.isInvertColorsEnabled();
-      setIsEnabled(enabled);
-    };
-
-    checkInvertColors();
-
-    const subscription = AccessibilityInfo.addEventListener(
-      'invertColorsChanged',
-      setIsEnabled
-    );
-
-    return () => {
-      subscription.remove();
-    };
-  }, []);
-
-  return isEnabled;
-}
-
-/**
- * Combined accessibility settings hook
- */
 export function useAccessibilitySettings() {
   const isScreenReaderEnabled = useScreenReader();
   const isReduceMotionEnabled = useReducedMotion();
@@ -212,23 +165,11 @@ export function useAccessibilitySettings() {
   };
 }
 
-// ============================================================================
-// UTILITY FUNCTIONS
-// ============================================================================
-
-/**
- * Announce message to screen readers
- */
 export function announce(message: string): void {
   AccessibilityInfo.announceForAccessibility(message);
 }
 
-/**
- * Announce message with polite priority (waits for current speech)
- */
 export function announcePolite(message: string): void {
-  // On iOS, standard announcement is polite
-  // On Android, we can add a delay for similar effect
   if (Platform.OS === 'android') {
     setTimeout(() => {
       AccessibilityInfo.announceForAccessibility(message);
@@ -238,36 +179,22 @@ export function announcePolite(message: string): void {
   }
 }
 
-/**
- * Calculate font size based on pixel ratio for dynamic type
- * @param baseFontSize - The base font size in points
- * @param maxMultiplier - Maximum scale multiplier (default: 1.5)
- */
 export function getAccessibleFontSize(
   baseFontSize: number,
-  maxMultiplier: number = 1.5
+  maxMultiplier: number = 1.75,
 ): number {
   const fontScale = PixelRatio.getFontScale();
   const scaledSize = baseFontSize * Math.min(fontScale, maxMultiplier);
   return Math.round(scaledSize);
 }
 
-/**
- * Ensure touch target meets minimum size requirements
- * @param size - The current size
- * @param minimum - Minimum size (default: 44dp)
- */
 export function ensureMinTouchTarget(
   size: number,
-  minimum: number = MIN_TOUCH_TARGET
+  minimum: number = MIN_TOUCH_TARGET,
 ): number {
   return Math.max(size, minimum);
 }
 
-/**
- * Calculate relative luminance for contrast calculations
- * @param rgb - RGB array [r, g, b] with values 0-255
- */
 export function getRelativeLuminance(rgb: [number, number, number]): number {
   const [r, g, b] = rgb.map((c) => {
     const sRGB = c / 255;
@@ -278,14 +205,9 @@ export function getRelativeLuminance(rgb: [number, number, number]): number {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-/**
- * Calculate contrast ratio between two colors
- * @param color1 - RGB array [r, g, b]
- * @param color2 - RGB array [r, g, b]
- */
 export function getContrastRatio(
   color1: [number, number, number],
-  color2: [number, number, number]
+  color2: [number, number, number],
 ): number {
   const lum1 = getRelativeLuminance(color1);
   const lum2 = getRelativeLuminance(color2);
@@ -294,25 +216,24 @@ export function getContrastRatio(
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-/**
- * Check if contrast ratio meets WCAG AA requirements
- * @param ratio - The contrast ratio
- * @param isLargeText - Whether the text is large (18px+ or 14px+ bold)
- */
 export function meetsContrastRequirement(
   ratio: number,
-  isLargeText: boolean = false
+  isLargeText: boolean = false,
 ): boolean {
   const minRatio = isLargeText ? MIN_CONTRAST_RATIO_LARGE : MIN_CONTRAST_RATIO_NORMAL;
   return ratio >= minRatio;
 }
 
-/**
- * Parse hex color to RGB
- * @param hex - Hex color string (with or without #)
- */
 export function hexToRgb(hex: string): [number, number, number] | null {
-  const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+  const cleaned = hex.trim().replace(/^#/, '');
+  if (/^[a-f\d]{3}$/i.test(cleaned)) {
+    return [
+      parseInt(cleaned[0] + cleaned[0], 16),
+      parseInt(cleaned[1] + cleaned[1], 16),
+      parseInt(cleaned[2] + cleaned[2], 16),
+    ];
+  }
+  const result = /^([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(cleaned);
   return result
     ? [
         parseInt(result[1], 16),
@@ -322,13 +243,10 @@ export function hexToRgb(hex: string): [number, number, number] | null {
     : null;
 }
 
-/**
- * Check color contrast between two hex colors
- */
 export function checkColorContrast(
   foreground: string,
   background: string,
-  isLargeText: boolean = false
+  isLargeText: boolean = false,
 ): { ratio: number; passes: boolean } {
   const fgRgb = hexToRgb(foreground);
   const bgRgb = hexToRgb(background);
@@ -343,34 +261,28 @@ export function checkColorContrast(
   return { ratio: Math.round(ratio * 100) / 100, passes };
 }
 
-/**
- * Get appropriate max font size multiplier based on element type
- */
 export function getMaxFontSizeMultiplier(
-  elementType: 'body' | 'heading' | 'caption' | 'button' | 'label'
+  elementType: 'body' | 'heading' | 'caption' | 'button' | 'label',
 ): number {
   switch (elementType) {
     case 'heading':
-      return 1.3;
+      return 1.5;
     case 'body':
-      return 1.5;
+      return 1.75;
     case 'caption':
-      return 1.4;
-    case 'button':
-      return 1.2;
-    case 'label':
-      return 1.3;
-    default:
       return 1.5;
+    case 'button':
+      return 1.35;
+    case 'label':
+      return 1.4;
+    default:
+      return 1.75;
   }
 }
 
-/**
- * Generate accessibility label for monetary values
- */
 export function formatMoneyForAccessibility(
   amount: number,
-  currency: string = 'UGX'
+  currency: string = 'UGX',
 ): string {
   const formatter = new Intl.NumberFormat('en-UG', {
     style: 'currency',
@@ -380,20 +292,14 @@ export function formatMoneyForAccessibility(
   return formatter.format(amount).replace('UGX', 'Ugandan shillings ');
 }
 
-/**
- * Generate accessibility label for counts/quantities
- */
 export function formatCountForAccessibility(
   count: number,
   singular: string,
-  plural: string
+  plural: string,
 ): string {
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-/**
- * Generate accessibility label for time durations
- */
 export function formatDurationForAccessibility(seconds: number): string {
   if (seconds < 60) {
     return `${seconds} ${seconds === 1 ? 'second' : 'seconds'}`;
@@ -407,21 +313,14 @@ export function formatDurationForAccessibility(seconds: number): string {
   return result;
 }
 
-/**
- * Generate accessibility label for percentages
- */
 export function formatPercentageForAccessibility(value: number, total: number): string {
+  if (!Number.isFinite(total) || total <= 0) {
+    return '0 percent complete';
+  }
   const percentage = Math.round((value / total) * 100);
   return `${percentage} percent complete, ${value} out of ${total}`;
 }
 
-// ============================================================================
-// COMPONENT HELPERS
-// ============================================================================
-
-/**
- * Generate accessibility props for interactive cards
- */
 export function getCardAccessibilityProps(options: {
   title: string;
   description?: string;
@@ -452,9 +351,6 @@ export function getCardAccessibilityProps(options: {
   };
 }
 
-/**
- * Generate accessibility props for progress indicators
- */
 export function getProgressAccessibilityProps(options: {
   label: string;
   value: number;
@@ -471,7 +367,7 @@ export function getProgressAccessibilityProps(options: {
   };
 } {
   const { label, value, max } = options;
-  const percentage = Math.round((value / max) * 100);
+  const percentage = max > 0 ? Math.round((value / max) * 100) : 0;
 
   return {
     accessible: true,
@@ -479,16 +375,13 @@ export function getProgressAccessibilityProps(options: {
     accessibilityLabel: label,
     accessibilityValue: {
       min: 0,
-      max: max,
+      max,
       now: value,
       text: `${percentage}%`,
     },
   };
 }
 
-/**
- * Generate accessibility props for section headers
- */
 export function getSectionHeaderAccessibilityProps(options: {
   title: string;
   level?: 1 | 2 | 3 | 4 | 5 | 6;
@@ -505,21 +398,19 @@ export function getSectionHeaderAccessibilityProps(options: {
 }
 
 export default {
-  // Constants
   MIN_TOUCH_TARGET,
   RECOMMENDED_TOUCH_TARGET,
   MIN_CONTRAST_RATIO_NORMAL,
   MIN_CONTRAST_RATIO_LARGE,
   LARGE_TEXT_SIZE,
   LARGE_TEXT_BOLD_SIZE,
-  // Hooks
   useScreenReader,
   useReducedMotion,
   useBoldText,
   useGrayscale,
   useInvertColors,
   useAccessibilitySettings,
-  // Functions
+  __resetAccessibilityStoreForTests,
   announce,
   announcePolite,
   getAccessibleFontSize,

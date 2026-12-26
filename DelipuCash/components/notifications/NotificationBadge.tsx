@@ -1,20 +1,16 @@
-/**
- * NotificationBadge Component
- * Animated badge showing notification count
- */
-
-import React, { useEffect } from 'react';
+import React, { memo, useEffect } from 'react';
 import { StyleSheet } from 'react-native';
-import Animated, { 
-  useSharedValue, 
-  useAnimatedStyle, 
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
   withSpring,
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
 
 import { ThemedText } from '@/components/themed-text';
-import { RADIUS, ANIMATION, useTheme } from '@/utils/theme';
+import { ANIMATION, RADIUS, TYPOGRAPHY, useTheme } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 
 interface NotificationBadgeProps {
   count: number;
@@ -24,38 +20,38 @@ interface NotificationBadgeProps {
   animate?: boolean;
 }
 
-export const NotificationBadge: React.FC<NotificationBadgeProps> = ({
+const SIZE_CONFIG = {
+  sm: { minWidth: 18, minHeight: 18, fontSize: 10, paddingHorizontal: 4 },
+  md: { minWidth: 20, minHeight: 20, fontSize: 11, paddingHorizontal: 5 },
+  lg: { minWidth: 24, minHeight: 24, fontSize: 12, paddingHorizontal: 6 },
+} as const;
+
+function NotificationBadgeComponent({
   count,
   maxCount = 99,
   size = 'md',
   showZero = false,
   animate = true,
-}) => {
+}: NotificationBadgeProps) {
   const { colors } = useTheme();
-  const scale = useSharedValue(0);
-
-  const sizeConfig = {
-    sm: { minWidth: 16, height: 16, fontSize: 10, padding: 2 },
-    md: { minWidth: 20, height: 20, fontSize: 11, padding: 4 },
-    lg: { minWidth: 24, height: 24, fontSize: 12, padding: 6 },
-  };
-
-  const config = sizeConfig[size];
+  const reduceMotion = useReducedMotion();
+  const config = SIZE_CONFIG[size];
+  const scale = useSharedValue(count > 0 || showZero ? 1 : 0);
 
   useEffect(() => {
     if (count > 0 || showZero) {
-      if (animate) {
+      if (animate && !reduceMotion) {
         scale.value = withSequence(
           withSpring(1.2, { stiffness: 400, damping: 10 }),
-          withSpring(1, { stiffness: 400, damping: 15 })
+          withSpring(1, ANIMATION.spring.snappy),
         );
       } else {
-        scale.value = withTiming(1, { duration: ANIMATION.duration.fast });
+        scale.value = reduceMotion ? 1 : withTiming(1, { duration: ANIMATION.duration.fast });
       }
     } else {
-      scale.value = withSpring(0, { stiffness: 400, damping: 15 });
+      scale.value = reduceMotion ? 0 : withSpring(0, ANIMATION.spring.snappy);
     }
-  }, [count, showZero, animate, scale]);
+  }, [count, showZero, animate, reduceMotion, scale]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
@@ -68,29 +64,48 @@ export const NotificationBadge: React.FC<NotificationBadgeProps> = ({
 
   const displayCount = count > maxCount ? `${maxCount}+` : count.toString();
 
-  const styles = StyleSheet.create({
-    badge: {
-      minWidth: config.minWidth,
-      height: config.height,
-      borderRadius: RADIUS.full,
-      backgroundColor: colors.error,
-      justifyContent: 'center',
-      alignItems: 'center',
-      paddingHorizontal: config.padding,
-    },
-    text: {
-      fontSize: config.fontSize,
-      fontWeight: '700',
-      color: '#FFFFFF',
-      textAlign: 'center',
-    },
-  });
-
   return (
-    <Animated.View style={[styles.badge, animatedStyle]}>
-      <ThemedText style={styles.text}>{displayCount}</ThemedText>
+    <Animated.View
+      style={[
+        styles.badge,
+        {
+          minWidth: config.minWidth,
+          minHeight: config.minHeight,
+          paddingHorizontal: config.paddingHorizontal,
+          backgroundColor: colors.error,
+        },
+        animatedStyle,
+      ]}
+      accessible
+      accessibilityLabel={`${count} unread notifications`}
+    >
+      <ThemedText
+        style={[
+          styles.text,
+          { fontSize: config.fontSize, color: colors.onError },
+        ]}
+      >
+        {displayCount}
+      </ThemedText>
     </Animated.View>
   );
-};
+}
 
+const styles = StyleSheet.create({
+  badge: {
+    borderRadius: RADIUS.full,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingVertical: 1,
+  },
+  text: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    lineHeight: 14,
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+});
+
+export const NotificationBadge = memo(NotificationBadgeComponent);
+NotificationBadge.displayName = 'NotificationBadge';
 export default NotificationBadge;

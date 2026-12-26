@@ -1,55 +1,40 @@
 import React, { memo, useCallback } from 'react';
 import {
-  View,
-  Text,
-  TouchableOpacity,
+  Pressable,
   StyleSheet,
+  Text,
+  View,
   type ViewStyle,
 } from 'react-native';
 import { Check } from 'lucide-react-native';
-import { useTheme } from '@/utils/theme';
+import * as Haptics from '@/utils/haptics';
+import {
+  BORDER_WIDTH,
+  COMPONENT_SIZE,
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  useTheme,
+} from '@/utils/theme';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
-/**
- * Props for the Checkbox component
- */
 export interface CheckboxProps {
-  /** Whether the checkbox is checked */
   checked: boolean;
-  /** Callback when checkbox is pressed */
   onPress: () => void;
-  /** Label text or custom element */
   label?: string | React.ReactNode;
-  /** Error message to display */
   error?: string | null;
-  /** Whether the field has been touched/visited */
   touched?: boolean;
-  /** Disables the checkbox */
   disabled?: boolean;
-  /** Container style */
+  haptic?: boolean;
+  accessibilityLabel?: string;
+  accessibilityHint?: string;
   style?: ViewStyle;
-  /** Test ID for testing */
   testID?: string;
 }
 
 const CHECKBOX_SIZE = 24;
-const CHECKBOX_BORDER_RADIUS = 6;
 const CHECK_ICON_SIZE = 16;
 
-/**
- * Accessible checkbox component for forms with support for custom labels.
- * Follows React Native accessibility guidelines.
- *
- * @example
- * ```tsx
- * <Checkbox
- *   checked={acceptTerms}
- *   onPress={() => setAcceptTerms(!acceptTerms)}
- *   label="I accept the terms and conditions"
- *   error={errors.acceptTerms}
- *   touched={touched.acceptTerms}
- * />
- * ```
- */
 export const Checkbox = memo<CheckboxProps>(({
   checked,
   onPress,
@@ -57,87 +42,129 @@ export const Checkbox = memo<CheckboxProps>(({
   error,
   touched = false,
   disabled = false,
+  haptic = true,
+  accessibilityLabel,
+  accessibilityHint,
   style,
   testID,
 }) => {
   const { colors } = useTheme();
   const hasError = Boolean(error && touched);
 
-  const getBorderColor = useCallback(() => {
-    if (hasError) return colors.error;
-    if (checked) return colors.primary;
-    return colors.border;
-  }, [hasError, checked, colors]);
+  const borderColor = hasError
+    ? colors.error
+    : checked
+      ? colors.primary
+      : colors.borderStrong;
 
-  const styles = StyleSheet.create({
-    container: {},
-    touchable: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-    },
-    checkbox: {
-      width: CHECKBOX_SIZE,
-      height: CHECKBOX_SIZE,
-      borderRadius: CHECKBOX_BORDER_RADIUS,
-      borderWidth: 2,
-      borderColor: getBorderColor(),
-      backgroundColor: checked ? colors.primary : 'transparent',
-      alignItems: 'center',
-      justifyContent: 'center',
-      marginRight: 12,
-      marginTop: 2,
-    },
-    labelContainer: {
-      flex: 1,
-    },
-    labelText: {
-      fontFamily: 'Roboto_400Regular',
-      fontSize: 14,
-      color: disabled ? colors.textDisabled : colors.text,
-      lineHeight: 20,
-    },
-    errorText: {
-      fontFamily: 'Roboto_400Regular',
-      fontSize: 12,
-      color: colors.error,
-      marginTop: 6,
-      marginLeft: 36,
-    },
-  });
-
-  const renderLabel = () => {
-    if (!label) return null;
-
-    if (typeof label === 'string') {
-      return <Text style={styles.labelText}>{label}</Text>;
+  const handlePress = useCallback(() => {
+    if (disabled) return;
+    if (haptic) {
+      Haptics.selectionAsync();
     }
+    onPress();
+  }, [disabled, haptic, onPress]);
 
-    return label;
-  };
+  const resolvedLabel =
+    accessibilityLabel ?? (typeof label === 'string' ? label : undefined);
 
   return (
-    <View style={[styles.container, style]} testID={testID}>
-      <TouchableOpacity
-        onPress={onPress}
+    <View style={style} testID={testID}>
+      <Pressable
+        onPress={handlePress}
         disabled={disabled}
-        activeOpacity={0.7}
-        style={styles.touchable}
+        style={({ pressed }) => [
+          styles.touchable,
+          pressed && !disabled && styles.pressed,
+        ]}
         accessibilityRole="checkbox"
         accessibilityState={{ checked, disabled }}
-        accessibilityLabel={typeof label === 'string' ? label : undefined}
+        accessibilityLabel={resolvedLabel}
+        accessibilityHint={accessibilityHint}
       >
-        <View style={styles.checkbox}>
-          {checked && <Check size={CHECK_ICON_SIZE} color="#FFFFFF" strokeWidth={3} />}
+        <View
+          style={[
+            styles.checkbox,
+            {
+              borderColor,
+              backgroundColor: checked ? colors.primary : 'transparent',
+            },
+          ]}
+        >
+          {checked && (
+            <Check size={CHECK_ICON_SIZE} color={colors.primaryText} strokeWidth={3} />
+          )}
         </View>
 
-        {label && <View style={styles.labelContainer}>{renderLabel()}</View>}
-      </TouchableOpacity>
+        {label ? (
+          <View style={styles.labelContainer}>
+            {typeof label === 'string' ? (
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.body}
+                style={[
+                  styles.labelText,
+                  { color: disabled ? colors.textDisabled : colors.text },
+                ]}
+              >
+                {label}
+              </Text>
+            ) : (
+              label
+            )}
+          </View>
+        ) : null}
+      </Pressable>
 
-      {hasError && <Text style={styles.errorText}>{error}</Text>}
+      {hasError ? (
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
+          accessibilityLiveRegion="polite"
+          style={[styles.errorText, { color: colors.error }]}
+        >
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 });
 
 Checkbox.displayName = 'Checkbox';
+
+const styles = StyleSheet.create({
+  touchable: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingVertical: SPACING.xs,
+  },
+  pressed: {
+    opacity: 0.75,
+  },
+  checkbox: {
+    width: CHECKBOX_SIZE,
+    height: CHECKBOX_SIZE,
+    borderRadius: RADIUS.sm,
+    borderWidth: BORDER_WIDTH.thick,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: SPACING.md,
+  },
+  labelContainer: {
+    flex: 1,
+  },
+  labelText: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    lineHeight: TYPOGRAPHY.fontSize.base * TYPOGRAPHY.lineHeight.normal,
+  },
+  errorText: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+    marginTop: SPACING.xs,
+    marginLeft: CHECKBOX_SIZE + SPACING.md,
+  },
+});
 
 export default Checkbox;

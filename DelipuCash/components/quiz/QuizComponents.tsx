@@ -17,8 +17,15 @@ import {
   TouchableOpacity,
   TextInput,
   Animated,
-  Easing,
+  type LayoutChangeEvent,
 } from 'react-native';
+import Reanimated, {
+  Easing as ReanimatedEasing,
+  useAnimatedStyle,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   Check,
   X,
@@ -59,33 +66,57 @@ export const QuizProgressBar: React.FC<QuizProgressBarProps> = ({
   animationDuration = 300,
 }) => {
   const { colors } = useTheme();
-  const progressAnim = useRef(new Animated.Value(0)).current;
+  const reduceMotion = useReducedMotion();
+  const progress = useSharedValue(total > 0 ? current / total : 0);
+  const trackWidth = useSharedValue(0);
 
   useEffect(() => {
-    const progress = total > 0 ? current / total : 0;
-    Animated.timing(progressAnim, {
-      toValue: progress,
-      duration: animationDuration,
-      easing: Easing.out(Easing.ease),
-      useNativeDriver: false,
-    }).start();
-  }, [current, total, progressAnim, animationDuration]);
+    const nextProgress = total > 0 ? Math.max(0, Math.min(1, current / total)) : 0;
+    progress.value = reduceMotion
+      ? nextProgress
+      : withTiming(nextProgress, {
+          duration: animationDuration,
+          easing: ReanimatedEasing.out(ReanimatedEasing.ease),
+        });
+  }, [current, total, progress, animationDuration, reduceMotion]);
 
-  const widthInterpolate = progressAnim.interpolate({
-    inputRange: [0, 1],
-    outputRange: ['0%', '100%'],
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      trackWidth.value = event.nativeEvent.layout.width;
+    },
+    [trackWidth],
+  );
+
+  const fillStyle = useAnimatedStyle(() => {
+    const p = Math.max(0, Math.min(1, progress.value));
+    const width = trackWidth.value;
+    if (width <= 0) {
+      return { transform: [{ scaleX: p }] };
+    }
+    return {
+      transform: [{ translateX: -((1 - p) * width) / 2 }, { scaleX: p }],
+    };
   });
 
+  const percentage = total > 0 ? Math.round((current / total) * 100) : 0;
+
   return (
-    <View style={styles.progressContainer}>
-      <View style={[styles.progressTrack, { backgroundColor: colors.border }]}>
-        <Animated.View
+    <View
+      style={styles.progressContainer}
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel={`Question ${current} of ${total}`}
+      accessibilityValue={{ min: 0, max: 100, now: percentage }}
+    >
+      <View
+        style={[styles.progressTrack, { backgroundColor: colors.border }]}
+        onLayout={handleLayout}
+      >
+        <Reanimated.View
           style={[
             styles.progressFill,
-            {
-              backgroundColor: colors.primary,
-              width: widthInterpolate,
-            },
+            { backgroundColor: colors.primary, width: '100%' },
+            fillStyle,
           ]}
         />
       </View>

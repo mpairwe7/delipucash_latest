@@ -1,30 +1,13 @@
-/**
- * ExploreCard Component
- * Modern explore section card with gradient backgrounds and animations
- * Follows design system guidelines for consistency
- *
- * @example
- * ```tsx
- * <ExploreCard
- *   icon="compass"
- *   title="Discover"
- *   description="Find new content"
- *   colors={['#FF6B6B', '#FF8E53']}
- *   onPress={() => handlePress()}
- * />
- * ```
- */
-
-import React, { useCallback } from "react";
+import React, { useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  StyleProp,
-  ViewStyle,
+  type StyleProp,
+  type ViewStyle,
   Pressable,
   Platform,
-} from "react-native";
+} from 'react-native';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -32,52 +15,33 @@ import Animated, {
   FadeIn,
   interpolate,
   Extrapolation,
-} from "react-native-reanimated";
-import { LinearGradient } from "expo-linear-gradient";
-import { MaterialCommunityIcons } from "@expo/vector-icons";
-import * as Haptics from "@/utils/haptics";
+} from 'react-native-reanimated';
+import { LinearGradient } from 'expo-linear-gradient';
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import * as Haptics from '@/utils/haptics';
 import {
-  useTheme,
+  ANIMATION,
   SPACING,
   TYPOGRAPHY,
   RADIUS,
   SHADOWS,
-} from "@/utils/theme";
+} from '@/utils/theme';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { useReducedMotion } from '@/utils/accessibility';
 
-// Create AnimatedPressable
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-import { getResponsiveSize } from '@/utils/responsive';
-
 export interface ExploreCardProps {
-  /** Icon name from MaterialCommunityIcons */
   icon: keyof typeof MaterialCommunityIcons.glyphMap;
-  /** Card title */
   title: string;
-  /** Optional description text */
   description?: string;
-  /** Gradient colors array */
   colors: readonly [string, string, ...string[]];
-  /** Press handler */
   onPress?: () => void;
-  /** Custom container style */
   style?: StyleProp<ViewStyle>;
-  /** Animation delay for staggered entrance */
   index?: number;
-  /** Card variant */
-  variant?: "default" | "compact";
-  /** Test ID for testing */
+  variant?: 'default' | 'compact';
   testID?: string;
 }
-
-/**
- * Spring animation config for press feedback
- */
-const SPRING_CONFIG = {
-  damping: 15,
-  stiffness: 150,
-  mass: 0.5,
-};
 
 export function ExploreCard({
   icon,
@@ -87,32 +51,32 @@ export function ExploreCard({
   onPress,
   style,
   index = 0,
-  variant = "default",
+  variant = 'default',
   testID,
 }: ExploreCardProps): React.ReactElement {
-  useTheme(); // Ensure theme context is available
+  const { responsiveValue } = useResponsiveLayout();
+  const reduceMotion = useReducedMotion();
 
-  // Animation values
   const scale = useSharedValue(1);
   const pressed = useSharedValue(0);
 
-  // Press handlers with haptic feedback
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.95, SPRING_CONFIG);
-    pressed.value = withSpring(1, SPRING_CONFIG);
-  }, [scale, pressed]);
+    if (reduceMotion) return;
+    scale.value = withSpring(0.95, ANIMATION.spring.snappy);
+    pressed.value = withSpring(1, ANIMATION.spring.snappy);
+  }, [scale, pressed, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, SPRING_CONFIG);
-    pressed.value = withSpring(0, SPRING_CONFIG);
-  }, [scale, pressed]);
+    if (reduceMotion) return;
+    scale.value = withSpring(1, ANIMATION.spring.snappy);
+    pressed.value = withSpring(0, ANIMATION.spring.snappy);
+  }, [scale, pressed, reduceMotion]);
 
   const handlePress = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     onPress?.();
   }, [onPress]);
 
-  // Animated styles
   const animatedCardStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
@@ -121,21 +85,24 @@ export function ExploreCard({
     opacity: interpolate(pressed.value, [0, 1], [0, 0.1], Extrapolation.CLAMP),
   }));
 
-  const cardHeight = variant === "compact" 
-    ? getResponsiveSize(70, 80, 100)
-    : getResponsiveSize(80, 100, 120);
+  const cardMinHeight =
+    variant === 'compact'
+      ? responsiveValue(70, 80, 100)
+      : responsiveValue(80, 100, 120);
 
-  const iconSize = variant === "compact"
-    ? getResponsiveSize(20, 24, 28)
-    : getResponsiveSize(24, 32, 40);
+  const iconSize =
+    variant === 'compact'
+      ? responsiveValue(20, 24, 28)
+      : responsiveValue(24, 32, 40);
 
-  const titleSize = variant === "compact"
-    ? getResponsiveSize(11, 12, 14)
-    : getResponsiveSize(12, 14, 16);
+  const titleSize =
+    variant === 'compact'
+      ? responsiveValue(11, 12, 14)
+      : responsiveValue(12, 14, 16);
 
   return (
-    <Animated.View 
-      entering={FadeIn.delay(index * 80).duration(400)}
+    <Animated.View
+      entering={reduceMotion ? undefined : FadeIn.delay(index * 80).duration(400)}
       style={[styles.wrapper, style]}
     >
       <AnimatedPressable
@@ -152,50 +119,49 @@ export function ExploreCard({
           colors={colors}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
-          style={[
-            styles.gradient,
-            { height: cardHeight },
-          ]}
+          style={[styles.gradient, { minHeight: cardMinHeight }]}
         >
-          {/* Press overlay */}
           <Animated.View style={[styles.pressOverlay, animatedOverlayStyle]} />
 
-          {/* Content */}
           <View style={styles.content}>
-            <View style={[styles.iconContainer, { 
-              width: iconSize + 16, 
-              height: iconSize + 16,
-            }]}>
-              <MaterialCommunityIcons
-                name={icon}
-                size={iconSize}
-                color="white"
-              />
+            <View
+              style={[
+                styles.iconContainer,
+                {
+                  width: iconSize + 16,
+                  height: iconSize + 16,
+                },
+              ]}
+            >
+              <MaterialCommunityIcons name={icon} size={iconSize} color="white" />
             </View>
             <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
               style={[
                 styles.title,
                 { fontSize: titleSize },
-                variant === "compact" && styles.titleCompact,
+                variant === 'compact' && styles.titleCompact,
               ]}
               numberOfLines={1}
             >
               {title}
             </Text>
-            {description && variant !== "compact" && (
+            {description && variant !== 'compact' ? (
               <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.body}
                 style={[
                   styles.description,
-                  { fontSize: getResponsiveSize(9, 10, 12) },
+                  { fontSize: responsiveValue(10, 11, 12) },
                 ]}
                 numberOfLines={2}
               >
                 {description}
               </Text>
-            )}
+            ) : null}
           </View>
 
-          {/* Decorative elements */}
           <View style={styles.decorativeCircle1} />
           <View style={styles.decorativeCircle2} />
         </LinearGradient>
@@ -210,40 +176,40 @@ const styles = StyleSheet.create({
   },
   pressable: {
     borderRadius: RADIUS.lg,
-    overflow: "hidden",
+    overflow: 'hidden',
   },
   gradient: {
     borderRadius: RADIUS.lg,
     padding: SPACING.md,
-    justifyContent: "center",
-    alignItems: "center",
-    position: "relative",
-    overflow: "hidden",
+    justifyContent: 'center',
+    alignItems: 'center',
+    position: 'relative',
+    overflow: 'hidden',
     ...SHADOWS.md,
   },
   pressOverlay: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: "#000000",
+    backgroundColor: '#000000',
     borderRadius: RADIUS.lg,
   },
   content: {
-    alignItems: "center",
-    justifyContent: "center",
+    alignItems: 'center',
+    justifyContent: 'center',
     zIndex: 1,
   },
   iconContainer: {
     borderRadius: RADIUS.full,
-    backgroundColor: "rgba(255, 255, 255, 0.2)",
-    justifyContent: "center",
-    alignItems: "center",
+    backgroundColor: 'rgba(255, 255, 255, 0.2)',
+    justifyContent: 'center',
+    alignItems: 'center',
     marginBottom: SPACING.sm,
   },
   title: {
-    color: "#FFFFFF",
-    fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.bold,
-    fontWeight: "600",
-    textAlign: "center",
-    textShadowColor: "rgba(0, 0, 0, 0.2)",
+    color: '#FFFFFF',
+    fontFamily: Platform.OS === 'ios' ? 'System' : TYPOGRAPHY.fontFamily.bold,
+    fontWeight: '600',
+    textAlign: 'center',
+    textShadowColor: 'rgba(0, 0, 0, 0.2)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 2,
   },
@@ -251,29 +217,29 @@ const styles = StyleSheet.create({
     marginTop: SPACING.xxs,
   },
   description: {
-    color: "rgba(255, 255, 255, 0.85)",
-    fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.regular,
-    textAlign: "center",
+    color: 'rgba(255, 255, 255, 0.9)',
+    fontFamily: Platform.OS === 'ios' ? 'System' : TYPOGRAPHY.fontFamily.regular,
+    textAlign: 'center',
     marginTop: SPACING.xxs,
     paddingHorizontal: SPACING.xs,
   },
   decorativeCircle1: {
-    position: "absolute",
+    position: 'absolute',
     top: -20,
     right: -20,
     width: 60,
     height: 60,
     borderRadius: 30,
-    backgroundColor: "rgba(255, 255, 255, 0.1)",
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
   },
   decorativeCircle2: {
-    position: "absolute",
+    position: 'absolute',
     bottom: -15,
     left: -15,
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "rgba(255, 255, 255, 0.08)",
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
   },
 });
 
