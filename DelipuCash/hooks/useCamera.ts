@@ -149,6 +149,7 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
   const stopPollIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stopResolveRef = useRef<((uri: string | null) => void) | null>(null);
+  const stopPromiseRef = useRef<Promise<string | null> | null>(null);
 
   const settlePendingStop = useCallback(() => {
     if (stopPollIntervalRef.current) {
@@ -159,6 +160,7 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
       clearTimeout(stopTimeoutRef.current);
       stopTimeoutRef.current = null;
     }
+    stopPromiseRef.current = null;
     const prevResolve = stopResolveRef.current;
     stopResolveRef.current = null;
     if (prevResolve) {
@@ -578,6 +580,10 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
    * Returns the URI of the recorded video, or null if no recording was in progress
    */
   const stopRecording = useCallback(async (): Promise<string | null> => {
+    if (stopPromiseRef.current) {
+      return stopPromiseRef.current;
+    }
+
     if (!cameraRef.current) {
       return null;
     }
@@ -592,8 +598,7 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
 
       // Poll the ref (not state) to avoid stale closure issues.
       // recordingUriRef is set by the recordAsync .then() callback.
-      return new Promise((resolve) => {
-        settlePendingStop();
+      const pendingStop = new Promise<string | null>((resolve) => {
         stopResolveRef.current = resolve;
 
         const checkInterval = setInterval(() => {
@@ -607,6 +612,8 @@ export function useCamera(options: UseCameraOptions = {}): UseCameraReturn {
           settlePendingStop();
         }, 5000);
       });
+      stopPromiseRef.current = pendingStop;
+      return pendingStop;
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Failed to stop recording';
 

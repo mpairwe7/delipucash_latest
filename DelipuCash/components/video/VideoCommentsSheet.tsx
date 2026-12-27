@@ -351,13 +351,18 @@ function VideoCommentsSheetComponent({
   // EFFECTS
   // ============================================================================
 
+  // Cancel a pending close only when visible transitions to true (not on SHEET_MAX_HEIGHT changes)
+  useEffect(() => {
+    if (visible && closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, [visible]);
+
   // Animate in/out
   useEffect(() => {
     if (visible) {
-      if (closeTimerRef.current) {
-        clearTimeout(closeTimerRef.current);
-        closeTimerRef.current = null;
-      }
+      if (closeTimerRef.current) return;
       translateY.value = withSpring(0, { damping: 25, stiffness: 300 });
       backdropOpacity.value = withTiming(0.5, { duration: 200 });
     } else {
