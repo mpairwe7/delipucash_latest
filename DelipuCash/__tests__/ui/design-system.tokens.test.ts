@@ -14,6 +14,7 @@ import {
 } from '@/utils/theme';
 import { checkColorContrast, hexToRgb } from '@/utils/accessibility';
 import { SUBTLE_BADGE_TEXT } from '@/components/ui/Badge';
+import { CHART_ACCENTS_DARK, CHART_ACCENTS_LIGHT } from '@/components/ui/SurveyCharts';
 
 function compositeOverHex(overlay: string, baseHex: string): string {
   const match = overlay.match(/^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/);
@@ -311,20 +312,50 @@ describe('Design System Tokens (WCAG 2.2 AA & W3C DTCG)', () => {
     };
     roots.forEach(walk);
 
+    const stripComments = (src: string): string =>
+      src.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    const sources = sourceFiles.map((file) => ({
+      rel: path.relative(path.resolve(__dirname, '../..'), file),
+      content: stripComments(fs.readFileSync(file, 'utf8')),
+    }));
+
     const invariants: readonly [string, RegExp][] = [
       ['reanimated useReducedMotion import', /import\s*\{[^}]*\buseReducedMotion\b[^}]*\}\s*from\s*['"]react-native-reanimated['"]/],
-      ['deprecated utils/responsive import', /(?:from\s+|require\s*\(\s*)['"](?:@\/|\.{1,2}\/)*utils\/responsive['"]/],
+      ['deprecated utils/responsive import', /(?:from\s+|(?:require|import)\s*\(\s*)['"`](?:@\/|\.{1,2}\/)*utils\/responsive(?:\/index)?(?:\.[jt]sx?)?['"`]/],
+      ['deprecated constants/theme import', /(?:from\s+|(?:require|import)\s*\(\s*)['"`](?:@\/|\.{1,2}\/)*constants\/theme(?:\/index)?(?:\.[jt]sx?)?['"`]/],
       ['static Dimensions.get()', /Dimensions\.get\s*\(/],
       ['useNativeDriver: false', /useNativeDriver\s*:\s*false/],
       ['allowFontScaling={false}', /allowFontScaling\s*=\s*\{\s*false\s*\}/],
       ['legacy Animated.loop()', /Animated\.loop\s*\(/],
+      ['raw AccessibilityInfo motion/screen-reader listener', /AccessibilityInfo\??\.(?:isReduceMotionEnabled|isScreenReaderEnabled)\s*\(|AccessibilityInfo\[['"`](?:isReduceMotionEnabled|isScreenReaderEnabled)['"`]\]|\{\s*(?:isReduceMotionEnabled|isScreenReaderEnabled)\b[^}]*\}\s*=\s*AccessibilityInfo|addEventListener\s*\(\s*['"`](?:reduceMotionChanged|screenReaderChanged)['"`]/],
+      ['hardcoded Modal animationType', /animationType\s*=\s*(?:\{\s*)?['"`](?:slide|fade)['"`]/],
     ];
 
     for (const [label, pattern] of invariants) {
-      const violations = sourceFiles
-        .filter((file) => pattern.test(fs.readFileSync(file, 'utf8')))
-        .map((file) => path.relative(path.resolve(__dirname, '../..'), file));
+      const violations = sources
+        .filter((s) => pattern.test(s.content))
+        .map((s) => s.rel);
       expect({ label, violations }).toEqual({ label, violations: [] });
+    }
+
+    const unguardedWithRepeat = sources
+      .filter((s) => {
+        if (!/withRepeat\s*\(/.test(s.content)) return false;
+        return !/\bcancelAnimation\b/.test(s.content) || !/\buseReducedMotion\b/.test(s.content);
+      })
+      .map((s) => s.rel);
+    expect({ label: 'withRepeat without cancelAnimation + useReducedMotion', violations: unguardedWithRepeat }).toEqual({
+      label: 'withRepeat without cancelAnimation + useReducedMotion',
+      violations: [],
+    });
+
+    for (const hex of CHART_ACCENTS_DARK) {
+      expect({ theme: 'dark', hex, bg: 'card', ...checkColorContrast(hex, DARK_COLORS.card) }).toMatchObject({ passes: true });
+      expect({ theme: 'dark', hex, bg: 'background', ...checkColorContrast(hex, DARK_COLORS.background) }).toMatchObject({ passes: true });
+    }
+    for (const hex of CHART_ACCENTS_LIGHT) {
+      expect({ theme: 'light', hex, bg: 'card', ...checkColorContrast(hex, LIGHT_COLORS.card) }).toMatchObject({ passes: true });
+      expect({ theme: 'light', hex, bg: 'background', ...checkColorContrast(hex, LIGHT_COLORS.background) }).toMatchObject({ passes: true });
     }
   });
 

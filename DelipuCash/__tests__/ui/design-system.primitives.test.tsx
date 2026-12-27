@@ -1,6 +1,7 @@
 import React from 'react';
 import { Dimensions, Keyboard, Platform, Text, View } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
+import * as Reanimated from 'react-native-reanimated';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { FormInput } from '@/components/FormInput';
 import { Checkbox } from '@/components/Checkbox';
@@ -21,6 +22,8 @@ import { MoMoProcessingStatus } from '@/components/payment/MoMoProcessingStatus'
 import { SearchOverlay } from '@/components/cards/SearchOverlay';
 import { LeaderboardCard } from '@/components/cards/LeaderboardCard';
 import { VideoFeedSkeleton } from '@/components/video/VideoFeedSkeleton';
+import { RecordingTimer } from '@/components/livestream/RecordingTimer';
+import { StreakCounter } from '@/components/feed/GamificationComponents';
 import { OTPVerificationModal } from '@/components/profile/OTPVerificationModal';
 import { VideoCard } from '@/components/cards/VideoCard';
 import { makeVideo } from '@/__tests__/fixtures/video.factory';
@@ -652,5 +655,85 @@ describe('Design System Primitives', () => {
     const group = getByTestId('video-skeleton');
     expect(group.props.accessibilityRole).toBe('progressbar');
     expect(group.props.accessibilityState).toMatchObject({ busy: true });
+  });
+
+  it('RecordingTimer renders time, hides when stopped, cancels animation, and skips withRepeat under reduceMotion', () => {
+    const rmSpy = jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(false);
+    const repeatSpy = jest.spyOn(Reanimated, 'withRepeat');
+    const cancelSpy = jest.spyOn(Reanimated, 'cancelAnimation');
+
+    const { getByText, queryByText, rerender, unmount } = renderWithProviders(
+      <RecordingTimer currentTime={65} maxDuration={300} isRecording />,
+    );
+    expect(getByText('REC')).toBeOnTheScreen();
+    expect(getByText('1:05')).toBeOnTheScreen();
+    expect(getByText('5:00')).toBeOnTheScreen();
+    expect(repeatSpy).toHaveBeenCalledTimes(1);
+
+    repeatSpy.mockClear();
+    cancelSpy.mockClear();
+    rmSpy.mockReturnValue(true);
+    rerender(<RecordingTimer currentTime={125} maxDuration={300} isRecording />);
+    expect(getByText('2:05')).toBeOnTheScreen();
+    expect(repeatSpy).not.toHaveBeenCalled();
+    expect(cancelSpy).toHaveBeenCalled();
+
+    cancelSpy.mockClear();
+    rmSpy.mockReturnValue(false);
+    rerender(<RecordingTimer currentTime={126} maxDuration={300} isRecording />);
+    expect(repeatSpy).toHaveBeenCalledTimes(1);
+
+    cancelSpy.mockClear();
+    rerender(<RecordingTimer currentTime={126} maxDuration={300} isRecording={false} />);
+    expect(queryByText('REC')).toBeNull();
+    expect(queryByText('2:05')).toBeNull();
+    expect(queryByText('5:00')).toBeNull();
+    expect(cancelSpy).toHaveBeenCalled();
+
+    cancelSpy.mockClear();
+    unmount();
+    expect(cancelSpy).toHaveBeenCalled();
+  });
+
+  it('StreakCounter guards withRepeat on active, streak > 0, and reduceMotion and cancels on cleanup', () => {
+    const rmSpy = jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(false);
+    const repeatSpy = jest.spyOn(Reanimated, 'withRepeat');
+    const cancelSpy = jest.spyOn(Reanimated, 'cancelAnimation');
+
+    const { getByLabelText, rerender, unmount } = renderWithProviders(
+      <StreakCounter streak={7} isActiveToday />,
+    );
+    expect(getByLabelText('7 day streak, active today')).toBeOnTheScreen();
+    expect(repeatSpy).toHaveBeenCalledTimes(2);
+
+    repeatSpy.mockClear();
+    cancelSpy.mockClear();
+    rerender(<StreakCounter streak={7} isActiveToday={false} />);
+    expect(getByLabelText('7 day streak, not active today')).toBeOnTheScreen();
+    expect(repeatSpy).not.toHaveBeenCalled();
+    expect(cancelSpy).toHaveBeenCalled();
+
+    repeatSpy.mockClear();
+    cancelSpy.mockClear();
+    rerender(<StreakCounter streak={0} isActiveToday />);
+    expect(repeatSpy).not.toHaveBeenCalled();
+    expect(cancelSpy).toHaveBeenCalled();
+
+    repeatSpy.mockClear();
+    cancelSpy.mockClear();
+    rmSpy.mockReturnValue(true);
+    rerender(<StreakCounter streak={3} isActiveToday />);
+    expect(getByLabelText('3 day streak, active today')).toBeOnTheScreen();
+    expect(repeatSpy).not.toHaveBeenCalled();
+    expect(cancelSpy).toHaveBeenCalled();
+
+    cancelSpy.mockClear();
+    rmSpy.mockReturnValue(false);
+    rerender(<StreakCounter streak={4} isActiveToday />);
+    expect(repeatSpy).toHaveBeenCalledTimes(2);
+
+    cancelSpy.mockClear();
+    unmount();
+    expect(cancelSpy).toHaveBeenCalled();
   });
 });

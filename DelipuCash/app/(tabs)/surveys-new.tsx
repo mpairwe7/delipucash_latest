@@ -79,7 +79,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react-native";
-import React, { useCallback, useMemo, useState, useRef, useEffect, memo } from "react";
+import React, { useCallback, useMemo, useState, useRef, memo } from "react";
 import {
   Alert,
   Animated,
@@ -92,9 +92,9 @@ import {
   Text,
   TouchableOpacity,
   View,
-  AccessibilityInfo,
   Pressable,
 } from "react-native";
+import { useReducedMotion } from "@/utils/accessibility";
 import { useSharedValue, withTiming } from "react-native-reanimated";
 import { X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -311,15 +311,7 @@ export default function SurveysScreen(): React.ReactElement {
   const recordAdClick = useRecordAdClick();
   const recordAdImpression = useRecordAdImpression();
 
-  // Reduced motion preference — declared before handlers that reference it
-  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
-
-  // Check reduced motion preference (WCAG 2.3.3)
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setPrefersReducedMotion);
-    const listener = AccessibilityInfo.addEventListener('reduceMotionChanged', setPrefersReducedMotion);
-    return () => listener.remove();
-  }, []);
+  const prefersReducedMotion = useReducedMotion();
 
   // Track dismissed ads for non-intrusive UX
   const [dismissedAdKeys, setDismissedAdKeys] = useState<Set<string>>(new Set());

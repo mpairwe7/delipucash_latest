@@ -25,6 +25,7 @@ import * as ScreenOrientation from 'expo-screen-orientation';
 import { router, Href } from 'expo-router';
 import { CameraView } from 'expo-camera';
 import { useTheme, SPACING, TYPOGRAPHY, RADIUS, withAlpha } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { useCamera } from '@/hooks/useCamera';
 import {
   MAX_UPLOAD_SIZE_FREE,
@@ -96,6 +97,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   onUpgradeRequired,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const { hasVideoPremium, maxRecordingDuration } = useVideoPremiumAccess();
   const userId = useAuthStore(state => state.auth?.user?.id) ?? null;
 
@@ -836,7 +838,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     return (
       <Modal
         visible={visible}
-        animationType="slide"
+        animationType={reduceMotion ? 'none' : 'slide'}
         presentationStyle="fullScreen"
         onRequestClose={handleClose}
         statusBarTranslucent

@@ -21,6 +21,10 @@ Automated regression tests in `__tests__/ui/design-system.tokens.test.ts` guaran
 - `0` `useNativeDriver: false` animations
 - `0` `allowFontScaling={false}` overrides
 - `0` legacy `Animated.loop(` calls
+- `0` raw `AccessibilityInfo.isReduceMotionEnabled` / `isScreenReaderEnabled` / `addEventListener('reduceMotionChanged' | 'screenReaderChanged')` listeners (use `@/utils/accessibility` hooks)
+- `0` hardcoded `animationType="slide" | "fade"` string literals (guard with `useReducedMotion() ? 'none' : ...`)
+- `0` imports from deprecated `@/constants/theme`
+- `0` `withRepeat(` files missing `cancelAnimation` or `useReducedMotion` (file-level check on comment-stripped source)
 
 ## Theme Mode (`system | light | dark`)
 

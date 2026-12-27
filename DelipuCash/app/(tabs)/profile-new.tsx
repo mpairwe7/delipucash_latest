@@ -81,6 +81,7 @@ import {
 
 // Components
 import { NotificationBell, SectionHeader } from '@/components';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   ProfileUserCard,
   QuickActionsGrid,
@@ -634,6 +635,7 @@ const SignOutSection = memo(function SignOutSection({ onSignOut, colors }: SignO
 
 export default function ProfileScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const { colors, style: statusBarStyle, isDark } = useStatusBar(); // Focus-aware status bar management
   const layout = useResponsiveLayout();
   const themeMode = useThemeStore(s => s.themeMode);
@@ -1594,7 +1596,7 @@ export default function ProfileScreen(): React.ReactElement {
       <Modal
         visible={showDisable2FAPrompt}
         transparent
-        animationType="fade"
+        animationType={reduceMotion ? "none" : "fade"}
         onRequestClose={() => {
           if (!updateTwoFactorMutation.isPending) {
             setShowDisable2FAPrompt(false);

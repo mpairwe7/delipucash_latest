@@ -58,6 +58,7 @@ import {
 } from 'lucide-react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useTheme, SPACING, TYPOGRAPHY, RADIUS, BORDER_WIDTH, SHADOWS, withAlpha } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { validateBuilderSurvey } from '@/utils/surveyBuilderValidation';
 import { useCreateSurvey } from '@/services/hooks';
 import { UploadSurvey } from '@/types';
@@ -102,6 +103,7 @@ interface SurveyFormProps {
 
 const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithImport }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
   const createSurveyMutation = useCreateSurvey();
   const { data: user } = useUser();
@@ -1071,7 +1073,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
       {/* Preview Modal — uses DevicePreviewFrame for realistic mobile preview */}
       <Modal
         visible={showPreviewModal}
-        animationType="slide"
+        animationType={reduceMotion ? "none" : "slide"}
         transparent
         onRequestClose={() => setShowPreviewModal(false)}
       >

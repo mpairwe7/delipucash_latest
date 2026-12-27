@@ -59,6 +59,7 @@ import {
   useTheme,
   withAlpha,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 
 // ============================================================================
 // TYPES
@@ -173,6 +174,7 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
   onSettingsChange,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
   // State
   const [copied, setCopied] = useState(false);
@@ -269,7 +271,7 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
   return (
     <Modal
       visible={visible}
-      animationType="slide"
+      animationType={reduceMotion ? 'none' : 'slide'}
       presentationStyle="pageSheet"
       onRequestClose={onClose}
     >

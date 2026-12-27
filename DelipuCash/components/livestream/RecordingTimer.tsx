@@ -3,8 +3,8 @@ import {
   View,
   Text,
   StyleSheet,
-  Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   cancelAnimation,
   useAnimatedStyle,
@@ -13,7 +13,7 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
-import { SPACING, RADIUS, Z_INDEX } from '@/utils/theme';
+import { DARK_COLORS, SPACING, RADIUS, TYPOGRAPHY, Z_INDEX } from '@/utils/theme';
 import { formatDuration } from '@/utils/video-utils';
 import { useReducedMotion } from '@/utils/accessibility';
 import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
@@ -34,6 +34,7 @@ export const RecordingTimer = memo<RecordingTimerProps>(({
   style,
 }) => {
   const reduceMotion = useReducedMotion();
+  const insets = useSafeAreaInsets();
   const { responsiveValue } = useResponsiveLayout();
   const pulse = useSharedValue(1);
 
@@ -67,7 +68,7 @@ export const RecordingTimer = memo<RecordingTimerProps>(({
   const containerPadding = responsiveValue(8, 12, 16);
 
   return (
-    <View style={[styles.container, { paddingHorizontal: containerPadding }, style]}>
+    <View style={[styles.container, { top: insets.top + 56, paddingHorizontal: containerPadding }, style]}>
       <View style={styles.indicatorContainer}>
         <Animated.View
           style={[
@@ -101,9 +102,8 @@ RecordingTimer.displayName = 'RecordingTimer';
 const styles = StyleSheet.create({
   container: {
     position: 'absolute',
-    top: Platform.OS === 'ios' ? 110 : 90,
     alignSelf: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    backgroundColor: 'rgba(0, 0, 0, 0.82)',
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.full,
     flexDirection: 'row',
@@ -116,32 +116,30 @@ const styles = StyleSheet.create({
     marginRight: SPACING.sm,
   },
   recordingDot: {
-    backgroundColor: '#FF3B30',
+    backgroundColor: DARK_COLORS.error,
     marginRight: SPACING.xs,
   },
   recText: {
-    color: '#FF3B30',
-    fontWeight: 'bold',
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif-medium',
+    color: DARK_COLORS.error,
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
   },
   timeContainer: {
     flexDirection: 'row',
     alignItems: 'center',
   },
   currentTime: {
-    color: 'white',
-    fontWeight: 'bold',
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif-medium',
+    color: '#FFFFFF',
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontVariant: ['tabular-nums'],
   },
   separator: {
-    color: 'rgba(255, 255, 255, 0.6)',
+    color: '#D4D4DC',
     marginHorizontal: SPACING.xxs,
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
   },
   maxTime: {
-    color: 'rgba(255, 255, 255, 0.6)',
-    fontFamily: Platform.OS === 'ios' ? 'System' : 'sans-serif',
+    color: '#D4D4DC',
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontVariant: ['tabular-nums'],
   },
 });

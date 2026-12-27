@@ -5,7 +5,7 @@
  * Remove this screen before production deployment.
  */
 
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useMemo } from "react";
 import {
   View,
   Text,
@@ -94,7 +94,7 @@ export default function ApiTestScreen() {
     }
   }, [customEmail, customPassword]);
 
-  const styles = createStyles(colors);
+  const styles = useMemo(() => createStyles(colors), [colors]);
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>

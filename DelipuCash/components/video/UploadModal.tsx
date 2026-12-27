@@ -49,6 +49,7 @@ import {
   withAlpha,
   ICON_SIZE,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   MAX_UPLOAD_SIZE_FREE,
   MAX_UPLOAD_SIZE_PREMIUM,
@@ -143,6 +144,7 @@ function UploadModalComponent({
   testID,
 }: UploadModalProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const { style: statusBarStyle } = useStatusBar();
   const insets = useSafeAreaInsets();
   const { hasVideoPremium, maxUploadSize } = useVideoPremiumAccess();
@@ -646,7 +648,7 @@ function UploadModalComponent({
   return (
     <Modal
       visible={visible}
-      animationType="slide"
+      animationType={reduceMotion ? 'none' : 'slide'}
       presentationStyle="pageSheet"
       onRequestClose={handleClose}
       testID={testID}

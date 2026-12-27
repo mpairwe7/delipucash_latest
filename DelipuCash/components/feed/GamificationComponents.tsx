@@ -24,6 +24,7 @@ import {
   Pressable,
 } from "react-native";
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withSpring,
@@ -86,32 +87,35 @@ function StreakCounterComponent({
   const flameRotation = useSharedValue(0);
 
   useEffect(() => {
-    if (reduceMotion) {
-      // Reset to static values when reduce motion is enabled
+    if (reduceMotion || !isActiveToday || streak <= 0) {
+      cancelAnimation(flameScale);
+      cancelAnimation(flameRotation);
       flameScale.value = 1;
       flameRotation.value = 0;
       return;
     }
 
-    if (isActiveToday && streak > 0) {
-      // Subtle flame animation
-      flameScale.value = withRepeat(
-        withSequence(
-          withTiming(1.1, { duration: 800 }),
-          withTiming(1, { duration: 800 })
-        ),
-        -1,
-        true
-      );
-      flameRotation.value = withRepeat(
-        withSequence(
-          withTiming(3, { duration: 600 }),
-          withTiming(-3, { duration: 600 })
-        ),
-        -1,
-        true
-      );
-    }
+    flameScale.value = withRepeat(
+      withSequence(
+        withTiming(1.1, { duration: 800 }),
+        withTiming(1, { duration: 800 })
+      ),
+      -1,
+      true
+    );
+    flameRotation.value = withRepeat(
+      withSequence(
+        withTiming(3, { duration: 600 }),
+        withTiming(-3, { duration: 600 })
+      ),
+      -1,
+      true
+    );
+
+    return () => {
+      cancelAnimation(flameScale);
+      cancelAnimation(flameRotation);
+    };
   }, [isActiveToday, streak, flameScale, flameRotation, reduceMotion]);
 
   const animatedFlameStyle = useAnimatedStyle(() => ({

@@ -24,10 +24,10 @@ import {
   Animated,
   KeyboardAvoidingView,
   useWindowDimensions,
-  AccessibilityInfo,
   ActivityIndicator,
   Alert,
 } from 'react-native';
+import { useReducedMotion } from '@/utils/accessibility';
 import { StatusBar } from 'expo-status-bar';
 import * as Haptics from '@/utils/haptics';
 import { useRouter, useLocalSearchParams, Href } from 'expo-router';
@@ -167,21 +167,11 @@ const CreateSurveyScreen: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabKey>(
     params.mode === 'conversational' ? 'ai' : params.mode === 'import' ? 'import' : 'build'
   );
-  const [isReducedMotion, setIsReducedMotion] = useState(false);
+  const isReducedMotion = useReducedMotion();
 
   // Animation refs
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(30)).current;
-
-  // Check for reduced motion preference (accessibility)
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setIsReducedMotion);
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setIsReducedMotion
-    );
-    return () => subscription.remove();
-  }, []);
 
   // Hydrate the builder from a creation-entry param (template / import), once.
   // The builder store is global, so loading here is reflected by SurveyForm

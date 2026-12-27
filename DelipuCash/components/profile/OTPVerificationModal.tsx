@@ -592,7 +592,7 @@ export function OTPVerificationModal({
     <Modal
       visible={visible}
       transparent
-      animationType="fade"
+      animationType={reduceMotion ? 'none' : 'fade'}
       onRequestClose={handleClose}
       statusBarTranslucent
       navigationBarTranslucent

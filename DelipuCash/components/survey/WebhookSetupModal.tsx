@@ -37,6 +37,7 @@ import {
 } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
 import { SPACING, RADIUS, TYPOGRAPHY, SHADOWS, useTheme, withAlpha } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   useSurveyWebhooks,
   useCreateWebhook,
@@ -72,6 +73,7 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
   surveyId,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
   // Data
   const { data: webhooks = [], isLoading } = useSurveyWebhooks(surveyId);
@@ -176,7 +178,7 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
   // ── Render ────────────────────────────────────────────────────────
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+    <Modal visible={visible} animationType={reduceMotion ? "none" : "slide"} presentationStyle="pageSheet" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         {/* Header */}
         <View style={[styles.header, { borderBottomColor: colors.border }]}>

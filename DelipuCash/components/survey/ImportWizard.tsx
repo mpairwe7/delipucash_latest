@@ -66,6 +66,7 @@ import {
   useTheme,
   withAlpha,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   autoMapColumns,
   isHighConfidence,
@@ -216,6 +217,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
   useServerParsing = true,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const [step, setStep] = useState<ImportStep>('select');
   const [selectedFileType, setSelectedFileType] = useState<ImportFileType | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -1029,7 +1031,7 @@ export const ImportWizard: React.FC<ImportWizardProps> = ({
   return (
     <Modal
       visible={visible}
-      animationType="slide"
+      animationType={reduceMotion ? 'none' : 'slide'}
       presentationStyle="pageSheet"
       onRequestClose={handleClose}
       statusBarTranslucent

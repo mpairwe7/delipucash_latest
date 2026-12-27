@@ -15,11 +15,11 @@ import {
   Platform,
   ActivityIndicator,
   Pressable,
-  AccessibilityInfo,
   AppState,
   AppStateStatus,
   Linking,
 } from 'react-native';
+import { useScreenReader } from '@/utils/accessibility';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -196,7 +196,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [isScreenReaderEnabled, setIsScreenReaderEnabled] = useState(false);
+  const isScreenReaderEnabled = useScreenReader();
 
   // ========== REFS ==========
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -235,24 +235,12 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
 
   // ========== EFFECTS ==========
 
-  // Track mounted state — guards async setState (thumbnail/screen-reader resolves)
+  // Track mounted state — guards async thumbnail resolves
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
     };
-  }, []);
-
-  // Check for screen reader
-  useEffect(() => {
-    AccessibilityInfo.isScreenReaderEnabled().then((enabled) => {
-      if (isMountedRef.current) setIsScreenReaderEnabled(enabled);
-    });
-    const subscription = AccessibilityInfo.addEventListener(
-      'screenReaderChanged',
-      setIsScreenReaderEnabled
-    );
-    return () => subscription.remove();
   }, []);
 
   // Load thumbnail

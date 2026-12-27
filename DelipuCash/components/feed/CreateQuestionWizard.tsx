@@ -66,6 +66,7 @@ import {
   COMPONENT_SIZE,
   withAlpha,
 } from "@/utils/theme";
+import { useReducedMotion } from "@/utils/accessibility";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import * as Haptics from "@/utils/haptics";
 
@@ -689,6 +690,7 @@ function CreateQuestionWizardComponent({
   isSubmitting = false,
 }: CreateQuestionWizardProps): React.ReactElement | null {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const [currentStep, setCurrentStep] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -843,7 +845,7 @@ function CreateQuestionWizardComponent({
   return (
     <Modal
       visible={visible}
-      animationType="slide"
+      animationType={reduceMotion ? "none" : "slide"}
       presentationStyle="formSheet"
       onRequestClose={handleClose}
     >

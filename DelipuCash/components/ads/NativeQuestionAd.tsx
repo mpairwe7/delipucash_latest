@@ -38,7 +38,6 @@ import {
   Pressable,
   Platform,
   Linking,
-  AccessibilityInfo,
 } from 'react-native';
 import Animated, {
   FadeInDown,
@@ -141,15 +140,6 @@ const NativeQuestionAdComponent: React.FC<NativeQuestionAdProps> = ({
   // Animations
   const scale = useSharedValue(1);
   const menuOpacity = useSharedValue(0);
-
-  // Check for screen reader (for future accessibility features)
-  useEffect(() => {
-    const subscription = AccessibilityInfo.addEventListener(
-      'screenReaderChanged',
-      () => {} // Placeholder for future accessibility handling
-    );
-    return () => subscription.remove();
-  }, []);
 
   // Report impression on mount
   useEffect(() => {

@@ -23,6 +23,7 @@ import {
   TYPOGRAPHY,
   useTheme,
 } from "@/utils/theme";
+import { useReducedMotion } from "@/utils/accessibility";
 import { triggerHaptic } from "@/utils/quiz-utils";
 import { useCreateRewardQuestion } from "@/services/hooks";
 import useUser from "@/utils/useUser";
@@ -37,6 +38,7 @@ export function UploadRewardQuestionModal({
   onClose,
 }: UploadRewardQuestionModalProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const { data: user } = useUser();
   const createQuestion = useCreateRewardQuestion();
   const { showToast } = useToast();
@@ -204,7 +206,7 @@ export function UploadRewardQuestionModal({
   return (
     <Modal
       visible={visible}
-      animationType="slide"
+      animationType={reduceMotion ? "none" : "slide"}
       presentationStyle="pageSheet"
       onRequestClose={handleClose}
     >

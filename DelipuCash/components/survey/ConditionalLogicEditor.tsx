@@ -33,6 +33,7 @@ import {
   Check,
 } from 'lucide-react-native';
 import { useTheme, SPACING, TYPOGRAPHY, RADIUS, SHADOWS, withAlpha } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import type {
   ConditionalLogicConfig,
   ConditionalRule,
@@ -77,6 +78,7 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   visible,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const scrollViewRef = useRef<ScrollView>(null);
 
   // Local editing state
@@ -302,7 +304,7 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   return (
     <Modal
       visible={visible}
-      animationType="slide"
+      animationType={reduceMotion ? 'none' : 'slide'}
       transparent
       onRequestClose={onClose}
     >

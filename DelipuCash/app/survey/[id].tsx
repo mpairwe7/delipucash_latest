@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Animated,
@@ -17,6 +16,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
+import { useReducedMotion } from "@/utils/accessibility";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import { router, useLocalSearchParams } from "expo-router";
@@ -250,7 +250,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const [showDropdownModal, setShowDropdownModal] = useState(false);
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showTimePicker, setShowTimePicker] = useState(false);
-  const [isReducedMotion, setIsReducedMotion] = useState(false);
+  const isReducedMotion = useReducedMotion();
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [isFileUploading, setIsFileUploading] = useState(false);
   
@@ -282,16 +282,6 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Check for reduced motion preference (accessibility - WCAG 2.1)
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setIsReducedMotion);
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setIsReducedMotion
-    );
-    return () => subscription.remove();
   }, []);
 
   // Keyboard visibility handling for scroll accessibility
@@ -785,7 +775,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
               <ChevronDown size={20} color={colors.textMuted} />
             </TouchableOpacity>
 
-            <Modal visible={showDropdownModal} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent>
+            <Modal visible={showDropdownModal} transparent animationType={isReducedMotion ? "none" : "fade"} statusBarTranslucent navigationBarTranslucent>
               <TouchableOpacity
                 style={[styles.dropdownOverlay, { backgroundColor: colors.backdrop }]}
                 activeOpacity={1}

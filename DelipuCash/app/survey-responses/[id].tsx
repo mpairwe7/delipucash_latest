@@ -63,6 +63,7 @@ import {
   X,
 } from 'lucide-react-native';
 import { PrimaryButton } from '@/components';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   BarChart,
   BooleanChart,
@@ -131,6 +132,7 @@ const getResponsiveValue = <T,>(
 
 const SurveyResponsesScreen = (): React.ReactElement => {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const { colors, statusBarStyle } = useTheme();
   const { auth } = useAuth();
   const { id } = useLocalSearchParams<{ id?: string }>();
@@ -1083,7 +1085,7 @@ const SurveyResponsesScreen = (): React.ReactElement => {
     <Modal
       visible={showExportModal}
       transparent
-      animationType="fade"
+      animationType={reduceMotion ? 'none' : 'fade'}
       onRequestClose={() => setShowExportModal(false)}
       accessibilityViewIsModal
       accessibilityLabel="Export options dialog"

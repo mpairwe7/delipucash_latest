@@ -39,11 +39,11 @@ import {
   useWindowDimensions,
   ViewToken,
   RefreshControl,
-  AccessibilityInfo,
   Text,
   ActivityIndicator,
   Platform,
 } from 'react-native';
+import { useReducedMotion, useScreenReader } from '@/utils/accessibility';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -205,8 +205,8 @@ function VerticalVideoFeedComponent({
 
   // Local state
   const [isInitialized, setIsInitialized] = useState(false);
-  const [screenReaderEnabled, setScreenReaderEnabled] = useState(false);
-  const [reducedMotionEnabled, setReducedMotionEnabled] = useState(false);
+  const screenReaderEnabled = useScreenReader();
+  const reducedMotionEnabled = useReducedMotion();
 
   // Animation values
   const feedOpacity = useSharedValue(1);
@@ -253,34 +253,6 @@ function VerticalVideoFeedComponent({
       }
     }
   }, [videos, setVideos, isInitialized, initialIndex, setActiveVideo]);
-
-  // Check for screen reader
-  useEffect(() => {
-    const checkScreenReader = async () => {
-      const enabled = await AccessibilityInfo.isScreenReaderEnabled();
-      setScreenReaderEnabled(enabled);
-    };
-    checkScreenReader();
-
-    const subscription = AccessibilityInfo.addEventListener(
-      'screenReaderChanged',
-      setScreenReaderEnabled
-    );
-    return () => subscription.remove();
-  }, []);
-
-  // 2026: WCAG 2.2 AAA - Detect reduced motion preference
-  useEffect(() => {
-    const checkMotion = async () => {
-      const isReduceMotion = await AccessibilityInfo.isReduceMotionEnabled();
-      setReducedMotionEnabled(isReduceMotion);
-    };
-    checkMotion();
-    const listener = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
-      setReducedMotionEnabled(enabled);
-    });
-    return () => listener.remove();
-  }, []);
 
   // Preloading is no longer "marked" here speculatively — each VideoFeedItem
   // attaches its source when computeShouldLoad puts it inside the load window,

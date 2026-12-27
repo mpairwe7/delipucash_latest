@@ -41,6 +41,7 @@ import {
   withAlpha,
   BORDER_WIDTH,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { formatCurrency } from '@/services';
 import { triggerHaptic } from '@/utils/quiz-utils';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -79,6 +80,7 @@ export const SessionClosedModal: React.FC<SessionClosedModalProps> = ({
   remainingQuestions = 0,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
 
@@ -142,7 +144,7 @@ export const SessionClosedModal: React.FC<SessionClosedModalProps> = ({
   }, [onRedeem]);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" statusBarTranslucent navigationBarTranslucent>
+    <Modal visible={visible} transparent animationType={reduceMotion ? "none" : "fade"} statusBarTranslucent navigationBarTranslucent>
       <BlurView intensity={70} style={StyleSheet.absoluteFill}>
         <View
           style={[
@@ -155,7 +157,7 @@ export const SessionClosedModal: React.FC<SessionClosedModalProps> = ({
           ]}
         >
           <Animated.View
-            entering={SlideInDown.duration(400)}
+            entering={reduceMotion ? undefined : SlideInDown.duration(400)}
             style={StyleSheet.absoluteFill}
           >
             <ScrollView

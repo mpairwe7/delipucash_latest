@@ -15,8 +15,23 @@ import {
   RADIUS,
   useTheme,
   withAlpha,
+  type ThemeColors,
 } from '@/utils/theme';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+
+export const CHART_ACCENTS_DARK = ['#C084FC', '#2DD4BF', '#FB923C', '#38BDF8', '#F472B6'] as const;
+export const CHART_ACCENTS_LIGHT = ['#7E22CE', '#0F766E', '#C2410C', '#0369A1', '#BE185D'] as const;
+
+function getChartSeriesColors(colors: ThemeColors, isDark: boolean): string[] {
+  return [
+    colors.primaryAccent,
+    colors.success,
+    colors.warning,
+    colors.info,
+    colors.error,
+    ...(isDark ? CHART_ACCENTS_DARK : CHART_ACCENTS_LIGHT),
+  ];
+}
 
 // ============================================================================
 // BAR CHART
@@ -47,7 +62,7 @@ export const BarChart: React.FC<BarChartProps> = ({
   height = 200,
   horizontal = false,
 }) => {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const { width: screenWidth } = useResponsiveLayout();
 
   if (!data || data.length === 0) {
@@ -64,18 +79,7 @@ export const BarChart: React.FC<BarChartProps> = ({
   const maxValue = Math.max(...displayData.map((d) => d.value), 1);
   const total = displayData.reduce((sum, d) => sum + d.value, 0);
 
-  const defaultColors = [
-    colors.primary,
-    colors.success,
-    colors.warning,
-    colors.info,
-    colors.error,
-    '#9B59B6',
-    '#1ABC9C',
-    '#E67E22',
-    '#3498DB',
-    '#E91E63',
-  ];
+  const defaultColors = getChartSeriesColors(colors, isDark);
 
   if (horizontal) {
     return (
@@ -204,7 +208,7 @@ export const PieChart: React.FC<PieChartProps> = ({
   showLegend = true,
   centerText,
 }) => {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
 
   if (!data || data.length === 0) {
     return (
@@ -217,16 +221,7 @@ export const PieChart: React.FC<PieChartProps> = ({
   }
 
   const total = data.reduce((sum, d) => sum + d.value, 0);
-  const defaultColors = [
-    colors.primary,
-    colors.success,
-    colors.warning,
-    colors.info,
-    colors.error,
-    '#9B59B6',
-    '#1ABC9C',
-    '#E67E22',
-  ];
+  const defaultColors = getChartSeriesColors(colors, isDark);
 
   // Calculate segments
   let cumulativePercentage = 0;
@@ -796,6 +791,7 @@ const styles = StyleSheet.create({
   centerTextValue: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.xl,
+    fontVariant: ['tabular-nums'],
   },
   legendContainer: {
     flex: 1,
@@ -819,6 +815,7 @@ const styles = StyleSheet.create({
   legendValue: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ['tabular-nums'],
   },
 
   // Rating Display
@@ -833,6 +830,7 @@ const styles = StyleSheet.create({
   ratingAverage: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize['3xl'],
+    fontVariant: ['tabular-nums'],
   },
   starsContainer: {
     flexDirection: 'row',
@@ -874,6 +872,7 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.xs,
     textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
 
   // Boolean Chart
@@ -913,6 +912,7 @@ const styles = StyleSheet.create({
   booleanLabelText: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ['tabular-nums'],
   },
 
   // Mini Line Chart
@@ -993,6 +993,7 @@ const styles = StyleSheet.create({
   statCardTrend: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.xs,
+    fontVariant: ['tabular-nums'],
   },
 
   // Word Cloud
@@ -1016,6 +1017,7 @@ const styles = StyleSheet.create({
   wordCount: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.xs,
+    fontVariant: ['tabular-nums'],
   },
 });
 

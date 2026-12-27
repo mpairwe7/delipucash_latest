@@ -35,6 +35,7 @@ import {
   withAlpha,
   COMPONENT_SIZE,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 
 interface Props {
   visible: boolean;
@@ -47,6 +48,7 @@ interface Props {
 
 export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabled }: Props) {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
   const { showToast } = useToast();
 
@@ -109,7 +111,7 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
     <Modal
       visible={visible}
       transparent
-      animationType="slide"
+      animationType={reduceMotion ? 'none' : 'slide'}
       onRequestClose={onClose}
       statusBarTranslucent
     >

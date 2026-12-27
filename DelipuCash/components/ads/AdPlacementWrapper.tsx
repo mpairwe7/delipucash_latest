@@ -45,6 +45,7 @@ import AnimatedLib, {
   SlideInDown,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useReducedMotion } from '@/utils/accessibility';
 import type { Ad } from '../../types';
 import { BannerAd, NativeAd, FeaturedAd, CompactAd, SmartAd } from './AdComponent';
 import VideoAdComponent from './VideoAdComponent';
@@ -258,6 +259,7 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
   showCloseButton = true,
 }) => {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [canSkip, setCanSkip] = useState(false);
   const [countdown, setCountdown] = useState(skipAfterSeconds);
@@ -300,7 +302,7 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
   return (
     <Modal
       visible={visible}
-      animationType="fade"
+      animationType={reduceMotion ? 'none' : 'fade'}
       transparent
       statusBarTranslucent
       navigationBarTranslucent
@@ -309,8 +311,8 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
       <View style={styles.interstitialOverlay}>
         <AnimatedLib.View
           style={styles.interstitialContainer}
-          entering={SlideInUp.duration(400).springify()}
-          exiting={SlideOutDown.duration(300)}
+          entering={reduceMotion ? undefined : SlideInUp.duration(400).springify()}
+          exiting={reduceMotion ? undefined : SlideOutDown.duration(300)}
         >
           {/* Ad Content */}
           <View style={[styles.interstitialContent, { paddingTop: insets.top }]}>
@@ -389,10 +391,17 @@ const StickyBannerComponent: React.FC<StickyBannerProps> = memo(({
   style,
 }) => {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const [isVisible, setIsVisible] = useState(true);
   const slideAnim = useRef(new Animated.Value(0)).current;
 
   const handleDismiss = useCallback(() => {
+    if (reduceMotion) {
+      slideAnim.setValue(0);
+      setIsVisible(false);
+      onDismiss?.(ad);
+      return;
+    }
     Animated.timing(slideAnim, {
       toValue: 0,
       duration: 300,
@@ -401,25 +410,27 @@ const StickyBannerComponent: React.FC<StickyBannerProps> = memo(({
       setIsVisible(false);
       onDismiss?.(ad);
     });
-  }, [ad, onDismiss, slideAnim]);
+  }, [ad, onDismiss, slideAnim, reduceMotion]);
 
   useEffect(() => {
-    // Slide in animation
-    Animated.spring(slideAnim, {
-      toValue: 1,
-      useNativeDriver: true,
-      tension: 50,
-      friction: 8,
-    }).start();
+    if (reduceMotion) {
+      slideAnim.setValue(1);
+    } else {
+      Animated.spring(slideAnim, {
+        toValue: 1,
+        useNativeDriver: true,
+        tension: 50,
+        friction: 8,
+      }).start();
+    }
 
-    // Auto-hide logic
     if (autoHideAfter) {
       const timer = setTimeout(() => {
         handleDismiss();
       }, autoHideAfter);
       return () => clearTimeout(timer);
     }
-  }, [autoHideAfter, handleDismiss, slideAnim]);
+  }, [autoHideAfter, handleDismiss, slideAnim, reduceMotion]);
 
   if (!isVisible) return null;
 

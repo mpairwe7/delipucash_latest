@@ -22,8 +22,8 @@ import {
   TextInput,
   Modal,
   ScrollView,
-  AccessibilityInfo,
 } from 'react-native';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   Search,
   X,
@@ -100,16 +100,7 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [previewTemplate, setPreviewTemplate] = useState<SurveyTemplate | null>(null);
-  const [reducedMotion, setReducedMotion] = React.useState(false);
-
-  React.useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReducedMotion);
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReducedMotion
-    );
-    return () => subscription.remove();
-  }, []);
+  const reducedMotion = useReducedMotion();
 
   // Filter templates based on search and category
   const filteredTemplates = useMemo(() => {

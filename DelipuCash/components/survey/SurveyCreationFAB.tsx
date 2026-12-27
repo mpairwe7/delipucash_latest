@@ -21,9 +21,9 @@ import {
   StyleSheet,
   TouchableOpacity,
   Pressable,
-  AccessibilityInfo,
   AccessibilityActionEvent,
 } from 'react-native';
+import { useReducedMotion } from '@/utils/accessibility';
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -153,7 +153,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
 }) => {
   const { colors, isDark } = useTheme();
   const [isExpanded, setIsExpanded] = useState(false);
-  const [reduceMotion, setReduceMotion] = useState(false);
+  const reduceMotion = useReducedMotion();
   const longPressTriggeredRef = useRef(false);
 
   // Shared values (UI thread)
@@ -168,16 +168,6 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
   const optionProgress2 = useSharedValue(0);
   const optionProgress3 = useSharedValue(0);
   const optionAnimations = [optionProgress0, optionProgress1, optionProgress2, optionProgress3];
-
-  // Check reduced motion preference
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    const listener = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      setReduceMotion
-    );
-    return () => listener.remove();
-  }, []);
 
   // Sync React state → shared value for animated style
   useEffect(() => {

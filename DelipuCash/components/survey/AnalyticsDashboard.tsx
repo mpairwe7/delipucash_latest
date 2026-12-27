@@ -48,6 +48,7 @@ import {
   useTheme,
   withAlpha,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { AnalyticsDashboardSkeleton } from './SurveySkeletons';
 import type { QuestionAggregate, SurveyAnalytics } from '@/store/SurveyResponseUIStore';
 
@@ -377,6 +378,7 @@ const ExportModal: React.FC<{
   onExport: (format: 'csv' | 'json' | 'pdf') => Promise<void>;
 }> = ({ visible, onClose, onExport }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const [exporting, setExporting] = useState<'csv' | 'json' | 'pdf' | null>(null);
 
   const handleExport = async (format: 'csv' | 'json' | 'pdf') => {
@@ -401,7 +403,7 @@ const ExportModal: React.FC<{
   return (
     <Modal
       visible={visible}
-      animationType="fade"
+      animationType={reduceMotion ? 'none' : 'fade'}
       transparent
       onRequestClose={onClose}
     >

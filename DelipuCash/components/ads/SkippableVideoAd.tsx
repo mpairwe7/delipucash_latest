@@ -42,9 +42,9 @@ import {
   useWindowDimensions,
   ActivityIndicator,
   Image,
-  AccessibilityInfo,
   Linking,
 } from 'react-native';
+import { useScreenReader } from '@/utils/accessibility';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
@@ -171,7 +171,7 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
   const [canSkip, setCanSkip] = useState(false);
   const [skipCountdown, setSkipCountdown] = useState(skipAfterSeconds);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [isScreenReaderEnabled, setIsScreenReaderEnabled] = useState(false);
+  const isScreenReaderEnabled = useScreenReader();
   const [hasCompleted, setHasCompleted] = useState(false);
 
   // ========== REFS ==========
@@ -203,16 +203,6 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
   });
 
   // ========== EFFECTS ==========
-
-  // Screen reader check
-  useEffect(() => {
-    AccessibilityInfo.isScreenReaderEnabled().then(setIsScreenReaderEnabled);
-    const subscription = AccessibilityInfo.addEventListener(
-      'screenReaderChanged',
-      setIsScreenReaderEnabled
-    );
-    return () => subscription.remove();
-  }, []);
 
   // Start viewability tracking
   useEffect(() => {

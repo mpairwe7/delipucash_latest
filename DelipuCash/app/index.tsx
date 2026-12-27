@@ -17,6 +17,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import Animated, {
+  cancelAnimation,
   Easing,
   FadeIn,
   FadeInDown,
@@ -148,6 +149,7 @@ const AnimatedLogo = React.memo(function AnimatedLogo({
 
   useEffect(() => {
     if (reduceMotion) {
+      cancelAnimation(glowOpacity);
       opacity.value = 1;
       scale.value = 1;
       glowOpacity.value = 0.25;
@@ -174,6 +176,12 @@ const AnimatedLogo = React.memo(function AnimatedLogo({
         true
       )
     );
+
+    return () => {
+      cancelAnimation(opacity);
+      cancelAnimation(scale);
+      cancelAnimation(glowOpacity);
+    };
   }, [scale, opacity, glowOpacity, reduceMotion]);
 
   const logoStyle = useAnimatedStyle(() => ({
@@ -299,29 +307,20 @@ const PrimaryCTAButton = React.memo(function PrimaryCTAButton({
   reduceMotion: boolean;
 }) {
   const scale = useSharedValue(1);
-  const shimmerPosition = useSharedValue(0);
-
-  useEffect(() => {
-    if (reduceMotion) return;
-    // Subtle shimmer effect
-    shimmerPosition.value = withRepeat(
-      withTiming(1, { duration: 3000, easing: Easing.linear }),
-      -1,
-      false
-    );
-  }, [shimmerPosition, reduceMotion]);
 
   const buttonStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
 
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.96, { damping: 15 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.96, { damping: 15 });
+    }
+  }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, { damping: 15 });
-  }, [scale]);
+    scale.value = reduceMotion ? 1 : withSpring(1, { damping: 15 });
+  }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {
     triggerHaptic('medium');
