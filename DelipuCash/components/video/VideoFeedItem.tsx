@@ -1498,7 +1498,7 @@ function VideoFeedItemComponent({
               Order: Avatar → Volume → Like → Comment → Bookmark → Share
               Bottom offset keeps the column above the tab bar while ensuring
               the avatar never overflows behind the header tabs. */}
-          <View style={[styles.sideActions, { bottom: bottomInset + SPACING.xl }]}>
+          <View style={[styles.sideActions, { bottom: bottomInset + 96 }]}>
             {/* Creator Avatar + Follow Badge (TikTok pattern — always top of column) */}
             {video.userId && (
               <CreatorAvatarButton

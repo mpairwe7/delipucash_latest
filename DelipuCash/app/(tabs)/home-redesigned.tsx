@@ -54,7 +54,6 @@ import {
   ArrowUp,
 } from "lucide-react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
-import { StatusBar } from "expo-status-bar";
 import { useStatusBar } from "@/hooks/useStatusBar";
 import { LinearGradient } from "expo-linear-gradient";
 import Animated, {
@@ -259,7 +258,7 @@ const HorizontalSeparator = memo(function HorizontalSeparator() {
 export default function HomePage(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
-  const { colors, style: statusBarStyle } = useStatusBar(); // Industry-standard status bar with focus tracking
+  const { colors } = useStatusBar();
   const { data: user, loading: userLoading, refetch } = useUser();
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [searchOverlayVisible, setSearchOverlayVisible] = useState(false);
@@ -763,7 +762,7 @@ export default function HomePage(): React.ReactElement {
                   icon={<Gift size={18} color={colors.warning} strokeWidth={1.5} />}
                   title="Rewards Earned"
                   value={dashboardStats?.rewardsProgress || 0}
-                  subtitle={`Goal: ${dashboardStats?.rewardsGoal || 2000}`}
+                  subtitle={`Goal: ${(dashboardStats?.rewardsGoal || 2000).toLocaleString()}`}
                   onPress={() => router.push("/(tabs)/transactions")}
                 />
               </View>
@@ -1155,8 +1154,6 @@ export default function HomePage(): React.ReactElement {
   if (isInitialLoading) {
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        {/* Status bar — SDK 54 edge-to-edge handles translucency automatically */}
-        <StatusBar style={statusBarStyle} animated />
         <View
           style={[
             styles.skeletonContainer,
@@ -1171,9 +1168,6 @@ export default function HomePage(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      {/* Status bar — SDK 54 edge-to-edge handles translucency automatically */}
-      <StatusBar style={statusBarStyle} animated />
-
       {/* Sticky Header — fixed above FlatList for consistent navigation (matches Questions screen) */}
       <Animated.View
         entering={FadeIn.duration(300)}
@@ -1334,6 +1328,7 @@ const styles = StyleSheet.create({
   walletBalance: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     color: "#FFFFFF",
+    fontVariant: ["tabular-nums"],
     marginBottom: SPACING.base,
   },
   walletActions: {

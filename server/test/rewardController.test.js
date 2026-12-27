@@ -77,7 +77,7 @@ mock.module('../controllers/paymentController.mjs', {
   },
 });
 
-const { redeemRewards, verifyPhone, claimDailyReward } = await import('../controllers/rewardController.mjs');
+const { redeemRewards, verifyPhone, claimDailyReward, getDailyRewardStatus } = await import('../controllers/rewardController.mjs');
 
 function makeRes() {
   return {
@@ -218,7 +218,7 @@ test('claimDailyReward uses Serializable isolation and prevents double claim', a
     capturedOpts = opts;
     return fn(prismaMock);
   });
-  prismaMock.reward.findFirst = mock.fn(async () => ({ id: 'already' }));
+  prismaMock.reward.findMany = mock.fn(async () => [{ createdAt: new Date() }]);
 
   const res = makeRes();
   await claimDailyReward({ user: { id: 'u-1' } }, res);
@@ -276,4 +276,63 @@ test('redeemRewards enqueues payout and returns 202 queued=true when QStash queu
   assert.equal(res.body.status, 'PENDING');
   assert.equal(mtnCalled, false);
   assert.deepEqual(enqueueCalls, ['red-1']);
+});
+
+test('getDailyRewardStatus counts today when already claimed (day 1 streak)', async () => {
+  prismaMock.reward.findMany = mock.fn(async () => [
+    { createdAt: new Date() },
+  ]);
+
+  const res = makeRes();
+  await getDailyRewardStatus({ user: { id: 'u-1' } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.isAvailable, false);
+  assert.equal(res.body.currentStreak, 1);
+  assert.ok(res.body.nextRewardIn >= 1);
+});
+
+test('getDailyRewardStatus computes multi-day consecutive streak and stops at gap', async () => {
+  const daysAgo = (n) => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
+  let capturedWhere = null;
+  prismaMock.reward.findMany = mock.fn(async (args) => {
+    capturedWhere = args.where;
+    return [
+      { createdAt: daysAgo(0) },
+      { createdAt: daysAgo(1) },
+      { createdAt: daysAgo(2) },
+      { createdAt: daysAgo(4) },
+    ];
+  });
+
+  const res = makeRes();
+  await getDailyRewardStatus({ user: { id: 'u-1' } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.isAvailable, false);
+  assert.equal(res.body.currentStreak, 3);
+  assert.equal(capturedWhere.userEmail, 'u@example.com');
+  assert.equal(capturedWhere.description, 'daily_reward');
+});
+
+test('getDailyRewardStatus caps unclaimed streakBonus at 100 and returns streak 0 with no prior days', async () => {
+  prismaMock.reward.findMany = mock.fn(async () => []);
+
+  const resEmpty = makeRes();
+  await getDailyRewardStatus({ user: { id: 'u-1' } }, resEmpty);
+  assert.equal(resEmpty.statusCode, 200);
+  assert.equal(resEmpty.body.isAvailable, true);
+  assert.equal(resEmpty.body.currentStreak, 0);
+  assert.equal(resEmpty.body.nextRewardIn, 0);
+  assert.equal(resEmpty.body.todayReward, 25);
+  assert.equal(resEmpty.body.streakBonus, 0);
+
+  const daysAgo = (n) => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
+  prismaMock.reward.findMany = mock.fn(async () =>
+    Array.from({ length: 25 }, (_, i) => ({ createdAt: daysAgo(i + 1) })),
+  );
+  const resCap = makeRes();
+  await getDailyRewardStatus({ user: { id: 'u-1' } }, resCap);
+  assert.equal(resCap.statusCode, 200);
+  assert.equal(resCap.body.isAvailable, true);
+  assert.equal(resCap.body.currentStreak, 25);
+  assert.equal(resCap.body.streakBonus, 100);
 });

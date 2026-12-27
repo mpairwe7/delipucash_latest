@@ -89,7 +89,7 @@ export default function VideoSubscriptionScreen() {
             {isPremium
               ? source === 'ADMIN'
                 ? 'Premium access included with your admin role'
-                : `${remainingDays} days remaining on your subscription`
+                : `${remainingDays} ${remainingDays === 1 ? 'day' : 'days'} remaining on your subscription`
               : 'Upload larger videos, livestream longer, and record extended content'}
           </Text>
         </View>

@@ -14,8 +14,8 @@ import {
   StyleSheet,
 } from 'react-native';
 import Animated, {
+  useAnimatedReaction,
   useAnimatedStyle,
-  useDerivedValue,
   Extrapolate,
   interpolate,
   runOnJS,
@@ -57,18 +57,19 @@ export const CollapsibleSearchBar = React.memo(
   }: CollapsibleSearchBarProps) => {
     const { colors } = useTheme();
 
-    // ──────────────────────────────────────────────────────────────
-    // COLLAPSE STATE (bridged from UI thread via useDerivedValue)
-    // Fixes Reanimated warning: no .value reads in JSX render
-    // ──────────────────────────────────────────────────────────────
+    // Bridged via useAnimatedReaction so setIsCollapsed fires only on threshold crossing
 
     const [isCollapsed, setIsCollapsed] = useState(false);
 
-    useDerivedValue(() => {
-      const collapsed = scrollProgress.value > 0.5;
-      runOnJS(setIsCollapsed)(collapsed);
-      return collapsed;
-    });
+    useAnimatedReaction(
+      () => scrollProgress.value > 0.5,
+      (collapsed, prev) => {
+        if (collapsed !== prev) {
+          runOnJS(setIsCollapsed)(collapsed);
+        }
+      },
+      [scrollProgress],
+    );
 
     // ──────────────────────────────────────────────────────────────
     // ANIMATED STYLES
@@ -185,7 +186,10 @@ export const CollapsibleSearchBar = React.memo(
 
         {/* Clear button — visible when query exists and expanded */}
         {query.length > 0 && (
-          <Animated.View style={[styles.clearButton, clearAnimStyle]}>
+          <Animated.View
+            style={[styles.clearButton, clearAnimStyle]}
+            pointerEvents={isCollapsed ? 'none' : 'auto'}
+          >
             <Pressable
               onPress={handleClear}
               accessibilityRole="button"

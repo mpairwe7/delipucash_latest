@@ -1226,10 +1226,14 @@ export const rewardsApi = {
   },
 
   /**
-   * Get daily reward
+   * Fetch current daily reward availability without claiming
    */
-  async claimDaily(): Promise<ApiResponse<{ reward: number; streak: number }>> {
-    return fetchJson<{ reward: number; streak: number }>(API_ROUTES.rewards.daily, { method: 'POST' });
+  async getDailyStatus(): Promise<ApiResponse<{ isAvailable: boolean; nextRewardIn: number; currentStreak: number; todayReward: number; streakBonus: number }>> {
+    return fetchJson<{ isAvailable: boolean; nextRewardIn: number; currentStreak: number; todayReward: number; streakBonus: number }>(API_ROUTES.rewards.daily, { method: 'GET' });
+  },
+
+  async claimDaily(): Promise<ApiResponse<{ data?: { reward: number; streak: number; message?: string }; reward?: number; streak?: number; message?: string }>> {
+    return fetchJson(API_ROUTES.rewards.daily, { method: 'POST' });
   },
 
   /**

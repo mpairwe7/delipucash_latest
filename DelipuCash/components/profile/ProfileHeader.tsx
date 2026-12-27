@@ -373,7 +373,7 @@ export function ProfileHeader({
           </View>
           <View style={styles.statContent}>
             <AccessibleText variant="caption" color="textMuted">Balance</AccessibleText>
-            <AccessibleText variant="h4" bold accessibilityLiveRegion="polite">
+            <AccessibleText variant="h4" bold style={styles.tabularValue} accessibilityLiveRegion="polite">
               {formatCurrency(walletBalance)}
             </AccessibleText>
           </View>
@@ -397,7 +397,7 @@ export function ProfileHeader({
           </View>
           <View style={styles.statContent}>
             <AccessibleText variant="caption" color="textMuted">Earned</AccessibleText>
-            <AccessibleText variant="h4" bold color="success">
+            <AccessibleText variant="h4" bold color="success" style={styles.tabularValue}>
               {formatCurrency(totalEarnings)}
             </AccessibleText>
           </View>
@@ -411,7 +411,7 @@ export function ProfileHeader({
             onStreakPress?.();
           }}
           activeOpacity={0.7}
-          accessibilityLabel={`Current streak: ${streakDays} days. Progress toward ${maxStreak}-day goal.`}
+          accessibilityLabel={`Current streak: ${streakDays} ${streakDays === 1 ? 'day' : 'days'}. Progress toward ${maxStreak}-day goal.`}
           accessibilityRole="button"
           accessibilityHint="View streak details and rewards"
         >
@@ -426,8 +426,8 @@ export function ProfileHeader({
           </ProgressRing>
           <View style={styles.statContent}>
             <AccessibleText variant="caption" color="textMuted">Streak</AccessibleText>
-            <AccessibleText variant="h4" bold color="warning">
-              {streakDays} days
+            <AccessibleText variant="h4" bold color="warning" style={styles.tabularValue}>
+              {streakDays} {streakDays === 1 ? 'day' : 'days'}
             </AccessibleText>
           </View>
         </TouchableOpacity>
@@ -542,6 +542,9 @@ const styles = StyleSheet.create({
   },
   statContent: {
     flex: 1,
+  },
+  tabularValue: {
+    fontVariant: ['tabular-nums'],
   },
 });
 

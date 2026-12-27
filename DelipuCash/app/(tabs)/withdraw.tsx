@@ -37,7 +37,6 @@ import Animated, {
   Easing,
 } from "react-native-reanimated";
 import { useReducedMotion } from "@/utils/accessibility";
-import { StatusBar } from "expo-status-bar";
 import { useStatusBar } from "@/hooks/useStatusBar";
 import { ThemeColors } from "@/utils/theme";
 import { router, Href } from "expo-router";
@@ -170,7 +169,7 @@ SuccessPulseRing.displayName = "SuccessPulseRing";
  */
 export default function WithdrawScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, style: statusBarStyle } = useStatusBar(); // Focus-aware status bar management
+  const { colors } = useStatusBar();
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethod | null>(null);
   const [transactionRef, setTransactionRef] = useState<string | null>(null);
@@ -715,8 +714,6 @@ export default function WithdrawScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} animated />
-
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : "height"}

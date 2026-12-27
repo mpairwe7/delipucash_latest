@@ -198,7 +198,6 @@ function StreakProgressRing({
  * Format countdown timer
  */
 function formatCountdown(hours: number): string {
-  if (hours <= 0) return 'Now';
   const h = Math.floor(hours);
   const m = Math.floor((hours - h) * 60);
   if (h > 0 && m > 0) return `${h}h ${m}m`;
@@ -371,7 +370,7 @@ export function HeroRewardCard({
               onPress={handleStreakInfo}
               style={styles.streakRow}
               accessibilityRole="button"
-              accessibilityLabel={`${currentStreak} day streak`}
+              accessibilityLabel={`${currentStreak}-day streak`}
               accessibilityHint="Tap for streak details"
               hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
             >
@@ -426,7 +425,9 @@ export function HeroRewardCard({
                   allowFontScaling
                   maxFontSizeMultiplier={1.2}
                 >
-                  Next reward in {formatCountdown(nextRewardIn)}
+                  {nextRewardIn > 0
+                    ? `Next reward in ${formatCountdown(nextRewardIn)}`
+                    : 'Come back tomorrow'}
                 </Text>
               </View>
             )}
@@ -527,6 +528,7 @@ const styles = StyleSheet.create({
   },
   rewardAmount: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontVariant: ['tabular-nums'],
     color: '#FFFFFF',
   },
   rewardLabel: {
@@ -556,6 +558,7 @@ const styles = StyleSheet.create({
   },
   countdownText: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontVariant: ['tabular-nums'],
     fontSize: TYPOGRAPHY.fontSize.sm,
   },
   claimButton: {

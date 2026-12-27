@@ -397,7 +397,7 @@ const CreateSurveyScreen: React.FC = () => {
         ]}>
           <ShieldCheck size={14} color={colors.success} strokeWidth={2} />
           <Text style={[styles.subscriptionBadgeText, { color: colors.success }]}>
-            {remainingDays} days remaining
+            {remainingDays} {remainingDays === 1 ? 'day' : 'days'} remaining
           </Text>
         </View>
       )}

@@ -1,229 +1,121 @@
-import { Ionicons } from '@expo/vector-icons';
-import {
-    type RelativePathString,
-    type SitemapType,
-    Stack,
-    useGlobalSearchParams,
-    useRouter,
-    useSitemap,
-} from 'expo-router';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Stack, useRouter } from 'expo-router';
+import { ArrowLeft, Compass, Home } from 'lucide-react-native';
+import React, { useCallback } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useStatusBar } from '@/hooks/useStatusBar';
-
-interface ParentSitemap {
-  expoPages?: {
-    id: string;
-    name: string;
-    filePath: string;
-    cleanRoute?: string;
-  }[];
-}
+import { useAuth } from '@/utils/auth/useAuth';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
+import {
+  BORDER_WIDTH,
+  COMPONENT_SIZE,
+  RADIUS,
+  SPACING,
+  TYPOGRAPHY,
+  withAlpha,
+} from '@/utils/theme';
 
 function NotFoundScreen() {
-  // Theme-aware status bar + edge-to-edge
-  const { colors, isDark } = useStatusBar();
+  const { colors } = useStatusBar();
   const router = useRouter();
-  const params = useGlobalSearchParams();
-  const expoSitemap = useSitemap();
-  const [sitemap, setSitemap] = useState<SitemapType | ParentSitemap | null>(expoSitemap);
+  const { isReady, isAuthenticated } = useAuth();
+  const canGoBack = router.canGoBack();
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
-      const handler = (event: MessageEvent) => {
-        if (event.data.type === 'sandbox:sitemap') {
-          window.removeEventListener('message', handler);
-          setSitemap(event.data.sitemap);
-        }
-      };
+  const handleGoHome = useCallback(() => {
+    router.replace(isReady && isAuthenticated ? '/(tabs)/home-redesigned' : '/');
+  }, [isAuthenticated, isReady, router]);
 
-      window.parent.postMessage(
-        {
-          type: 'sandbox:sitemap',
-        },
-        '*'
-      );
-      window.addEventListener('message', handler);
-
-      return () => {
-        window.removeEventListener('message', handler);
-      };
-    }
-  }, []);
-
-  const isExpoSitemap = sitemap === expoSitemap;
-  const missingPath = params['not-found']?.[0] || '';
-
-  const availableRoutes = useMemo(() => {
-    return (
-      expoSitemap?.children?.filter(
-        (child) =>
-          child.href &&
-          child.contextKey !== './auth.jsx' &&
-          child.contextKey !== './auth.web.jsx' &&
-          child.contextKey !== './+not-found.tsx' &&
-          child.contextKey !== 'expo-router/build/views/Sitemap.js'
-      ) || []
-    );
-  }, [expoSitemap]);
-
-  const handleBack = () => {
+  const handleGoBack = useCallback(() => {
     if (router.canGoBack()) {
       router.back();
     } else {
-      const hasTabsHome = expoSitemap?.children?.some(
-        (child) =>
-          child.contextKey === './(tabs)/_layout.jsx' &&
-          child.children.some((child) => child.contextKey === './(tabs)/home.jsx')
-      );
-      if (isExpoSitemap) {
-        if (hasTabsHome) {
-          router.replace('/(tabs)/home-redesigned' as any);
-        } else {
-          router.replace('/');
-        }
-      } else {
-        router.replace('/');
-      }
+      handleGoHome();
     }
-  };
+  }, [handleGoHome, router]);
 
-  const handleNavigate = (url: string) => {
-    try {
-      if (url) {
-        router.push(url as RelativePathString);
-      }
-    } catch (error) {
-      console.error('Navigation error:', error);
-    }
-  };
-
-  const handleCreatePage = useCallback(() => {
-    if (typeof window !== 'undefined' && window.parent && window.parent !== window) {
-      window.parent.postMessage(
-        {
-          type: 'sandbox:web:create',
-          path: missingPath,
-          view: 'mobile',
-        },
-        '*'
-      );
-    }
-  }, [missingPath]);
   return (
     <>
       <Stack.Screen options={{ title: 'Page Not Found', headerShown: false }} />
       <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
-        <ScrollView style={[styles.container, { backgroundColor: colors.background }]} contentContainerStyle={styles.contentContainer}>
-          <View style={styles.header}>
-            <TouchableOpacity onPress={handleBack} style={styles.backButton}>
-              <Ionicons name="arrow-back" size={18} color={colors.textSecondary} />
-            </TouchableOpacity>
-            <View style={[styles.pathContainer, { borderColor: colors.border, backgroundColor: isDark ? colors.elevated : '#f9f9f9' }]}>
-              <View style={[styles.pathPrefix, { borderRightColor: colors.border }]}>
-                <Text style={[styles.pathPrefixText, { color: colors.textSecondary }]}>/</Text>
-              </View>
-              <View style={styles.pathContent}>
-                <Text style={[styles.pathText, { color: colors.textSecondary }]} numberOfLines={1}>
-                  {missingPath}
+        <View style={styles.container}>
+          <View
+            style={[
+              styles.iconWrapper,
+              {
+                backgroundColor: withAlpha(colors.primary, 0.12),
+                borderColor: withAlpha(colors.primary, 0.25),
+              },
+            ]}
+          >
+            <Compass size={40} color={colors.primary} strokeWidth={1.75} />
+          </View>
+
+          <Text
+            style={[styles.title, { color: colors.text }]}
+            accessibilityRole="header"
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.heading}
+          >
+            Page Not Found
+          </Text>
+
+          <Text
+            style={[styles.subtitle, { color: colors.textSecondary }]}
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+          >
+            We couldn&apos;t find the screen or link you opened. It may have moved or is no longer available.
+          </Text>
+
+          <View style={styles.actions}>
+            <Pressable
+              onPress={handleGoHome}
+              accessibilityRole="button"
+              accessibilityLabel="Go to Home"
+              style={({ pressed }) => [
+                styles.primaryButton,
+                {
+                  backgroundColor: colors.primary,
+                  opacity: pressed ? 0.85 : 1,
+                },
+              ]}
+            >
+              <Home size={18} color={colors.primaryText} strokeWidth={2} />
+              <Text
+                style={[styles.primaryButtonText, { color: colors.primaryText }]}
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.button}
+              >
+                Go to Home
+              </Text>
+            </Pressable>
+
+            {canGoBack && (
+              <Pressable
+                onPress={handleGoBack}
+                accessibilityRole="button"
+                accessibilityLabel="Go Back"
+                style={({ pressed }) => [
+                  styles.secondaryButton,
+                  {
+                    backgroundColor: colors.card,
+                    borderColor: colors.border,
+                    opacity: pressed ? 0.8 : 1,
+                  },
+                ]}
+              >
+                <ArrowLeft size={18} color={colors.text} strokeWidth={2} />
+                <Text
+                  style={[styles.secondaryButtonText, { color: colors.text }]}
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.button}
+                >
+                  Go Back
                 </Text>
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.mainContent}>
-            <Text style={[styles.title, { color: colors.text }]}>Uh-oh! This screen doesn&apos;t exist (yet).</Text>
-
-            <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
-              Looks like &quot;<Text style={styles.boldText}>/{missingPath}</Text>&quot; isn&apos;t part of your
-              project. But no worries, you&apos;ve got options!
-            </Text>
-
-            {typeof window !== 'undefined' && window.parent && window.parent !== window && (
-              <View style={styles.createPageContainer}>
-                <View style={[styles.createPageContent, { borderColor: colors.border, backgroundColor: colors.card }]}>
-                  <View style={styles.createPageTextContainer}>
-                    <Text style={[styles.createPageTitle, { color: colors.text }]}>Build it from scratch</Text>
-                    <Text style={[styles.createPageDescription, { color: colors.textSecondary }]}>
-                      Create a new screen to live at &quot;/{missingPath}&quot;
-                    </Text>
-                  </View>
-                  <View style={styles.createPageButtonContainer}>
-                    <TouchableOpacity
-                      onPress={() => handleCreatePage()}
-                      style={styles.createPageButton}
-                    >
-                      <Text style={styles.createPageButtonText}>Create Screen</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              </View>
-            )}
-
-            <Text style={[styles.routesLabel, { color: colors.textSecondary }]}>Check out all your project&apos;s routes here ↓</Text>
-            {!isExpoSitemap && sitemap ? (
-              <View style={styles.pagesContainer}>
-                <View style={styles.pagesListContainer}>
-                  <Text style={[styles.pagesLabel, { color: colors.textMuted }]}>MOBILE</Text>
-                  {((sitemap as ParentSitemap).expoPages || []).map((route, index: number) => (
-                    <TouchableOpacity
-                      key={route.id}
-                      onPress={() => handleNavigate(route.cleanRoute || '')}
-                      style={[styles.pageButton, { backgroundColor: colors.card, borderColor: colors.border }]}
-                    >
-                      <Text style={[styles.routeName, { color: colors.text }]}>{route.name}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              </View>
-            ) : (
-              <View style={styles.pagesContainer}>
-                <View style={styles.pagesListContainer}>
-                  <Text style={[styles.pagesLabel, { color: colors.textMuted }]}>MOBILE</Text>
-                  {(availableRoutes as SitemapType[]).map((route: SitemapType, index: number) => {
-                    const url =
-                      typeof route.href === 'string' ? route.href : route.href?.pathname || '/';
-
-                    if (url === '/(tabs)' && route.children) {
-                      return route.children.map((childRoute: SitemapType) => {
-                        const childUrl =
-                          typeof childRoute.href === 'string'
-                            ? childRoute.href
-                            : childRoute.href.pathname || '/';
-                        const displayPath =
-                          childUrl === '/(tabs)'
-                            ? 'Homepage'
-                            : childUrl.replace(/^\//, '').replace(/^\(tabs\)\//, '');
-                        return (
-                          <TouchableOpacity
-                            key={childRoute.contextKey}
-                            onPress={() => handleNavigate(childUrl)}
-                            style={[styles.pageButton, { backgroundColor: colors.card, borderColor: colors.border }]}
-                          >
-                            <Text style={[styles.routeName, { color: colors.text }]}>{displayPath}</Text>
-                          </TouchableOpacity>
-                        );
-                      });
-                    }
-
-                    const displayPath = url === '/' ? 'Homepage' : url.replace(/^\//, '');
-
-                    return (
-                      <TouchableOpacity
-                        key={route.contextKey}
-                        onPress={() => handleNavigate(url)}
-                        style={[styles.pageButton, { backgroundColor: colors.card, borderColor: colors.border }]}
-                      >
-                        <Text style={[styles.routeName, { color: colors.text }]}>{displayPath}</Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </View>
+              </Pressable>
             )}
           </View>
-        </ScrollView>
+        </View>
       </SafeAreaView>
     </>
   );
@@ -232,203 +124,69 @@ function NotFoundScreen() {
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
-    backgroundColor: '#fff',
   },
   container: {
     flex: 1,
-    backgroundColor: '#fff',
-  },
-  contentContainer: {
-    flexGrow: 1,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: 20,
-    gap: 8,
-  },
-  backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingHorizontal: SPACING.xl,
   },
-  pathContainer: {
-    flexDirection: 'row',
-    height: 32,
-    width: 300,
-    borderWidth: 1,
-    borderColor: '#e5e5e5',
-    borderRadius: 8,
-    backgroundColor: '#f9f9f9',
-    overflow: 'hidden',
-  },
-  pathPrefix: {
-    paddingHorizontal: 14,
-    paddingVertical: 5,
-    justifyContent: 'center',
-    borderRightWidth: 1,
-    borderRightColor: '#e5e5e5',
-  },
-  pathPrefixText: {
-    color: '#666',
-  },
-  pathContent: {
-    flex: 1,
-    paddingHorizontal: 12,
-    justifyContent: 'center',
-  },
-  pathText: {
-    color: '#666',
-  },
-  mainContent: {
-    flex: 1,
+  iconWrapper: {
+    width: 84,
+    height: 84,
+    borderRadius: RADIUS['2xl'],
+    borderWidth: BORDER_WIDTH.thin,
     alignItems: 'center',
-    paddingTop: 40,
-    paddingHorizontal: 20,
+    justifyContent: 'center',
+    marginBottom: SPACING.lg,
   },
   title: {
-    fontSize: 32,
-    fontWeight: '500',
-    color: '#111',
-    marginBottom: 16,
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize['3xl'],
     textAlign: 'center',
+    marginBottom: SPACING.sm,
   },
   subtitle: {
-    paddingTop: 16,
-    paddingBottom: 48,
-    color: '#666',
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.base,
+    lineHeight: 22,
     textAlign: 'center',
-    fontSize: 16,
-    lineHeight: 24,
+    maxWidth: 340,
+    marginBottom: SPACING['2xl'],
   },
-  boldText: {
-    fontWeight: 'bold',
-  },
-  routesLabel: {
-    color: '#666',
-    marginBottom: 80,
-    textAlign: 'center',
-  },
-  createPageContainer: {
+  actions: {
     width: '100%',
-    maxWidth: 800,
-    marginBottom: 40,
-    paddingHorizontal: 20,
+    maxWidth: 320,
+    gap: SPACING.sm,
   },
-  createPageContent: {
-    flexDirection: 'column',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#e5e5e5',
-    borderRadius: 8,
-    padding: 20,
-    backgroundColor: '#fff',
-    gap: 15,
-  },
-  createPageTextContainer: {
-    gap: 10,
-  },
-  createPageTitle: {
-    fontSize: 14,
-    color: '#000',
-    fontWeight: '500',
-    textAlign: 'center',
-  },
-  createPageDescription: {
-    fontSize: 14,
-    color: '#666',
-    textAlign: 'center',
-  },
-  createPageButtonContainer: {
-    alignItems: 'flex-start',
-    justifyContent: 'center',
-  },
-  createPageButton: {
-    backgroundColor: '#000',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
-  },
-  createPageButtonText: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: '500',
-  },
-
-  pagesContainer: {
-    width: '100%',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-  },
-  pagesLabel: {
-    fontSize: 14,
-    color: '#ccc',
-    alignSelf: 'flex-start',
-    marginBottom: 10,
-    paddingHorizontal: 16,
-  },
-  pagesListContainer: {
-    width: '100%',
-    maxWidth: 600,
-    gap: 10,
-  },
-  pageButton: {
+  primaryButton: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    borderRadius: RADIUS.lg,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 16,
-    borderRadius: 8,
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#e5e5e5',
-    boxShadow: '0px 1px 2px rgba(0, 0, 0, 0.05)',
-    elevation: 1,
-  },
-  routeName: {
-    fontSize: 16,
-    fontWeight: '500',
-    color: '#111',
-  },
-  routePath: {
-    fontSize: 14,
-    color: '#999',
-  },
-
-  routesContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
     justifyContent: 'center',
-    width: '100%',
-    paddingHorizontal: 20,
-    paddingBottom: 20,
-    gap: 40,
+    gap: SPACING.sm,
   },
-  routeCard: {
-    width: '100%',
-    maxWidth: 300,
-    minWidth: 150,
+  primaryButtonText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.base,
+  },
+  secondaryButton: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    borderRadius: RADIUS.lg,
+    borderWidth: BORDER_WIDTH.thin,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.md,
+    flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 12,
+    justifyContent: 'center',
+    gap: SPACING.sm,
   },
-  routeButton: {
-    width: '100%',
-    aspectRatio: 1.4,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#e5e5e5',
-    overflow: 'hidden',
-  },
-  routePreview: {
-    flex: 1,
-    backgroundColor: '#f9f9f9',
-  },
-  routeLabel: {
-    paddingTop: 12,
-    color: '#666',
-    textAlign: 'left',
-    width: '100%',
+  secondaryButtonText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.base,
   },
 });
 

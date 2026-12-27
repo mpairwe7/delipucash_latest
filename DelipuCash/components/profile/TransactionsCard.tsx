@@ -268,7 +268,7 @@ export const TransactionsCard = memo(function TransactionsCard({
           activeOpacity={0.95}
           style={[styles.container, { backgroundColor: colors.card }, SHADOWS.md]}
           accessibilityRole="button"
-          accessibilityLabel={`View transactions. Total earned ${formatCurrency(totalEarned)}. Current streak ${currentStreak} days.`}
+          accessibilityLabel={`View transactions. Total earned ${formatCurrency(totalEarned)}. Current streak ${currentStreak} ${currentStreak === 1 ? 'day' : 'days'}.`}
           accessibilityHint="Opens transaction history"
         >
           {/* Header with Title and Arrow */}
@@ -332,7 +332,7 @@ export const TransactionsCard = memo(function TransactionsCard({
               activeOpacity={0.8}
               style={[styles.statCard, { backgroundColor: withAlpha(colors.warning, 0.08) }]}
               accessibilityRole="button"
-              accessibilityLabel={`Current streak: ${currentStreak} days. Progress toward ${maxStreak} day goal.`}
+              accessibilityLabel={`Current streak: ${currentStreak} ${currentStreak === 1 ? 'day' : 'days'}. Progress toward ${maxStreak} day goal.`}
               accessibilityHint="View streak details"
             >
               <LinearGradient
@@ -354,7 +354,7 @@ export const TransactionsCard = memo(function TransactionsCard({
                   </ProgressRing>
                 </Animated.View>
                 <View style={styles.streakContent}>
-                  <AccessibleText variant="h2" bold color="warning">
+                  <AccessibleText variant="h2" bold color="warning" style={styles.tabularValue}>
                     {currentStreak}
                   </AccessibleText>
                   <AccessibleText variant="caption" color="textMuted">
@@ -376,7 +376,7 @@ export const TransactionsCard = memo(function TransactionsCard({
                   />
                 </View>
                 <AccessibleText variant="caption" color="textMuted">
-                  {maxStreak - currentStreak} days to goal
+                  {Math.max(0, maxStreak - currentStreak)} {Math.max(0, maxStreak - currentStreak) === 1 ? 'day' : 'days'} to goal
                 </AccessibleText>
               </View>
             </TouchableOpacity>
@@ -469,6 +469,10 @@ const styles = StyleSheet.create({
   },
   statValue: {
     letterSpacing: -0.5,
+    fontVariant: ['tabular-nums'],
+  },
+  tabularValue: {
+    fontVariant: ['tabular-nums'],
   },
   statSubtext: {
     marginTop: 2,

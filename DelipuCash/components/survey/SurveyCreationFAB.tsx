@@ -14,6 +14,7 @@
  * - Reduced-motion support
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   View,
@@ -83,6 +84,8 @@ interface FABOption {
 const FAB_SIZE = 56;
 const OPTION_SIZE = 48;
 const FALLBACK_BOTTOM = SPACING.xl + 80; // Legacy fallback when no bottomOffset prop
+const SURVEY_FAB_HINT_STORAGE_KEY = '@delipucash_survey_fab_hint_seen';
+const SURVEY_FAB_HINT_DURATION_MS = 4000;
 
 // ============================================================================
 // ANIMATED OPTION ITEM — extracted so each item owns its own useAnimatedStyle
@@ -153,21 +156,67 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
 }) => {
   const { colors, isDark } = useTheme();
   const [isExpanded, setIsExpanded] = useState(false);
+  const [showHint, setShowHint] = useState(false);
   const reduceMotion = useReducedMotion();
   const longPressTriggeredRef = useRef(false);
+  const hintDismissedRef = useRef(false);
   const selectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const persistHintSeen = useCallback(() => {
+    AsyncStorage.setItem(SURVEY_FAB_HINT_STORAGE_KEY, '1').catch((err) => {
+      if (__DEV__) {
+        console.warn('[SurveyCreationFAB] Failed to persist hint state:', err);
+      }
+    });
+  }, []);
+
+  const dismissHint = useCallback(() => {
+    if (hintDismissedRef.current) return;
+    hintDismissedRef.current = true;
+    setShowHint(false);
+    if (hintTimerRef.current) {
+      clearTimeout(hintTimerRef.current);
+      hintTimerRef.current = null;
+    }
+    persistHintSeen();
+  }, [persistHintSeen]);
 
   useEffect(() => {
+    let mounted = true;
+    AsyncStorage.getItem(SURVEY_FAB_HINT_STORAGE_KEY)
+      .then((seen) => {
+        if (!mounted || hintDismissedRef.current || seen === '1') return;
+        setShowHint(true);
+        hintTimerRef.current = setTimeout(() => {
+          if (!mounted) return;
+          hintTimerRef.current = null;
+          dismissHint();
+        }, SURVEY_FAB_HINT_DURATION_MS);
+      })
+      .catch((err) => {
+        if (__DEV__) {
+          console.warn('[SurveyCreationFAB] Failed to read hint state:', err);
+        }
+      });
+
     return () => {
+      mounted = false;
       if (selectTimerRef.current) {
         clearTimeout(selectTimerRef.current);
+        selectTimerRef.current = null;
       }
       if (longPressTimerRef.current) {
         clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+      if (hintTimerRef.current) {
+        clearTimeout(hintTimerRef.current);
+        hintTimerRef.current = null;
       }
     };
-  }, []);
+  }, [dismissHint]);
 
   // Shared values (UI thread)
   const fabRotation = useSharedValue(0);
@@ -286,6 +335,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
 
   const handlePrimaryTap = useCallback(() => {
     if (disabled) return;
+    dismissHint();
     if (isExpanded) {
       toggleExpanded();
       return;
@@ -295,10 +345,11 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
       return;
     }
     toggleExpanded();
-  }, [disabled, isExpanded, onPrimaryPress, toggleExpanded, triggerPrimaryAction]);
+  }, [disabled, dismissHint, isExpanded, onPrimaryPress, toggleExpanded, triggerPrimaryAction]);
 
   const handlePrimaryLongPress = useCallback(() => {
     if (disabled) return;
+    dismissHint();
     longPressTriggeredRef.current = true;
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
@@ -310,7 +361,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
     if (!isExpanded) {
       toggleExpanded();
     }
-  }, [disabled, isExpanded, toggleExpanded]);
+  }, [disabled, dismissHint, isExpanded, toggleExpanded]);
 
   const handleMainFabPress = useCallback(() => {
     if (longPressTriggeredRef.current) {
@@ -410,7 +461,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
           fabWrapperAnimatedStyle,
         ]}
       >
-        {!isExpanded && !disabled && !!onPrimaryPress && (
+        {showHint && !isExpanded && !disabled && !!onPrimaryPress && (
           <View
             accessible={false}
             pointerEvents="none"

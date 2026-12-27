@@ -471,7 +471,7 @@ function VerticalVideoFeedComponent({
   // Render empty state — supports per-tab customization via emptyTitle/emptySubtitle props
   const renderEmpty = useCallback(() => {
     if (isLoading) {
-      return <VideoFeedSkeleton count={3} itemHeight={itemHeight} />;
+      return <VideoFeedSkeleton count={3} itemHeight={itemHeight} bottomInset={bottomInset} />;
     }
     return (
       <View style={[styles.emptyContainer, { height: itemHeight }]}>
@@ -483,7 +483,7 @@ function VerticalVideoFeedComponent({
         </Text>
       </View>
     );
-  }, [isLoading, itemHeight, colors, emptyTitle, emptySubtitle]);
+  }, [isLoading, itemHeight, bottomInset, colors, emptyTitle, emptySubtitle]);
 
   // Stable scroll-to-index failure handler (extracted from inline closure)
   const handleScrollToIndexFailed = useCallback(
@@ -513,7 +513,7 @@ function VerticalVideoFeedComponent({
 
   // Show skeleton during initial load
   if (isLoading && videos.length === 0) {
-    return <VideoFeedSkeleton count={3} itemHeight={itemHeight} />;
+    return <VideoFeedSkeleton count={3} itemHeight={itemHeight} bottomInset={bottomInset} />;
   }
 
   return (

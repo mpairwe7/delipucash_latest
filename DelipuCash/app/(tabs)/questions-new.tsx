@@ -42,7 +42,6 @@ import {
   Platform,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { StatusBar } from "expo-status-bar";
 import { useStatusBar } from "@/hooks/useStatusBar";
 import { Href, router } from "expo-router";
 import Animated, {
@@ -462,7 +461,7 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
 
 export default function QuestionsScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, style: statusBarStyle } = useStatusBar();
+  const { colors } = useStatusBar();
   const layout = useResponsiveLayout();
   const { isReady: authReady, isAuthenticated } = useAuth();
 
@@ -1030,8 +1029,6 @@ export default function QuestionsScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} animated />
-
       {/* Header */}
       <Animated.View
         entering={FadeIn.duration(300)}
@@ -1087,7 +1084,7 @@ export default function QuestionsScreen(): React.ReactElement {
             styles.listContent,
             {
               paddingHorizontal: horizontalPadding,
-              paddingBottom: insets.bottom + 80,
+              paddingBottom: insets.bottom + 112,
               maxWidth: layout.contentMaxWidth,
               alignSelf: 'center' as const,
               width: '100%',
@@ -1131,27 +1128,6 @@ export default function QuestionsScreen(): React.ReactElement {
         ]}
       >
         <View style={styles.fabContainer}>
-          {/* Quick hint — visible only when collapsed */}
-          {!showCreateWizard && (
-            <View
-              accessible={false}
-              pointerEvents="none"
-              style={[
-                styles.fabHint,
-                {
-                  backgroundColor: colors.card,
-                  borderColor: withAlpha(colors.text, 0.12),
-                },
-                SHADOWS.sm,
-              ]}
-            >
-              <Sparkles size={14} color={colors.primary} />
-              <Text style={[styles.fabHintText, { color: colors.textMuted }]}>
-                Tap to create, hold for options
-              </Text>
-            </View>
-          )}
-
           {/* Main FAB button — press animation isolated from scroll */}
           <Animated.View style={fabButtonStyle}>
             <Pressable
@@ -1371,20 +1347,6 @@ const styles = StyleSheet.create({
     borderRadius: FAB_SIZE / 2,
     alignItems: "center",
     justifyContent: "center",
-  },
-  fabHint: {
-    borderRadius: RADIUS.full,
-    borderWidth: 1,
-    paddingHorizontal: SPACING.sm,
-    paddingVertical: SPACING.xs,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: SPACING.xs,
-    marginBottom: SPACING.sm,
-  },
-  fabHintText: {
-    fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.xs,
   },
   fabPulseRing: {
     position: "absolute",

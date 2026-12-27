@@ -16,7 +16,7 @@
  * @module components/profile/ProfileUserCard
  */
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -148,6 +148,8 @@ export function ProfileUserCard({
 }: ProfileUserCardProps): React.ReactElement {
   const { colors } = useTheme();
   const greeting = useMemo(() => getGreeting(), []);
+  const [failedAvatarUri, setFailedAvatarUri] = useState<string | null>(null);
+  const showAvatarImage = Boolean(avatarUri && failedAvatarUri !== avatarUri);
 
   // Animated values
   const editScale = useSharedValue(1);
@@ -320,14 +322,15 @@ export function ProfileUserCard({
                 },
               ]}
             >
-              {avatarUri ? (
+              {showAvatarImage ? (
                 <ExpoImage
                   source={{ uri: avatarUri }}
-                  style={styles.avatarImage}
+                  style={[styles.avatarImage, { backgroundColor: colors.card }]}
                   cachePolicy="memory-disk"
                   contentFit="cover"
                   transition={300}
                   recyclingKey={avatarUri}
+                  onError={() => setFailedAvatarUri(avatarUri ?? null)}
                   accessibilityLabel={`Profile photo for ${fullName}`}
                 />
               ) : (
@@ -467,12 +470,12 @@ export function ProfileUserCard({
             onStreakPress?.();
           }}
           activeOpacity={0.7}
-          accessibilityLabel={`Current streak: ${streakDays} days`}
+          accessibilityLabel={`Current streak: ${streakDays} ${streakDays === 1 ? 'day' : 'days'}`}
           accessibilityRole="button"
         >
           <View style={styles.statContent}>
             <Text style={[styles.statLabel, { color: colors.textMuted }]}>Streak</Text>
-            <Text style={[styles.statValue, { color: colors.warning, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}>{streakDays} days</Text>
+            <Text style={[styles.statValue, { color: colors.warning, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}>{streakDays} {streakDays === 1 ? 'day' : 'days'}</Text>
           </View>
         </TouchableOpacity>
       </Animated.View>
@@ -681,6 +684,7 @@ const styles = StyleSheet.create({
   },
   statValue: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontVariant: ['tabular-nums'],
     letterSpacing: -0.3,
   },
 

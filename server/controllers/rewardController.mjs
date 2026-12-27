@@ -191,39 +191,39 @@ export const getRewardsByUserId = async (req, res) => {
   return res.json(rewards.map(({ userEmail: _e, ...rest }) => rest));
 };
 
-function getUtcTodayStart() {
-  const now = new Date();
+function getUtcTodayStart(now = new Date()) {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
-function hoursUntilMidnightUtc() {
-  const now = new Date();
+function hoursUntilMidnightUtc(now = new Date()) {
   const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
   return Math.ceil((tomorrow - now) / (1000 * 60 * 60));
 }
 
-async function calculateStreak(client, userEmail) {
+async function calculateStreak(client, userEmail, now = new Date()) {
   const rewards = await client.reward.findMany({
     where: { userEmail, description: 'daily_reward' },
     orderBy: { createdAt: 'desc' },
     select: { createdAt: true },
     take: 400,
   });
-  if (rewards.length === 0) return 0;
+  if (rewards.length === 0) return { streak: 0, claimedToday: false };
 
   const claimedDates = new Set(
     rewards.map((r) => new Date(r.createdAt).toISOString().slice(0, 10)),
   );
+  const todayKey = getUtcTodayStart(now).toISOString().slice(0, 10);
+  const claimedToday = claimedDates.has(todayKey);
 
   let streak = 0;
-  const cursor = new Date();
+  const cursor = getUtcTodayStart(now);
   cursor.setUTCDate(cursor.getUTCDate() - 1);
 
   while (claimedDates.has(cursor.toISOString().slice(0, 10))) {
     streak += 1;
     cursor.setUTCDate(cursor.getUTCDate() - 1);
   }
-  return streak;
+  return { streak, claimedToday };
 }
 
 export const getDailyRewardStatus = async (req, res) => {
@@ -236,20 +236,14 @@ export const getDailyRewardStatus = async (req, res) => {
   });
   if (!user || user.deletedAt) return res.status(404).json({ error: 'User not found.' });
 
-  const todayStart = getUtcTodayStart();
-  const [claimedToday, currentStreak] = await Promise.all([
-    prisma.reward.findFirst({
-      where: { userEmail: user.email, description: 'daily_reward', createdAt: { gte: todayStart } },
-      select: { id: true },
-    }),
-    calculateStreak(prisma, user.email),
-  ]);
+  const now = new Date();
+  const { streak, claimedToday } = await calculateStreak(prisma, user.email, now);
 
   if (claimedToday) {
     return res.json({
       isAvailable: false,
-      nextRewardIn: hoursUntilMidnightUtc(),
-      currentStreak,
+      nextRewardIn: hoursUntilMidnightUtc(now),
+      currentStreak: streak + 1,
       todayReward: 0,
       streakBonus: 0,
     });
@@ -258,9 +252,9 @@ export const getDailyRewardStatus = async (req, res) => {
   return res.json({
     isAvailable: true,
     nextRewardIn: 0,
-    currentStreak,
+    currentStreak: streak,
     todayReward: 25,
-    streakBonus: Math.min(currentStreak * 5, 100),
+    streakBonus: Math.min(streak * 5, 100),
   });
 };
 
@@ -274,23 +268,20 @@ export const claimDailyReward = async (req, res) => {
   });
   if (!user || user.deletedAt) return res.status(404).json({ error: 'User not found.' });
 
-  const todayStart = getUtcTodayStart();
+  const now = new Date();
+  const todayStart = getUtcTodayStart(now);
 
   let claimed;
   try {
     claimed = await prisma.$transaction(
       async (tx) => {
-        const alreadyClaimed = await tx.reward.findFirst({
-          where: { userEmail: user.email, description: 'daily_reward', createdAt: { gte: todayStart } },
-          select: { id: true },
-        });
-        if (alreadyClaimed) {
+        const { streak, claimedToday } = await calculateStreak(tx, user.email, now);
+        if (claimedToday) {
           const err = new Error('Daily reward already claimed today.');
           err.statusCode = 400;
           throw err;
         }
 
-        const streak = await calculateStreak(tx, user.email);
         const streakBonus = Math.min(streak * 5, 100);
         const totalReward = 25 + streakBonus;
 
@@ -340,7 +331,7 @@ export const claimDailyReward = async (req, res) => {
       streak: claimed.streak,
       message: 'Daily reward claimed!',
       isAvailable: false,
-      nextRewardIn: hoursUntilMidnightUtc(),
+      nextRewardIn: hoursUntilMidnightUtc(now),
       streakBonus: claimed.streakBonus,
     },
   });

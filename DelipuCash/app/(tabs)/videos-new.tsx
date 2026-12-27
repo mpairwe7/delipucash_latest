@@ -64,7 +64,6 @@ import {
   Eye,
   Crown,
 } from 'lucide-react-native';
-import { StatusBar } from 'expo-status-bar';
 import * as Haptics from '@/utils/haptics';
 import {
   useTheme,
@@ -189,7 +188,7 @@ const AnimatedTabPill = React.memo(({
     bgOpacity.value = withSpring(isActive ? 1 : 0, { damping: 20, stiffness: 300 });
   }, [isActive, bgOpacity]);
 
-  const activeColor = isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.15)';
+  const activeColor = withAlpha(colors.primary, isDark ? 0.22 : 0.12);
   const inactiveColor = isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)';
 
   const pillStyle = useAnimatedStyle(() => ({
@@ -199,11 +198,6 @@ const AnimatedTabPill = React.memo(({
 
   const textStyle = useAnimatedStyle(() => ({
     opacity: interpolate(bgOpacity.value, [0, 1], [0.75, 1]),
-  }));
-
-  const indicatorStyle = useAnimatedStyle(() => ({
-    opacity: bgOpacity.value,
-    transform: [{ scaleX: bgOpacity.value }],
   }));
 
   const handlePress = useCallback(() => {
@@ -217,16 +211,33 @@ const AnimatedTabPill = React.memo(({
   return (
     <Pressable
       onPress={handlePress}
+      hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
       accessibilityRole="tab"
       accessibilityState={{ selected: isActive }}
       accessibilityLabel={`${label} tab`}
     >
-      <Animated.View style={[styles.tabPill, { borderColor: withAlpha(colors.text, 0.15) }, pillStyle]}>
+      <Animated.View
+        style={[
+          styles.tabPill,
+          {
+            borderColor: isActive
+              ? withAlpha(colors.primary, 0.5)
+              : withAlpha(colors.text, 0.14),
+          },
+          pillStyle,
+        ]}
+      >
         {icon && <View style={styles.tabPillIcon}>{icon}</View>}
-        <Animated.Text style={[styles.tabPillText, { color: colors.tabInactive }, textStyle, isActive && { ...styles.tabPillTextActive, color: colors.tabActive }]}>
+        <Animated.Text
+          style={[
+            styles.tabPillText,
+            { color: colors.tabInactive },
+            textStyle,
+            isActive && [styles.tabPillTextActive, { color: colors.tabActive }],
+          ]}
+        >
           {label}
         </Animated.Text>
-        <Animated.View style={[styles.tabPillIndicator, { backgroundColor: colors.tabActive }, indicatorStyle]} />
       </Animated.View>
     </Pressable>
   );
@@ -363,8 +374,7 @@ export default function VideosScreen(): React.ReactElement {
   // Following iOS HIG and Material Design 3 guidelines for video content
   // ============================================================================
 
-  // Focus-aware status bar management — re-applies correct style on tab switch
-  const { style: statusBarStyle } = useStatusBar();
+  useStatusBar();
   const insets = useSafeAreaInsets();
 
   // ============================================================================
@@ -1236,8 +1246,6 @@ export default function VideosScreen(): React.ReactElement {
   return (
     <GestureHandlerRootView style={styles.gestureRoot}>
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} animated />
-
         {/* Main Video Feed — rendered FIRST so the header naturally paints on top.
             The feed uses flex: 1 and is offset by headerHeight via contentContainerStyle. */}
         <VideoErrorBoundary>
@@ -1311,7 +1319,7 @@ export default function VideosScreen(): React.ReactElement {
               onFocus={() => setSearchOverlayVisible(true)}
               onClear={clearSearch}
               scrollProgress={scrollProgress}
-              placeholder="Search videos, creators..."
+              placeholder="Search videos"
             />
 
             {/* Right: Action Cluster */}
@@ -1610,13 +1618,15 @@ const styles = StyleSheet.create({
   tabContainer: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexShrink: 1,
     gap: SPACING.xs,
   },
   tabPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 36,
     paddingVertical: SPACING.xs + 2,
-    paddingHorizontal: SPACING.md,
+    paddingHorizontal: SPACING.sm + 2,
     borderRadius: RADIUS.full,
     gap: SPACING.xs,
     borderWidth: 1,
@@ -1631,14 +1641,6 @@ const styles = StyleSheet.create({
   },
   tabPillTextActive: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-  },
-  tabPillIndicator: {
-    position: 'absolute',
-    bottom: -1,
-    left: '30%',
-    right: '30%',
-    height: 2,
-    borderRadius: 1,
   },
 
   // ── TAB META (AI chip, live viewers) ──

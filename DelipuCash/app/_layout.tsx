@@ -1,6 +1,6 @@
 import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
 import { SplashScreen, Stack, usePathname, router } from 'expo-router';
-import { StatusBar, setStatusBarHidden, setStatusBarStyle } from 'expo-status-bar';
+import { setStatusBarHidden, setStatusBarStyle } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import { useEffect, useMemo, useRef } from 'react';
 import { AppState, LogBox, Platform, ErrorUtils } from 'react-native';
@@ -145,7 +145,7 @@ function GlobalSystemBars({ isDark }: { isDark: boolean }) {
 
   // Full-bleed media routes opt into immersive (hidden) system bars.
   const isImmersiveRoute = useMemo(
-    () => pathname.startsWith('/video/'),
+    () => pathname.startsWith('/video/') && pathname !== '/video/',
     [pathname]
   );
 
@@ -174,22 +174,7 @@ function GlobalSystemBars({ isDark }: { isDark: boolean }) {
     }
   }, [isDark, isImmersiveRoute]);
 
-  return (
-    <>
-      {/* Declarative StatusBar component — authoritative baseline */}
-      {/* SDK 54 edge-to-edge: translucent + transparent are system defaults.
-          Only style (icon color) and hidden need declarative control. */}
-      <StatusBar
-        style={isDark ? 'light' : 'dark'}
-        hidden={isImmersiveRoute}
-        animated
-      />
-
-      {/* Scrim overlays removed — they caused the top status bar to appear
-         "overshadowed" in dark mode and were not needed for legibility with
-         proper translucent/transparent system bars. */}
-    </>
-  );
+  return null;
 }
 
 function RootLayoutInner() {
@@ -381,6 +366,9 @@ function RootLayoutInner() {
               <Stack.Screen name="leaderboard" options={{ headerShown: false }} />
               <Stack.Screen name="referrals" options={{ headerShown: false }} />
               <Stack.Screen name="video/[id]" options={{ headerShown: false }} />
+              <Stack.Screen name="video/index" options={{ headerShown: false }} />
+              <Stack.Screen name="survey/index" options={{ headerShown: false }} />
+              <Stack.Screen name="invite/index" options={{ headerShown: false }} />
               <Stack.Screen name="verify-login" options={{ headerShown: false }} />
             </Stack>
             <GlobalSystemBars isDark={isDark} />

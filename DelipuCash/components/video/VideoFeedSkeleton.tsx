@@ -23,6 +23,7 @@ const SHIMMER_DURATION = 1200;
 export interface VideoFeedSkeletonProps {
   count?: number;
   itemHeight: number;
+  bottomInset?: number;
   testID?: string;
 }
 
@@ -74,7 +75,7 @@ const ShimmerOverlay = memo(({ width, height }: { width: number; height: number 
 
 ShimmerOverlay.displayName = 'ShimmerOverlay';
 
-const SkeletonItem = memo(({ itemHeight }: { itemHeight: number }) => {
+const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: number; bottomInset?: number }) => {
   const { width: screenWidth } = useWindowDimensions();
   const bgColor = withAlpha(DARK_COLORS.skeleton, 0.9);
 
@@ -107,7 +108,7 @@ const SkeletonItem = memo(({ itemHeight }: { itemHeight: number }) => {
       </View>
 
       {/* Side actions skeleton — 2026: includes gift button */}
-      <View style={styles.sideActions}>
+      <View style={[styles.sideActions, { bottom: bottomInset + 96 }]}>
         {[1, 2, 3, 4, 5].map((i) => (
           <View key={i} style={styles.actionButton}>
             <View style={[styles.actionIcon, { backgroundColor: i === 5 ? withAlpha('#FFD700', 0.2) : bgColor }]} />
@@ -155,6 +156,7 @@ SkeletonItem.displayName = 'SkeletonItem';
 function VideoFeedSkeletonComponent({
   count = 3,
   itemHeight,
+  bottomInset = 68,
   testID,
 }: VideoFeedSkeletonProps): React.ReactElement {
   return (
@@ -164,7 +166,7 @@ function VideoFeedSkeletonComponent({
       label="Loading videos"
     >
       {Array.from({ length: count }).map((_, index) => (
-        <SkeletonItem key={index} itemHeight={itemHeight} />
+        <SkeletonItem key={index} itemHeight={itemHeight} bottomInset={bottomInset} />
       ))}
     </SkeletonGroup>
   );
@@ -207,7 +209,6 @@ const styles = StyleSheet.create({
   sideActions: {
     position: 'absolute',
     right: SPACING.sm,
-    bottom: 160,
     alignItems: 'center',
     gap: SPACING.md,
   },

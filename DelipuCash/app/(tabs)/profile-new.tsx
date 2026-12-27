@@ -42,7 +42,6 @@ import {
   Share,
 } from 'react-native';
 import { generateReferralShareUrl } from '@/utils/share';
-import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStatusBar } from '@/hooks/useStatusBar';
 import { Href, router } from 'expo-router';
@@ -637,7 +636,7 @@ const SignOutSection = memo(function SignOutSection({ onSignOut, colors }: SignO
 export default function ProfileScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
-  const { colors, style: statusBarStyle, isDark } = useStatusBar(); // Focus-aware status bar management
+  const { colors, isDark } = useStatusBar();
   const layout = useResponsiveLayout();
   const themeMode = useThemeStore(s => s.themeMode);
   const toggleTheme = useThemeStore(s => s.toggleTheme);
@@ -737,9 +736,7 @@ export default function ProfileScreen(): React.ReactElement {
       icon: Gift,
       iconColor: '#FFC107',
       iconBgColor: 'rgba(255, 193, 7, 0.1)',
-      onPress: () => {
-        Alert.alert('My Rewards', 'View and claim your earned rewards here!');
-      },
+      route: '/(tabs)/withdraw',
       accessibilityHint: 'View your earned rewards and redeem them',
     },
     {
@@ -1469,7 +1466,6 @@ export default function ProfileScreen(): React.ReactElement {
   if (isLoading && !user) {
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <StatusBar style={statusBarStyle} animated />
         <View
           style={[
             styles.content,
@@ -1500,8 +1496,6 @@ export default function ProfileScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} animated />
-
       {/* Top Header Bar — Settings (left) + Notification Bell (right) */}
       <Animated.View
         entering={FadeIn.reduceMotion(ReduceMotion.System)}

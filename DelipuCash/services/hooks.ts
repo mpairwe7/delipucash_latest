@@ -1754,36 +1754,24 @@ export interface DailyRewardData {
 }
 
 /**
- * Hook to fetch daily reward status
- * Calls GET /api/rewards/daily — falls back to defaults if backend route
- * is not yet implemented (rewardRoutes.mjs currently has no daily endpoint).
+ * Fetches current daily reward availability from GET /api/rewards/daily without claiming.
  */
 export function useDailyReward(): UseQueryResult<DailyRewardData, Error> {
   return useQuery({
     queryKey: queryKeys.dailyReward,
     queryFn: async () => {
-      try {
-        const response = await apis.rewards.claimDaily();
-        if (response.success && response.data) {
-          const d = response.data as any;
-          return {
-            isAvailable: d.isAvailable ?? false,
-            nextRewardIn: d.nextRewardIn ?? 0,
-            currentStreak: d.streak ?? d.currentStreak ?? 0,
-            todayReward: d.reward ?? d.todayReward ?? 0,
-            streakBonus: d.streakBonus ?? 0,
-          } satisfies DailyRewardData;
-        }
-      } catch {
-        // Backend route not implemented yet — fall through to defaults
+      const response = await apis.rewards.getDailyStatus();
+      if (!response.success || !response.data) {
+        throw new Error(response.error || 'Failed to load daily reward status');
       }
-      // Fallback: daily reward unavailable until backend is wired
+      const d = response.data;
+      const isAvailable = Boolean(d.isAvailable);
       return {
-        isAvailable: false,
-        nextRewardIn: 24,
-        currentStreak: 0,
-        todayReward: 0,
-        streakBonus: 0,
+        isAvailable,
+        nextRewardIn: d.nextRewardIn ?? (isAvailable ? 0 : 24),
+        currentStreak: d.currentStreak ?? 0,
+        todayReward: d.todayReward ?? 0,
+        streakBonus: d.streakBonus ?? 0,
       } satisfies DailyRewardData;
     },
     staleTime: 1000 * 60 * 5,
@@ -1845,8 +1833,8 @@ export function useClaimDailyReward(): UseMutationResult<{ points: number; messa
     mutationFn: async () => {
       const response = await apis.rewards.claimDaily();
       if (!response.success) throw new Error(response.error || 'Failed to claim daily reward');
-      const d = response.data as any;
-      return { points: d.reward ?? 0, message: d.message ?? 'Daily reward claimed!' };
+      const d = response.data?.data ?? response.data;
+      return { points: d?.reward ?? 0, message: d?.message ?? 'Daily reward claimed!' };
     },
     onMutate: async () => {
       // Cancel outgoing dailyReward queries to avoid overwriting optimistic update

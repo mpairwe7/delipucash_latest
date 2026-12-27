@@ -91,6 +91,8 @@ export default function TabLayout(): React.ReactElement {
     <Tabs
       screenOptions={{
         headerShown: false,
+        lazy: true,
+        freezeOnBlur: true,
         tabBarActiveTintColor: colors.tabActive,
         tabBarInactiveTintColor: colors.tabInactive,
         tabBarAllowFontScaling: true,

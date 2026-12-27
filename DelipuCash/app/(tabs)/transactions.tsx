@@ -30,7 +30,6 @@ import {
   RotateCcw,
   LucideIcon,
 } from "lucide-react-native";
-import { StatusBar } from "expo-status-bar";
 import * as Haptics from "@/utils/haptics";
 import Animated, {
   FadeIn,
@@ -626,7 +625,7 @@ TransactionDetailContent.displayName = "TransactionDetailContent";
 
 export default function TransactionsScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, style: statusBarStyle } = useStatusBar();
+  const { colors } = useStatusBar();
   const { data: unreadCount } = useUnreadNotificationCount();
 
   // Zustand persisted filter (stable exported selectors — no inline closures)
@@ -818,8 +817,6 @@ export default function TransactionsScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} animated />
-
       <FlatList
         data={flatData}
         renderItem={renderItem}

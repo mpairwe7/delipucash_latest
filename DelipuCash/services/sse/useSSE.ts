@@ -47,7 +47,7 @@ export function useSSEConnection(): void {
 
     const manager = getSSEManager();
 
-    // Sync connection status to Zustand
+    setStatus(manager.status);
     const unsubStatus = manager.onStatusChange((status) => {
       setStatus(status);
     });

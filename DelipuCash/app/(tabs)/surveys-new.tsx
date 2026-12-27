@@ -61,7 +61,6 @@ import {
   withAlpha,
 } from "@/utils/theme";
 import { Href, router } from "expo-router";
-import { StatusBar } from "expo-status-bar";
 import { useStatusBar } from "@/hooks/useStatusBar";
 import {
   BarChart3,
@@ -80,7 +79,6 @@ import {
 import React, { useCallback, useMemo, useState, useRef, memo } from "react";
 import {
   Alert,
-  Animated,
   FlatList,
   NativeSyntheticEvent,
   NativeScrollEvent,
@@ -221,10 +219,9 @@ interface ListItem {
 
 export default function SurveysScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
-  const { colors, style: statusBarStyle } = useStatusBar(); // Focus-aware status bar management
+  const { colors } = useStatusBar();
   const layout = useResponsiveLayout();
   const { isTablet } = layout;
-  const width = layout.width;
 
   // Responsive padding — adapts to phone size class
   const horizontalPadding = useMemo(() => layout.select({
@@ -250,8 +247,6 @@ export default function SurveysScreen(): React.ReactElement {
   const [refreshing, setRefreshing] = useState(false);
   const [searchOverlayVisible, setSearchOverlayVisible] = useState(false);
 
-  // Tab indicator animation
-  const tabIndicatorAnim = useRef(new Animated.Value(0)).current;
   const flatListRef = useRef<FlatList>(null);
   const premiumSectionRef = useRef<InlinePremiumSectionRef>(null);
 
@@ -528,25 +523,12 @@ export default function SurveysScreen(): React.ReactElement {
     return items;
   }, [currentSurveys, isLoading, surveyAds, bannerAds, featuredAds, dismissedAdKeys]);
 
-  // Handle tab change with animation
-  const handleTabChange = useCallback((key: TabKey, index: number) => {
+  const handleTabChange = useCallback((key: TabKey) => {
     if (!prefersReducedMotion) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
     setActiveTab(key);
-
-    const tabWidth = (width - SPACING.md * 2) / tabs.length;
-    if (prefersReducedMotion) {
-      tabIndicatorAnim.setValue(index * tabWidth);
-    } else {
-      Animated.spring(tabIndicatorAnim, {
-        toValue: index * tabWidth,
-        tension: 68,
-        friction: 12,
-        useNativeDriver: true,
-      }).start();
-    }
-  }, [setActiveTab, width, tabs.length, tabIndicatorAnim, prefersReducedMotion]);
+  }, [setActiveTab, prefersReducedMotion]);
 
   // Handle search
   const handleSearchSubmit = useCallback((query: string) => {
@@ -848,25 +830,47 @@ export default function SurveysScreen(): React.ReactElement {
                 : 'Check back later for new surveys'
               }
             </Text>
-            {activeTab === 'my-surveys' && (
-              <Text
-                style={[styles.emptyHint, { color: colors.textMuted }]}
-                maxFontSizeMultiplier={FONT_SCALE.body}
-              >
-                Tap the + button to get started
-              </Text>
-            )}
-            {/* Cross-tab CTA — an empty tab should point somewhere useful, not
-                dead-end (e.g. empty Active → check Upcoming; empty Completed →
-                find one to take). */}
-            {activeTab !== 'my-surveys' && (
+            {activeTab === 'my-surveys' ? (
+              <View style={styles.emptyActionsRow}>
+                <Pressable
+                  onPress={() => handleCreationMode('blank')}
+                  style={[styles.emptyCta, { backgroundColor: colors.primary }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Create Survey"
+                >
+                  <Text
+                    style={[styles.emptyCtaText, { color: colors.primaryText }]}
+                    maxFontSizeMultiplier={FONT_SCALE.button}
+                  >
+                    Create Survey
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setActiveTab('discover')}
+                  style={[
+                    styles.emptyCta,
+                    styles.emptyCtaSecondary,
+                    { backgroundColor: withAlpha(colors.primary, 0.1), borderColor: withAlpha(colors.primary, 0.25) },
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Discover Surveys"
+                >
+                  <Text
+                    style={[styles.emptyCtaText, { color: colors.primary }]}
+                    maxFontSizeMultiplier={FONT_SCALE.button}
+                  >
+                    Discover Surveys
+                  </Text>
+                </Pressable>
+              </View>
+            ) : (
               <Pressable
                 onPress={() => setActiveTab(activeTab === 'running' ? 'upcoming' : 'running')}
-                style={[styles.emptyCta, { backgroundColor: withAlpha(colors.primary, 0.1) }]}
+                style={[styles.emptyCta, styles.emptyCtaStandalone, { backgroundColor: withAlpha(colors.primary, 0.1) }]}
                 accessibilityRole="button"
                 accessibilityLabel={activeTab === 'running' ? 'Browse upcoming surveys' : 'See active surveys'}
               >
-                <Text style={[styles.emptyCtaText, { color: colors.primary }]} maxFontSizeMultiplier={FONT_SCALE.body}>
+                <Text style={[styles.emptyCtaText, { color: colors.primary }]} maxFontSizeMultiplier={FONT_SCALE.button}>
                   {activeTab === 'running' ? 'Browse upcoming surveys' : 'See active surveys'}
                 </Text>
               </Pressable>
@@ -884,6 +888,7 @@ export default function SurveysScreen(): React.ReactElement {
     setActiveTab,
     handleAdClick,
     handleAdImpression,
+    handleCreationMode,
     getSurveyPressHandler,
     getViewResponsesHandler,
     handleDismissAd,
@@ -979,16 +984,19 @@ export default function SurveysScreen(): React.ReactElement {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.tabsScroll}
         >
-          {tabs.map((tab, index) => {
+          {tabs.map((tab) => {
             const isActive = activeTab === tab.key;
             return (
               <TouchableOpacity
                 key={tab.key}
                 style={[
                   styles.tab,
-                  isActive && { backgroundColor: withAlpha(colors.primary, 0.1) },
+                  {
+                    backgroundColor: isActive ? withAlpha(colors.primary, 0.14) : 'transparent',
+                    borderColor: isActive ? withAlpha(colors.primary, 0.35) : 'transparent',
+                  },
                 ]}
-                onPress={() => handleTabChange(tab.key, index)}
+                onPress={() => handleTabChange(tab.key)}
                 accessibilityRole="tab"
                 accessibilityState={{ selected: isActive }}
                 accessibilityLabel={`${tab.label}${tab.count !== undefined ? `, ${tab.count} items` : ''}`}
@@ -1027,19 +1035,6 @@ export default function SurveysScreen(): React.ReactElement {
               </TouchableOpacity>
             );
           })}
-          {/* Animated tab indicator */}
-          <Animated.View
-            style={{
-              position: 'absolute',
-              bottom: 0,
-              left: 0,
-              height: 2.5,
-              width: (width - SPACING.md * 2) / tabs.length,
-              backgroundColor: colors.primary,
-              borderRadius: 2,
-              transform: [{ translateX: tabIndicatorAnim }],
-            }}
-          />
         </ScrollView>
 
         {/* View mode toggle (tablet only) */}
@@ -1089,7 +1084,7 @@ export default function SurveysScreen(): React.ReactElement {
     authReady, clearSearch, colors, currentSurveys.length, activeTab, handleTabChange,
     isAdmin, isAuthenticated, isSearching, isTablet, refetchSubscription,
     search, searchHasNoResults, setCardViewStyle,
-    tabIndicatorAnim, tabs, cardViewStyle, width,
+    tabs, cardViewStyle,
   ]);
 
   // Key extractor
@@ -1097,8 +1092,6 @@ export default function SurveysScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      <StatusBar style={statusBarStyle} animated />
-
       {/* Sticky Header — fixed above FlatList, stays visible on scroll (matches Questions screen pattern) */}
       <View
         style={[
@@ -1359,9 +1352,11 @@ const styles = StyleSheet.create({
   tab: {
     flexDirection: "row",
     alignItems: "center",
+    minHeight: 40,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
     borderRadius: RADIUS.lg,
+    borderWidth: 1,
     gap: SPACING.xs,
   },
   tabLabel: {
@@ -1381,6 +1376,7 @@ const styles = StyleSheet.create({
   tabBadgeText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: 10,
+    fontVariant: ["tabular-nums"],
   },
   cardViewStyleToggle: {
     flexDirection: "row",
@@ -1495,19 +1491,26 @@ const styles = StyleSheet.create({
     textAlign: "center",
     maxWidth: 280,
   },
-  emptyHint: {
-    fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.sm,
+  emptyActionsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "center",
+    gap: SPACING.sm,
     marginTop: SPACING.lg,
-    textAlign: "center",
   },
   emptyCta: {
-    marginTop: SPACING.lg,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.xl,
     borderRadius: RADIUS.full,
     minHeight: COMPONENT_SIZE.touchTarget,
     justifyContent: "center",
+    alignItems: "center",
+  },
+  emptyCtaStandalone: {
+    marginTop: SPACING.lg,
+  },
+  emptyCtaSecondary: {
+    borderWidth: BORDER_WIDTH.thin,
   },
   emptyCtaText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
