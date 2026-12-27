@@ -11,6 +11,7 @@ import { ContactCard } from '@/components/support/ContactCard';
 import VideoAdComponent from '@/components/ads/VideoAdComponent';
 import ApiTestScreen from '@/app/api-test';
 import appConfig from '@/app.json';
+import easConfig from '@/eas.json';
 import pkg from '@/package.json';
 import * as configHooks from '@/services/configHooks';
 import * as tawkConfig from '@/utils/tawkConfig';
@@ -467,6 +468,17 @@ describe('components/support/ContactCard live chat availability guard', () => {
 describe('package.json CI lint gate', () => {
   it('runs eslint across the full repo with zero warnings', () => {
     expect(pkg.scripts.lint).toBe('eslint . --max-warnings=0');
+  });
+});
+
+describe('eas.json API URL configuration', () => {
+  it('sets canonical EXPO_PUBLIC_API_URL for preview and production builds', () => {
+    expect(easConfig.build.preview.env.EXPO_PUBLIC_API_URL).toBe(
+      'https://delipucash-latest.vercel.app',
+    );
+    expect(easConfig.build.production.env.EXPO_PUBLIC_API_URL).toBe(
+      'https://delipucash-latest.vercel.app',
+    );
   });
 });
 

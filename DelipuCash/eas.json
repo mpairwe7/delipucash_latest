@@ -22,6 +22,7 @@
       },
       "env": {
         "NODE_ENV": "production",
+        "EXPO_PUBLIC_API_URL": "https://delipucash-latest.vercel.app",
         "EXPO_PUBLIC_TAWK_PROPERTY_ID": "69a126362b22dd1c3aff0c4d",
         "EXPO_PUBLIC_TAWK_WIDGET_ID": "1jienqhi6"
       }
@@ -31,6 +32,7 @@
       "channel": "production",
       "env": {
         "NODE_ENV": "production",
+        "EXPO_PUBLIC_API_URL": "https://delipucash-latest.vercel.app",
         "EXPO_PUBLIC_TAWK_PROPERTY_ID": "69a126362b22dd1c3aff0c4d",
         "EXPO_PUBLIC_TAWK_WIDGET_ID": "1jienqhi6",
         "GRADLE_OPTS": "-Xmx4096m -XX:MaxMetaspaceSize=512m"
