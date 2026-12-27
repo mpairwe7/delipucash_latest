@@ -218,6 +218,23 @@ function VerticalVideoFeedComponent({
     return screenHeight - effectiveTopOffset;
   }, [screenHeight, effectiveTopOffset]);
 
+  const prevItemHeightRef = useRef(itemHeight);
+  const activeVideoIndexRef = useRef(activeVideoIndex);
+  useEffect(() => {
+    activeVideoIndexRef.current = activeVideoIndex;
+  }, [activeVideoIndex]);
+
+  useEffect(() => {
+    if (prevItemHeightRef.current === itemHeight) return;
+    prevItemHeightRef.current = itemHeight;
+    if (videos.length === 0) return;
+    const index = Math.max(0, Math.min(videos.length - 1, activeVideoIndexRef.current));
+    const frame = requestAnimationFrame(() => {
+      flatListRef.current?.scrollToIndex({ index, animated: false });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [itemHeight, videos.length]);
+
   // Bottom tab bar height — used to offset interactive content above the tab bar
   const bottomInset = TAB_BAR_BASE_HEIGHT + (insets.bottom || 8);
 

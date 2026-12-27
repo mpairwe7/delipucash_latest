@@ -30,7 +30,7 @@ export default function ParallaxScrollView({
   const scrollOffset = useScrollOffset(scrollRef);
   const headerAnimatedStyle = useAnimatedStyle(() => {
     if (reduceMotion) {
-      return {};
+      return { transform: [{ translateY: 0 }, { scale: 1 }] };
     }
     return {
       transform: [

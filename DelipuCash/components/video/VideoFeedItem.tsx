@@ -712,6 +712,7 @@ function VideoFeedItemComponent({
 
   // Ref to track isActive inside event listeners without stale closures
   const isActiveRef = useRef(isActive);
+  const activeVideoIdRef = useRef<string | null>(null);
   useEffect(() => { isActiveRef.current = isActive; }, [isActive]);
 
   // Tracks one-shot UI timeouts (heart burst, seek indicator, deferred tap) so
@@ -808,10 +809,11 @@ function VideoFeedItemComponent({
     if (!player || !isMountedRef.current || !videoSource) return;
 
     if (isActive) {
-      // Reset end-guard so onVideoEnd can fire once per play session
-      hasEndedRef.current = false;
-      // Fresh play session — clear any prior manual-pause intent
-      userPausedRef.current = false;
+      if (activeVideoIdRef.current !== video.id) {
+        hasEndedRef.current = false;
+        userPausedRef.current = false;
+        activeVideoIdRef.current = video.id;
+      }
 
       // Telemetry: track impression + reset milestones
       const t = telemetryRef.current;
@@ -826,7 +828,7 @@ function VideoFeedItemComponent({
       t.lastProgressPct = 0;
 
       // Data saver: skip autoplay — user taps play button to start manually
-      if (!isDataSaver) {
+      if (!isDataSaver && !userPausedRef.current) {
         // Only play if player is already ready; otherwise the statusChange
         // listener below will trigger play once readyToPlay fires.
         if (isPlayerReadyRef.current) {
@@ -847,6 +849,7 @@ function VideoFeedItemComponent({
         }, 200);
       }
     } else {
+      activeVideoIdRef.current = null;
       if (thumbnailFadeTimerRef.current) {
         clearTimeout(thumbnailFadeTimerRef.current);
         thumbnailFadeTimerRef.current = null;

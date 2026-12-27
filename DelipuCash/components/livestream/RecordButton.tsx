@@ -86,9 +86,14 @@ export const RecordButton = memo<RecordButtonProps>(({
     }
     return () => {
       cancelAnimation(pulse);
-      cancelAnimation(scale);
     };
   }, [isRecording, reduceMotion, pulse, scale]);
+
+  useEffect(() => {
+    return () => {
+      cancelAnimation(scale);
+    };
+  }, [scale]);
 
   const containerStyle = useAnimatedStyle(() => ({
     transform: [{ scale: (isRecording ? pulse.value : 1) * scale.value }],

@@ -49,7 +49,7 @@ export const SCREEN_BREAKPOINTS = {
 // Device detection (import-time snapshot — prefer useResponsiveLayout() inside components)
 /** @deprecated Prefer useResponsiveLayout().isSmallPhone inside components */
 export const isSmallScreen = SCREEN_WIDTH < SCREEN_BREAKPOINTS.small;
-/** @deprecated Prefer useResponsiveLayout().isMedium inside components */
+/** @deprecated Prefer useResponsiveLayout().isPhone && !useResponsiveLayout().isSmallPhone inside components (375–767dp range) */
 export const isMediumScreen = SCREEN_WIDTH >= SCREEN_BREAKPOINTS.small && SCREEN_WIDTH < SCREEN_BREAKPOINTS.medium;
 /** @deprecated Prefer useResponsiveLayout().isTablet inside components */
 export const isTablet = SCREEN_WIDTH >= SCREEN_BREAKPOINTS.medium;

@@ -205,6 +205,7 @@ export function OTPVerificationModal({
       }
       // Stop looping animations when modal closes
       cancelAnimation(shakeX);
+      shakeX.value = 0;
       cancelAnimation(iconPulse);
       cancelAnimation(cursorOpacity);
       cancelAnimation(spinnerRotation);
@@ -237,6 +238,7 @@ export function OTPVerificationModal({
         resendCooldownRef.current = null;
       }
       cancelAnimation(shakeX);
+      shakeX.value = 0;
       cancelAnimation(iconPulse);
       cancelAnimation(cursorOpacity);
       cancelAnimation(spinnerRotation);

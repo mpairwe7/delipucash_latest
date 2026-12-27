@@ -20,7 +20,7 @@ Automated regression tests in `__tests__/ui/design-system.tokens.test.ts` guaran
 - `0` static `Dimensions.get(` calls (use `useWindowDimensions()` or `useResponsiveLayout()`)
 - `0` `useNativeDriver: false` animations
 - `0` `allowFontScaling={false}` overrides
-- `0` uncancellable `withRepeat` / `Animated.loop` loops without reduced-motion guards
+- `0` legacy `Animated.loop(` calls
 
 ## Theme Mode (`system | light | dark`)
 
@@ -31,7 +31,7 @@ Automated regression tests in `__tests__/ui/design-system.tokens.test.ts` guaran
 
 ## WCAG 2.2 AA Contrast Guarantees
 
-All foreground/background and interactive border pairs (including `surfaceSubtle` and `surfaceHighest`) pass WCAG 2.2 AA (`>= 4.5:1` normal text, `>= 3.0:1` UI boundaries). Enforced by `__tests__/ui/design-system.tokens.test.ts`.
+All checked semantic text pairs (`text`, `textSecondary`, `textMuted`, `primaryAccent`, `success`, `error`, `warning`, `info` on `background`, `card`, `surfaceSubtle`, and `surfaceHighest`) pass WCAG 2.2 AA (`>= 4.5:1`), and interactive boundary tokens (`primary`, `borderStrong`) pass SC 1.4.11 (`>= 3.0:1`) on `background` and `card`. Enforced by `__tests__/ui/design-system.tokens.test.ts`.
 
 | Role pair | Dark mode | Light mode | Min |
 | --- | --- | --- | --- |

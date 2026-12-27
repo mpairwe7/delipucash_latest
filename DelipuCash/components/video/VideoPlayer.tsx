@@ -31,6 +31,7 @@ import React, { useCallback, useEffect, useRef, useState, memo, useMemo } from '
 import {
   Modal,
   View,
+  ScrollView,
   Text,
   TouchableOpacity,
   StyleSheet,
@@ -861,20 +862,22 @@ function VideoPlayerComponent({
                 />
                 <Text style={[styles.settingsTitle, { color: colors.text }]}>Playback Speed</Text>
               </TouchableOpacity>
-              {PLAYBACK_SPEEDS.map((speed) => (
-                <TouchableOpacity
-                  key={speed.value}
-                  style={styles.settingsItem}
-                  onPress={() => handleSpeedChange(speed.value)}
-                >
-                  <Text style={[styles.settingsItemText, { color: colors.text }]}>
-                    {speed.label}
-                  </Text>
-                  {playbackSpeed === speed.value && (
-                    <Check size={ICON_SIZE.md} color={colors.primary} strokeWidth={2} />
-                  )}
-                </TouchableOpacity>
-              ))}
+              <ScrollView style={{ flexShrink: 1 }} showsVerticalScrollIndicator>
+                {PLAYBACK_SPEEDS.map((speed) => (
+                  <TouchableOpacity
+                    key={speed.value}
+                    style={styles.settingsItem}
+                    onPress={() => handleSpeedChange(speed.value)}
+                  >
+                    <Text style={[styles.settingsItemText, { color: colors.text }]}>
+                      {speed.label}
+                    </Text>
+                    {playbackSpeed === speed.value && (
+                      <Check size={ICON_SIZE.md} color={colors.primary} strokeWidth={2} />
+                    )}
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
             </>
           )}
 
