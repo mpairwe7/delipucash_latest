@@ -15,6 +15,7 @@
 import { useCallback } from 'react';
 import {
   keepPreviousData,
+  onlineManager,
   useMutation,
   useQuery,
   useQueryClient,
@@ -29,6 +30,7 @@ import {
   fetchContactMethods,
   fetchQuickActions,
   fetchTutorials,
+  flushPendingSupportSubmissions,
   getFAQCategories,
   submitFeedback,
   submitSupportTicket,
@@ -244,14 +246,15 @@ export function useSubmitSupportTicket(): UseMutationResult<
 export function useRefreshSupport(): () => Promise<void> {
   const queryClient = useQueryClient();
 
-  return useCallback(
-    () =>
-      queryClient.invalidateQueries({
-        queryKey: supportQueryKeys.all,
-        refetchType: 'active',
-      }),
-    [queryClient],
-  );
+  return useCallback(() => {
+    if (onlineManager.isOnline()) {
+      void flushPendingSupportSubmissions().catch(() => {});
+    }
+    return queryClient.invalidateQueries({
+      queryKey: supportQueryKeys.all,
+      refetchType: 'active',
+    });
+  }, [queryClient]);
 }
 
 export default {

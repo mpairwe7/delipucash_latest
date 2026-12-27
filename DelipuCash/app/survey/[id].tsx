@@ -202,24 +202,23 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   // Server state: TanStack Query
   const { data: surveyData, isLoading, error } = useSurvey(id || "");
   const submitSurveyMutation = useSubmitSurvey();
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollFrameRef = useRef<number | null>(null);
 
-  const scheduleScrollToEnd = useCallback(
-    (delayMs: number, animated: boolean) => {
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-      scrollTimerRef.current = setTimeout(() => {
-        scrollTimerRef.current = null;
-        scrollViewRef.current?.scrollToEnd({ animated });
-      }, delayMs);
-    },
-    [],
-  );
+  const scheduleScrollToEnd = useCallback((animated: boolean) => {
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current);
+    }
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = null;
+      scrollViewRef.current?.scrollToEnd({ animated });
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
-      if (scrollTimerRef.current) {
-        clearTimeout(scrollTimerRef.current);
-        scrollTimerRef.current = null;
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
       }
     };
   }, []);
@@ -303,7 +302,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
       () => {
         setIsKeyboardVisible(true);
-        scheduleScrollToEnd(100, !isReducedMotion);
+        scheduleScrollToEnd(!isReducedMotion);
       }
     );
     const keyboardDidHideListener = Keyboard.addListener(
@@ -1015,7 +1014,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
               }
               inputAccessoryViewID={Platform.OS === "ios" ? INPUT_ACCESSORY_VIEW_ID : undefined}
               returnKeyType="done"
-              onFocus={() => scheduleScrollToEnd(150, !isReducedMotion)}
+              onFocus={() => scheduleScrollToEnd(!isReducedMotion)}
             />
             {(constraints.min != null || constraints.max != null) && (
               <View style={styles.helperRow}>
@@ -1093,7 +1092,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
               inputAccessoryViewID={Platform.OS === "ios" ? INPUT_ACCESSORY_VIEW_ID : undefined}
               returnKeyType="done"
               blurOnSubmit={false}
-              onFocus={() => scheduleScrollToEnd(150, !isReducedMotion)}
+              onFocus={() => scheduleScrollToEnd(!isReducedMotion)}
             />
             <View style={styles.helperRow}>
               <MessageCircle size={16} color={colors.textMuted} strokeWidth={1.5} />
@@ -1142,7 +1141,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
               inputAccessoryViewID={Platform.OS === 'ios' ? INPUT_ACCESSORY_VIEW_ID : undefined}
               returnKeyType="done"
               blurOnSubmit={false}
-              onFocus={() => scheduleScrollToEnd(150, !isReducedMotion)}
+              onFocus={() => scheduleScrollToEnd(!isReducedMotion)}
             />
             <View style={styles.helperRow}>
               <MessageCircle size={16} color={colors.textMuted} strokeWidth={1.5} />

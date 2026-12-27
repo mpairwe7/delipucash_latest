@@ -261,8 +261,17 @@ export function SupportSubmissionModal({
       accessibilityViewIsModal
     >
       <View style={[styles.backdrop, { backgroundColor: colors.backdrop }]}>
+        <Pressable
+          testID="support-modal-backdrop"
+          style={StyleSheet.absoluteFill}
+          onPress={handleClose}
+          disabled={isPending}
+          accessible={false}
+          importantForAccessibility="no"
+        />
         <KeyboardAvoidingView
           behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          pointerEvents="box-none"
           style={styles.keyboardView}
         >
           <View

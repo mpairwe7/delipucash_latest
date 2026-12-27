@@ -18,6 +18,7 @@ import { useAuthStore } from '@/utils/auth/store';
 import { useToast } from '@/components/ui/Toast';
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
 import apis from '@/services/api';
+import { flushPendingSupportSubmissions } from '@/services/supportApi';
 import { queryKeys } from '@/services/hooks';
 
 const MAX_RETRIES = 3;
@@ -45,7 +46,12 @@ export function useOfflineQueueProcessor() {
       isProcessingRef.current = true;
 
       try {
-        const auth = useAuthStore.getState().auth;
+        const authState = useAuthStore.getState();
+        if (authState.isReady) {
+          void flushPendingSupportSubmissions().catch(() => {});
+        }
+
+        const auth = authState.auth;
 
         // Don't process if no user is authenticated
         if (!auth?.user?.email) return;

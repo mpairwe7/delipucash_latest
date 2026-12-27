@@ -6,9 +6,11 @@ import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { EditProfileModal } from '@/components/profile/EditProfileModal';
 import { BottomControls } from '@/components/livestream/BottomControls';
 import { RedemptionModal } from '@/components/quiz/RedemptionModal';
+import { SupportSubmissionModal } from '@/components/support/SupportSubmissionModal';
 import VideoAdComponent from '@/components/ads/VideoAdComponent';
 import ApiTestScreen from '@/app/api-test';
 import appConfig from '@/app.json';
+import pkg from '@/package.json';
 import * as configHooks from '@/services/configHooks';
 import type { Ad } from '@/types';
 import {
@@ -418,6 +420,23 @@ describe('components/quiz/RedemptionModal deterministic dismiss navigation', () 
     } finally {
       if (descriptor) Object.defineProperty(Platform, 'OS', descriptor);
     }
+  });
+});
+
+describe('components/support/SupportSubmissionModal backdrop dismiss', () => {
+  it('calls onClose when tapping the backdrop while idle', () => {
+    const onClose = jest.fn();
+    renderWithProviders(
+      <SupportSubmissionModal visible mode="feedback" onClose={onClose} />,
+    );
+    fireEvent.press(screen.getByTestId('support-modal-backdrop'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('package.json CI lint gate', () => {
+  it('runs eslint across the full repo with zero warnings', () => {
+    expect(pkg.scripts.lint).toBe('eslint . --max-warnings=0');
   });
 });
 

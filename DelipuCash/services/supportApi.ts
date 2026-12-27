@@ -20,6 +20,7 @@ const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'https://delipucash-latest.
 const API_BASE_URL = rawApiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
 
 let storageWriteChain: Promise<void> = Promise.resolve();
+let faqRatingsWriteVersion = 0;
 
 function serializeStorageWrite(task: () => Promise<void>): Promise<void> {
   const next = storageWriteChain.then(task, task);
@@ -487,6 +488,7 @@ async function readFaqRatingDeltas(): Promise<FaqRatingMap> {
 }
 
 async function recordFaqRatingDelta(faqId: string, helpful: boolean): Promise<void> {
+  faqRatingsWriteVersion += 1;
   await serializeStorageWrite(async () => {
     try {
       const deltas = await readFaqRatingDeltas();
@@ -526,12 +528,17 @@ function isValidPendingSubmission(value: unknown): value is PendingSupportSubmis
   );
 }
 
+async function readPendingSubmissionsStrict(): Promise<PendingSupportSubmission[]> {
+  const raw = await AsyncStorage.getItem(PENDING_SUBMISSIONS_STORAGE_KEY);
+  if (!raw) return [];
+  const parsed = JSON.parse(raw) as unknown;
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(isValidPendingSubmission);
+}
+
 export async function getPendingSupportSubmissions(): Promise<PendingSupportSubmission[]> {
   try {
-    const raw = await AsyncStorage.getItem(PENDING_SUBMISSIONS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter(isValidPendingSubmission) : [];
+    return await readPendingSubmissionsStrict();
   } catch {
     return [];
   }
@@ -549,15 +556,142 @@ async function enqueuePendingSubmission(entry: PendingSupportSubmission): Promis
   });
 }
 
+export interface SupportFlushResult {
+  synced: number;
+  dropped: number;
+  remaining: number;
+}
+
+let activeSupportFlush: Promise<SupportFlushResult> | null = null;
+
+function isRetryableStatus(status: number): boolean {
+  return status === 401 || status === 408 || status === 429;
+}
+
+async function runSupportFlush(): Promise<SupportFlushResult> {
+  const authState = useAuthStore.getState();
+  if (!authState.isReady) {
+    const snapshot = await getPendingSupportSubmissions();
+    return { synced: 0, dropped: 0, remaining: snapshot.length };
+  }
+
+  let snapshot: PendingSupportSubmission[];
+  try {
+    snapshot = await readPendingSubmissionsStrict();
+  } catch {
+    return { synced: 0, dropped: 0, remaining: 0 };
+  }
+  if (snapshot.length === 0) {
+    return { synced: 0, dropped: 0, remaining: 0 };
+  }
+
+  const currentUserId = authState.auth?.user?.id;
+  const syncedIds = new Set<string>();
+  const droppedIds = new Set<string>();
+
+  for (const entry of snapshot) {
+    const ownerId = entry.payload.userId;
+    const isOwned = Boolean(ownerId && ownerId !== 'anonymous');
+    if (isOwned && ownerId !== currentUserId) {
+      continue;
+    }
+
+    if (entry.kind === 'ticket') {
+      const { userId, subject, description, category, priority } = entry.payload;
+      const remote = await trySupportRequest<SupportTicket & { success?: boolean }>(
+        '/api/support/tickets',
+        {
+          method: 'POST',
+          headers: { 'X-Idempotency-Key': entry.id },
+          body: JSON.stringify({ userId, subject, description, category, priority }),
+        },
+      );
+      if (remote.kind === 'ok' && remote.data?.id) {
+        syncedIds.add(entry.id);
+      } else if (
+        (remote.kind === 'rejected' && !isRetryableStatus(remote.status)) ||
+        (remote.kind === 'ok' && remote.data?.success === false)
+      ) {
+        droppedIds.add(entry.id);
+      } else {
+        break;
+      }
+    } else {
+      const remote = await trySupportRequest<{ success: boolean; message: string; ticketId?: string }>(
+        '/api/support/feedback',
+        {
+          method: 'POST',
+          headers: { 'X-Idempotency-Key': entry.id },
+          body: JSON.stringify(entry.payload),
+        },
+      );
+      if (remote.kind === 'ok' && remote.data?.success === true) {
+        syncedIds.add(entry.id);
+      } else if (
+        (remote.kind === 'rejected' && !isRetryableStatus(remote.status)) ||
+        (remote.kind === 'ok' && remote.data?.success === false)
+      ) {
+        droppedIds.add(entry.id);
+      } else {
+        break;
+      }
+    }
+  }
+
+  let remaining = snapshot.length;
+  if (syncedIds.size > 0 || droppedIds.size > 0) {
+    await serializeStorageWrite(async () => {
+      try {
+        const current = await readPendingSubmissionsStrict();
+        const surviving = current.filter(
+          (item) => !syncedIds.has(item.id) && !droppedIds.has(item.id),
+        );
+        remaining = surviving.length;
+        if (surviving.length === 0) {
+          await AsyncStorage.removeItem(PENDING_SUBMISSIONS_STORAGE_KEY);
+        } else {
+          await AsyncStorage.setItem(PENDING_SUBMISSIONS_STORAGE_KEY, JSON.stringify(surviving));
+        }
+      } catch (error) {
+        if (__DEV__) console.warn('[SupportAPI] Failed to update support outbox:', error);
+      }
+    });
+  }
+
+  return { synced: syncedIds.size, dropped: droppedIds.size, remaining };
+}
+
+export function flushPendingSupportSubmissions(): Promise<SupportFlushResult> {
+  if (activeSupportFlush) return activeSupportFlush;
+  activeSupportFlush = runSupportFlush().finally(() => {
+    activeSupportFlush = null;
+  });
+  return activeSupportFlush;
+}
+
 /**
  * Fetch all FAQ items (API-first with persisted local rating deltas)
  */
 export const fetchFAQs = async (category?: FAQCategory): Promise<FAQItem[]> => {
   if (__DEV__) console.log('[SupportAPI] Fetching FAQs', category ? `for category: ${category}` : '');
 
+  const versionBefore = faqRatingsWriteVersion;
   const query = category ? `?category=${encodeURIComponent(category)}` : '';
   const remote = await trySupportRequest<FAQItem[]>(`/api/support/faqs${query}`);
-  if (remote.kind === 'ok' && Array.isArray(remote.data)) return remote.data;
+  if (remote.kind === 'ok' && Array.isArray(remote.data)) {
+    if (!category && versionBefore === faqRatingsWriteVersion) {
+      await serializeStorageWrite(async () => {
+        try {
+          if (versionBefore === faqRatingsWriteVersion) {
+            await AsyncStorage.removeItem(FAQ_RATINGS_STORAGE_KEY);
+          }
+        } catch (error) {
+          if (__DEV__) console.warn('[SupportAPI] Failed to clear stale FAQ ratings:', error);
+        }
+      });
+    }
+    return remote.data;
+  }
 
   const base = category
     ? CURATED_FAQ_DATA.filter((faq) => faq.category === category)
@@ -781,6 +915,7 @@ export default {
   submitFeedback,
   getFAQCategories,
   getPendingSupportSubmissions,
+  flushPendingSupportSubmissions,
   buildSupportMailtoUrl,
   SUPPORT_EMAIL,
 };

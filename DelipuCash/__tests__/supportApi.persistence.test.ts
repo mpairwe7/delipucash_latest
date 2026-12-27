@@ -3,6 +3,7 @@ import {
   SUPPORT_EMAIL,
   buildSupportMailtoUrl,
   fetchFAQs,
+  flushPendingSupportSubmissions,
   getPendingSupportSubmissions,
   rateFAQ,
   submitFeedback,
@@ -28,7 +29,11 @@ describe('services/supportApi persistence and API-first fallback', () => {
     });
     jest.spyOn(useAuthStore, 'getState').mockReturnValue({
       ...useAuthStore.getState(),
-      auth: { token: 'jwt-test-token' } as NonNullable<ReturnType<typeof useAuthStore.getState>['auth']>,
+      isReady: true,
+      auth: {
+        token: 'jwt-test-token',
+        user: { id: 'u1' },
+      } as NonNullable<ReturnType<typeof useAuthStore.getState>['auth']>,
     });
   });
 
@@ -185,5 +190,171 @@ describe('services/supportApi persistence and API-first fallback', () => {
     expect(url).toBe(
       `mailto:${SUPPORT_EMAIL}?subject=Bug%3A%20100%25%20crash%3F&body=Line%201%0ALine%202%20%26%20more`,
     );
+  });
+
+  it('flushes queued submissions, drops 400 rejections, and fails fast on 404', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+
+    await submitFeedback({ rating: 5, category: 'app', comment: 'First', userId: 'u1' });
+    await submitFeedback({ rating: 1, category: 'bug', comment: 'Bad', userId: 'u1' });
+    await submitSupportTicket({
+      userId: 'u1',
+      subject: 'Wait for server',
+      description: 'Should stay queued on 404',
+      category: 'technical',
+      priority: 'low',
+    });
+    await submitFeedback({ rating: 4, category: 'feature', comment: 'Never hit', userId: 'u1' });
+
+    const flushFetch = jest.fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, message: 'ok', ticketId: 'fb-1' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({ message: 'invalid' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({}),
+      });
+    global.fetch = flushFetch as unknown as typeof fetch;
+
+    const result = await flushPendingSupportSubmissions();
+    expect(result).toEqual({ synced: 1, dropped: 1, remaining: 2 });
+    expect(flushFetch).toHaveBeenCalledTimes(3);
+    expect((flushFetch.mock.calls[0][1].headers as Headers).get('X-Idempotency-Key')).toBeTruthy();
+
+    const surviving = await getPendingSupportSubmissions();
+    expect(surviving.map((s) => s.kind)).toEqual(['ticket', 'feedback']);
+  });
+
+  it('keeps entries queued on 401/408/429 and skips another user’s owned ticket', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+
+    await submitSupportTicket({
+      userId: 'other-user',
+      subject: 'Other user ticket',
+      description: 'Must not replay under u1',
+      category: 'account',
+      priority: 'medium',
+    });
+    await submitFeedback({ rating: 5, category: 'app', comment: 'u1 feedback', userId: 'u1' });
+
+    const flushFetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 429,
+      json: async () => ({ message: 'Too many requests' }),
+    });
+    global.fetch = flushFetch as unknown as typeof fetch;
+
+    const result = await flushPendingSupportSubmissions();
+    expect(result).toEqual({ synced: 0, dropped: 0, remaining: 2 });
+    expect(flushFetch).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(flushFetch.mock.calls[0][1].body)) as { comment?: string };
+    expect(body.comment).toBe('u1 feedback');
+  });
+
+  it('deduplicates concurrent flushes and preserves items enqueued mid-flush', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+
+    await submitFeedback({ rating: 5, category: 'app', comment: 'Queued before flush', userId: 'u1' });
+
+    let releaseFirstPost!: (value: unknown) => void;
+    let markFirstPostStarted!: () => void;
+    const firstPostStarted = new Promise<void>((resolve) => {
+      markFirstPostStarted = resolve;
+    });
+    const firstPost = new Promise((resolve) => {
+      releaseFirstPost = resolve;
+    });
+    const flushFetch = jest.fn()
+      .mockImplementationOnce(() => {
+        markFirstPostStarted();
+        return firstPost;
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        json: async () => ({}),
+      });
+    global.fetch = flushFetch as unknown as typeof fetch;
+
+    const flush1 = flushPendingSupportSubmissions();
+    const flush2 = flushPendingSupportSubmissions();
+    expect(flush1).toBe(flush2);
+
+    await firstPostStarted;
+    await submitFeedback({ rating: 4, category: 'feature', comment: 'Enqueued mid-flush', userId: 'u1' });
+
+    releaseFirstPost({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, message: 'ok', ticketId: 'srv-1' }),
+    });
+
+    const result = await flush1;
+    expect(result).toEqual({ synced: 1, dropped: 0, remaining: 1 });
+    expect(flushFetch).toHaveBeenCalledTimes(2);
+
+    const surviving = await getPendingSupportSubmissions();
+    expect(surviving).toHaveLength(1);
+    expect(surviving[0].kind === 'feedback' && surviving[0].payload.comment).toBe('Enqueued mid-flush');
+  });
+
+  it('clears stale local FAQ rating deltas on unfiltered 200 but preserves them on filtered or mid-flight rating', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+
+    await rateFAQ('faq_1', true);
+    const baseline = (await fetchFAQs()).find((f) => f.id === 'faq_1')!.helpful;
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => [],
+    }) as unknown as typeof fetch;
+
+    expect(await fetchFAQs('payments')).toEqual([]);
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+    expect((await fetchFAQs()).find((f) => f.id === 'faq_1')!.helpful).toBe(baseline);
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => [],
+    }) as unknown as typeof fetch;
+    expect(await fetchFAQs()).toEqual([]);
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+    expect((await fetchFAQs()).find((f) => f.id === 'faq_1')!.helpful).toBe(baseline - 1);
   });
 });
