@@ -14,7 +14,7 @@
  * - Reduced-motion support
  */
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -167,12 +167,15 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
   const optionProgress1 = useSharedValue(0);
   const optionProgress2 = useSharedValue(0);
   const optionProgress3 = useSharedValue(0);
-  const optionAnimations = [optionProgress0, optionProgress1, optionProgress2, optionProgress3];
+  const optionAnimations = useMemo(
+    () => [optionProgress0, optionProgress1, optionProgress2, optionProgress3],
+    [optionProgress0, optionProgress1, optionProgress2, optionProgress3],
+  );
 
   // Sync React state → shared value for animated style
   useEffect(() => {
     isExpandedSV.value = isExpanded ? 1 : 0;
-  }, [isExpanded]);
+  }, [isExpanded, isExpandedSV]);
 
   const options: FABOption[] = [
     {
@@ -230,7 +233,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
         anim.value = reduceMotion ? 0 : withTiming(0, { duration: 150 });
       });
     }
-  }, [isExpanded, reduceMotion]);
+  }, [isExpanded, reduceMotion, fabRotation, backdropOpacity, optionAnimations]);
 
   const handleSelect = useCallback((mode: CreationMode) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -251,7 +254,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
 
     // Callback after collapse animation settles
     setTimeout(() => onSelect(mode), 160);
-  }, [onSelect]);
+  }, [onSelect, scaleAnim, fabRotation, backdropOpacity, optionAnimations]);
 
   const triggerPrimaryAction = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -260,7 +263,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
       withTiming(1, { duration: reduceMotion ? 0 : 85 })
     );
     onPrimaryPress?.();
-  }, [reduceMotion, onPrimaryPress]);
+  }, [reduceMotion, onPrimaryPress, scaleAnim]);
 
   const handlePrimaryTap = useCallback(() => {
     if (disabled) return;
@@ -487,7 +490,7 @@ export const CompactFAB: React.FC<CompactFABProps> = ({
       withTiming(1, { duration: 100 })
     );
     onPress();
-  }, [onPress]);
+  }, [onPress, scaleAnim]);
 
   const animStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scaleAnim.value }],
@@ -546,7 +549,7 @@ export const CreationModeSelector: React.FC<CreationModeSelectorProps> = ({
 
   useEffect(() => {
     slideProgress.value = withSpring(visible ? 1 : 0, { stiffness: 65, damping: 11 });
-  }, [visible]);
+  }, [visible, slideProgress]);
 
   const options: FABOption[] = [
     {

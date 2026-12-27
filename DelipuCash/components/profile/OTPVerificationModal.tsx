@@ -71,7 +71,6 @@ import * as Haptics from '@/utils/haptics';
 import {
   useTheme,
   SPACING,
-  TYPOGRAPHY,
   RADIUS,
   withAlpha,
   ICON_SIZE,

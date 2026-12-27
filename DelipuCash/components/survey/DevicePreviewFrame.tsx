@@ -12,7 +12,7 @@
 
 import React from 'react';
 import { View, Text, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
-import { SPACING, RADIUS, TYPOGRAPHY, useTheme, withAlpha } from '@/utils/theme';
+import { SPACING, TYPOGRAPHY, useTheme, withAlpha } from '@/utils/theme';
 
 // ============================================================================
 // TYPES

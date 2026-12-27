@@ -35,22 +35,11 @@ import Animated, {
   withSequence,
   withTiming,
   Easing,
-  withDelay,
-  ReduceMotion,
 } from "react-native-reanimated";
 import { useReducedMotion } from "@/utils/accessibility";
 import { StatusBar } from "expo-status-bar";
 import { useStatusBar } from "@/hooks/useStatusBar";
-import {
-  useTheme,
-  ThemeColors,
-  SPACING,
-  TYPOGRAPHY,
-  RADIUS,
-  ICON_SIZE,
-  COMPONENT_SIZE,
-  BORDER_WIDTH,
-} from "@/utils/theme";
+import { ThemeColors } from "@/utils/theme";
 import { router, Href } from "expo-router";
 import {
   paymentMethods,
@@ -190,7 +179,7 @@ export default function WithdrawScreen(): React.ReactElement {
   // Server-confirmed points deducted
   const [confirmedPointsDeducted, setConfirmedPointsDeducted] = useState<number | null>(null);
   
-  const { data: user, refetch: refetchUser } = useUser();
+  const { data: user } = useUser();
   const { data: unreadCount } = useUnreadNotificationCount();
   const redeemMutation = useRedeem();
   const queryClient = useQueryClient();
@@ -292,7 +281,11 @@ export default function WithdrawScreen(): React.ReactElement {
     } catch {
       // If refetch fails, still navigate — the background invalidation will catch up
     }
-    router.canGoBack() ? router.back() : router.replace('/(tabs)/profile-new');
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/profile-new');
+    }
   }, [queryClient, rewardConfig, syncWalletFromServer]);
 
   const renderStepIndicator = (): React.ReactElement => (

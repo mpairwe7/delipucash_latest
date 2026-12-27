@@ -34,7 +34,6 @@ import {
   Platform,
   ActivityIndicator,
   Alert,
-  Dimensions,
   AccessibilityInfo,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -399,18 +398,25 @@ export function EditProfileModal({
   const saveScale = useSharedValue(1);
   const headerOpacity = useSharedValue(0);
 
+  const hasUser = Boolean(user);
+  const userFirstName = user?.firstName ?? '';
+  const userLastName = user?.lastName ?? '';
+  const userEmail = user?.email ?? '';
+  const userTelephone = user?.telephone ?? '';
+  const userAvatarUri = user?.avatarUri;
+
   // Populate form when modal opens or when user data arrives while open.
   // Deps use individual primitives (not the object ref) so the effect only
   // fires when actual values change.  Skip if the user has already started
   // editing (`isDirty`) to avoid overwriting in-flight input.
   useEffect(() => {
-    if (visible && user && !isDirty) {
+    if (visible && hasUser && !isDirty) {
       setFormData({
-        firstName: (user.firstName ?? '').trim(),
-        lastName: (user.lastName ?? '').trim(),
-        email: (user.email ?? '').trim(),
-        telephone: (user.telephone ?? '').trim(),
-        avatarUri: user.avatarUri,
+        firstName: userFirstName.trim(),
+        lastName: userLastName.trim(),
+        email: userEmail.trim(),
+        telephone: userTelephone.trim(),
+        avatarUri: userAvatarUri,
       });
       setErrors({});
       setShowSuccessCheck(false);
@@ -426,7 +432,7 @@ export function EditProfileModal({
       setIsDirty(false);
       headerOpacity.value = 0;
     }
-  }, [visible, user?.firstName, user?.lastName, user?.email, user?.telephone, user?.avatarUri, isDirty, headerOpacity]);
+  }, [visible, hasUser, userFirstName, userLastName, userEmail, userTelephone, userAvatarUri, isDirty, headerOpacity]);
 
   // Check if form has changes
   const hasChanges = useMemo(() => {

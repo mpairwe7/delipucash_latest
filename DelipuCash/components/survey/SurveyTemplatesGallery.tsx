@@ -86,6 +86,70 @@ interface TemplatesGalleryProps {
   hasSubscription?: boolean;
 }
 
+interface TemplateCardProps {
+  template: SurveyTemplate;
+  colors: ReturnType<typeof useTheme>['colors'];
+  onPress: (template: SurveyTemplate) => void;
+}
+
+const TemplateCard: React.FC<TemplateCardProps> = React.memo(({ template, colors, onPress }) => (
+  <TouchableOpacity
+    style={[
+      styles.templateCard,
+      { backgroundColor: colors.card, borderColor: colors.border },
+    ]}
+    onPress={() => onPress(template)}
+    accessibilityRole="button"
+    accessibilityLabel={`${template.name} template. ${template.questionsCount} questions, ${template.estimatedTime} minutes. ${template.isPremium ? 'Premium' : 'Free'}`}
+  >
+    <View style={styles.templateHeader}>
+      <View style={[styles.templateIcon, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
+        <FileText size={24} color={colors.primary} strokeWidth={1.5} />
+      </View>
+      {template.isPremium && (
+        <View style={[styles.premiumBadge, { backgroundColor: colors.warning }]}>
+          <Sparkles size={10} color="#FFF" />
+          <Text style={styles.premiumBadgeText}>PRO</Text>
+        </View>
+      )}
+    </View>
+
+    <Text style={[styles.templateName, { color: colors.text }]} numberOfLines={2}>
+      {template.name}
+    </Text>
+    <Text style={[styles.templateDescription, { color: colors.textMuted }]} numberOfLines={2}>
+      {template.description}
+    </Text>
+
+    <View style={styles.templateMeta}>
+      <View style={styles.metaItem}>
+        <FileText size={12} color={colors.textSecondary} />
+        <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+          {template.questionsCount} Qs
+        </Text>
+      </View>
+      <View style={styles.metaItem}>
+        <Clock size={12} color={colors.textSecondary} />
+        <Text style={[styles.metaText, { color: colors.textSecondary }]}>
+          {template.estimatedTime} min
+        </Text>
+      </View>
+    </View>
+
+    <View style={styles.templateTags}>
+      {template.tags.slice(0, 2).map((tag) => (
+        <View
+          key={tag}
+          style={[styles.tag, { backgroundColor: withAlpha(colors.primary, 0.08) }]}
+        >
+          <Text style={[styles.tagText, { color: colors.primary }]}>{tag}</Text>
+        </View>
+      ))}
+    </View>
+  </TouchableOpacity>
+));
+TemplateCard.displayName = 'TemplateCard';
+
 // ============================================================================
 // MAIN COMPONENT
 // ============================================================================
@@ -192,69 +256,13 @@ export const SurveyTemplatesGallery: React.FC<TemplatesGalleryProps> = ({
     </TouchableOpacity>
   );
 
-  // Template card component
-  const TemplateCard: React.FC<{ template: SurveyTemplate }> = ({ template }) => (
-    <TouchableOpacity
-      style={[
-        styles.templateCard,
-        { backgroundColor: colors.card, borderColor: colors.border },
-      ]}
-      onPress={() => handleTemplatePress(template)}
-      accessibilityRole="button"
-      accessibilityLabel={`${template.name} template. ${template.questionsCount} questions, ${template.estimatedTime} minutes. ${template.isPremium ? 'Premium' : 'Free'}`}
-    >
-      <View style={styles.templateHeader}>
-        <View style={[styles.templateIcon, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
-          <FileText size={24} color={colors.primary} strokeWidth={1.5} />
-        </View>
-        {template.isPremium && (
-          <View style={[styles.premiumBadge, { backgroundColor: colors.warning }]}>
-            <Sparkles size={10} color="#FFF" />
-            <Text style={styles.premiumBadgeText}>PRO</Text>
-          </View>
-        )}
-      </View>
-
-      <Text style={[styles.templateName, { color: colors.text }]} numberOfLines={2}>
-        {template.name}
-      </Text>
-      <Text style={[styles.templateDescription, { color: colors.textMuted }]} numberOfLines={2}>
-        {template.description}
-      </Text>
-
-      <View style={styles.templateMeta}>
-        <View style={styles.metaItem}>
-          <FileText size={12} color={colors.textSecondary} />
-          <Text style={[styles.metaText, { color: colors.textSecondary }]}>
-            {template.questionsCount} Qs
-          </Text>
-        </View>
-        <View style={styles.metaItem}>
-          <Clock size={12} color={colors.textSecondary} />
-          <Text style={[styles.metaText, { color: colors.textSecondary }]}>
-            {template.estimatedTime} min
-          </Text>
-        </View>
-      </View>
-
-      <View style={styles.templateTags}>
-        {template.tags.slice(0, 2).map((tag) => (
-          <View
-            key={tag}
-            style={[styles.tag, { backgroundColor: withAlpha(colors.primary, 0.08) }]}
-          >
-            <Text style={[styles.tagText, { color: colors.primary }]}>{tag}</Text>
-          </View>
-        ))}
-      </View>
-    </TouchableOpacity>
-  );
-
   // Stable FlatList callbacks
   const templateKeyExtractor = useCallback((item: SurveyTemplate) => item.id, []);
 
   const renderTemplate = useCallback(
-    ({ item }: { item: SurveyTemplate }) => <TemplateCard template={item} />,
+    ({ item }: { item: SurveyTemplate }) => (
+      <TemplateCard template={item} colors={colors} onPress={handleTemplatePress} />
+    ),
     [colors, handleTemplatePress]
   );
 

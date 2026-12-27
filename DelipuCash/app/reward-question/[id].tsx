@@ -40,11 +40,7 @@ import { RewardAnswerResult, RewardQuestionType, TextInputOptions } from "@/type
 import {
   TextAnswerInput,
   CountdownTimer,
-  countdownStyles,
   WinnerRow,
-  WinnersSection,
-  TrustCard,
-  formatTime,
 } from "@/components/reward";
 import {
   BORDER_WIDTH,
@@ -362,7 +358,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     transitionOpacity.value = 1;
     transitionTranslateX.value = 0;
     recordQuestionStart();
-  }, [questionId, transitionOpacity, transitionTranslateX, recordQuestionStart]);
+  }, [questionId, transitionOpacity, transitionTranslateX, recordQuestionStart, setShowResultOverlay]);
 
   // ── Unanswered reward questions for auto-transition (excludes instant rewards) ──
   // Excludes full/completed questions so transitions never land on a dead-end.
@@ -468,7 +464,11 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
   // ── Handlers ──
   const handleBack = useCallback((): void => {
     triggerHaptic("light");
-    router.canGoBack() ? router.back() : router.replace('/reward-questions' as Href);
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/reward-questions' as Href);
+    }
   }, []);
 
   // Navigate to next question after transition animation completes
@@ -733,8 +733,8 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     isAuthenticated,
     userPhone,
     hasAlreadyAttempted,
+    isOptimisticLocked,
     rewardAmount,
-    rewardPoints,
     submitAnswer,
     markQuestionAttempted,
     confirmReward,
@@ -823,7 +823,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     setQuickRedeemPhone(undefined);
     setShowSessionSummary(false);
     setShowRedemptionModal(true);
-  }, []);
+  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleRedeemAirtime = useCallback(() => {
     setQuickRedeemType(undefined);
@@ -831,7 +831,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     setQuickRedeemPhone(undefined);
     setShowSessionSummary(false);
     setShowRedemptionModal(true);
-  }, []);
+  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleQuickRedeem = useCallback((provider: 'MTN' | 'AIRTEL', phoneNumber: string) => {
     setQuickRedeemType('CASH');
@@ -839,21 +839,29 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     setQuickRedeemPhone(phoneNumber);
     setShowSessionSummary(false);
     setShowRedemptionModal(true);
-  }, []);
+  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleContinue = useCallback(() => {
     setShowSessionSummary(false);
-    router.canGoBack() ? router.back() : router.replace('/reward-questions' as Href);
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/reward-questions' as Href);
+    }
   }, []);
 
   const handleCloseSession = useCallback(() => {
     setShowSessionSummary(false);
-    router.canGoBack() ? router.back() : router.replace('/reward-questions' as Href);
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/reward-questions' as Href);
+    }
   }, []);
 
   const handleOverlayDismiss = useCallback(() => {
     setShowResultOverlay(false);
-  }, []);
+  }, [setShowResultOverlay]);
 
   const handleCloseRedemption = useCallback(() => {
     setShowRedemptionModal(false);

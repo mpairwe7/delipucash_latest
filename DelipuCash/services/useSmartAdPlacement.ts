@@ -257,9 +257,11 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
     return true;
   }, [canShowAd, forceShow, placementType, position]);
 
-  const recommendedDelay = useMemo(() => {
-    return calculateRecommendedDelay(placementType, userFatigueRef.current, sessionImpressionsRef.current);
-  }, [placementType, refreshTrigger]);
+  const recommendedDelay = calculateRecommendedDelay(
+    placementType,
+    userFatigueRef.current,
+    sessionImpressionsRef.current,
+  );
 
   // ========== EFFECTS ==========
 
@@ -318,7 +320,7 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
     setCanShowAd(true);
     setBlockedReason(null);
     setIsReady(true);
-  }, [placementType, forceShow, contextConfig, refreshTrigger]);
+  }, [placementType, adId, forceShow, contextConfig, refreshTrigger]);
 
   // Load context state from AsyncStorage (once per context type)
   useEffect(() => {

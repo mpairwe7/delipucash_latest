@@ -26,7 +26,6 @@ import {
   RefreshCw,
   Send,
   Type,
-  X,
   Zap,
 } from "lucide-react-native";
 import { PrimaryButton } from "@/components/PrimaryButton";

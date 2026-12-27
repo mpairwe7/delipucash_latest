@@ -34,7 +34,6 @@ import {
   Share,
   AppState,
   AppStateStatus,
-  Platform,
   Linking,
   Alert,
 } from 'react-native';
@@ -44,7 +43,6 @@ import Animated, {
   withTiming,
   withSpring,
   interpolate,
-  Extrapolation,
   FadeIn,
   FadeOut,
 } from 'react-native-reanimated';
@@ -57,10 +55,7 @@ import {
   Camera,
   LayoutGrid,
   Play,
-  Search,
   Bell,
-  X,
-  Mic,
   Sparkles,
   Zap,
   WifiOff,
@@ -86,8 +81,6 @@ import { useStatusBar } from '@/hooks/useStatusBar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useUnreadNotificationCount } from '@/services/notificationHooks';
 import {
-  useInfiniteVideos,
-  useTrendingVideos,
   useInfiniteFollowingVideos,
   useLikeVideo,
   useBookmarkVideo,
@@ -154,7 +147,7 @@ import { useVideoPremium } from '@/services/purchasesHooks';
 // Payment components: InlinePremiumSection lives in /video-subscription screen
 import { generateVideoShareUrl } from '@/utils/share';
 import { blendFeed, getColdStartTier } from '@/utils/feedBlender';
-import { insertAdsIntoFeed, DEFAULT_AD_CONFIG, type FeedItem } from '@/utils/feedAdEngine';
+import { insertAdsIntoFeed, DEFAULT_AD_CONFIG } from '@/utils/feedAdEngine';
 
 // ============================================================================
 // CONSTANTS & 2026 CONFIGURATION
@@ -361,7 +354,7 @@ const MiniPlayerWrapper = React.memo(function MiniPlayerWrapper({
 // ============================================================================
 
 export default function VideosScreen(): React.ReactElement {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
   const { isReady: authReady, isAuthenticated } = useAuth();
   const { isPremium: hasVideoPremium, isLoading: videoPremiumLoading } = useVideoPremium();
 
@@ -371,7 +364,7 @@ export default function VideosScreen(): React.ReactElement {
   // ============================================================================
 
   // Focus-aware status bar management — re-applies correct style on tab switch
-  const { colors: _sbColors, style: statusBarStyle } = useStatusBar();
+  const { style: statusBarStyle } = useStatusBar();
   const insets = useSafeAreaInsets();
 
   // ============================================================================
@@ -389,7 +382,6 @@ export default function VideosScreen(): React.ReactElement {
   // Hidden content store (persisted)
   const hiddenVideoIds = useHiddenContentStore(s => s.hiddenVideoIds);
   const hiddenCreatorIds = useHiddenContentStore(s => s.hiddenCreatorIds);
-  const hideVideo = useHiddenContentStore(s => s.hideVideo);
   const hideCreator = useHiddenContentStore(s => s.hideCreator);
   const markNotInterested = useHiddenContentStore(s => s.markNotInterested);
 
@@ -400,14 +392,12 @@ export default function VideosScreen(): React.ReactElement {
   const toggleBookmark = useVideoFeedStore(s => s.toggleBookmark);
   const openComments = useVideoFeedStore(s => s.openComments);
   const closeComments = useVideoFeedStore(s => s.closeComments);
-  const openFullPlayer = useVideoFeedStore(s => s.openFullPlayer);
   const closeFullPlayer = useVideoFeedStore(s => s.closeFullPlayer);
   const closeMiniPlayer = useVideoFeedStore(s => s.closeMiniPlayer);
   const expandMiniPlayer = useVideoFeedStore(s => s.expandMiniPlayer);
   const setRefreshing = useVideoFeedStore(s => s.setRefreshing);
   const setLoadingMore = useVideoFeedStore(s => s.setLoadingMore);
   const getVideoById = useVideoFeedStore(s => s.getVideoById);
-  const setPlayerStatus = useVideoFeedStore(s => s.setPlayerStatus);
   // Lifecycle management - Industry Standard: TikTok/YouTube/Instagram pattern
   const setScreenFocused = useVideoFeedStore(s => s.setScreenFocused);
   const setAppActive = useVideoFeedStore(s => s.setAppActive);
@@ -1001,11 +991,6 @@ export default function VideosScreen(): React.ReactElement {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
   }, [authReady, isAuthenticated, toggleBookmark, bookmarkVideoMutate]);
 
-  const handleExpandPlayer = useCallback((video: Video) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    openFullPlayer(video.id);
-  }, [openFullPlayer]);
-
   // Ad handlers for analytics tracking - Following IAB Standards
   const handleAdClick = useCallback((ad: Ad) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1164,7 +1149,7 @@ export default function VideosScreen(): React.ReactElement {
       // Record impression against the selected ad for cooldown tracking
       adFrequency.recordImpression(selectedAd.id, 'interstitial', true);
     }
-  }, [videoAds, adFrequency]);
+  }, [videoAds, adFrequency, recordCompletion]);
 
   const handleTabChange = useCallback((tab: FeedTab) => {
     // 2026: Rigid haptic for tab switch - distinct from soft interactions

@@ -14,7 +14,6 @@ import {
   Image,
   KeyboardAvoidingView,
   ScrollView,
-  Platform,
   ActivityIndicator,
 } from 'react-native';
 import { Upload, Trash2, Film } from 'lucide-react-native';

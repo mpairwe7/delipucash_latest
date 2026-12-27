@@ -8,11 +8,11 @@
  * aborts the XHR when it fires, and resolves { cancelled: true } (this API
  * resolves errors rather than rejecting).
  */
+import { uploadSurveyFile } from '@/services/surveyFileApi';
+
 jest.mock('@/utils/auth/store', () => ({
   useAuthStore: { getState: () => ({ auth: { token: 'test-token' } }) },
 }));
-
-import { uploadSurveyFile } from '@/services/surveyFileApi';
 
 // Minimal XHR mock — records abort() and fires the matching handler.
 class MockXHR {

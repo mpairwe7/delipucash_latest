@@ -15,6 +15,7 @@ import {
   makeUploadSurvey,
   makeAttemptStatus,
 } from '@/__tests__/fixtures/survey.factory';
+import SurveyAttemptScreen from '@/app/survey/[id]';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -39,8 +40,6 @@ jest.mock('@/components/survey/SurveyCompletionOverlay', () => ({
   __esModule: true,
   SurveyCompletionOverlay: () => null,
 }));
-
-import SurveyAttemptScreen from '@/app/survey/[id]';
 
 const RADIO_OPTS = JSON.stringify([
   { id: 'yes', text: 'Yes' },

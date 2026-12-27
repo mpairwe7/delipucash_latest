@@ -74,7 +74,7 @@ const AnimatedBalanceInner = React.memo<AnimatedBalanceProps>(({
 
       previousValueRef.current = value;
     }
-  }, [value, duration, formatFn]);
+  }, [value, duration, formatFn, animatedValue, scale]);
 
   const scaleStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],

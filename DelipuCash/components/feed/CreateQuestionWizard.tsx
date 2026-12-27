@@ -41,7 +41,6 @@ import {
   AccessibilityInfo,
 } from "react-native";
 import Animated, {
-  FadeIn,
   SlideInRight,
   SlideOutLeft,
 } from "react-native-reanimated";

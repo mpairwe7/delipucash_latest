@@ -99,7 +99,7 @@ const ConfettiParticle: React.FC<{
       withTiming(360 * seed.rotDir, { duration: 1000 }),
     );
     opacity.value = withDelay(d + 600, withTiming(0, { duration: 400 }));
-  }, []);
+  }, [index, opacity, rotate, scale, seed.dx, seed.rotDir, seed.speed, x, y]);
 
   const style = useAnimatedStyle(() => ({
     transform: [
@@ -148,7 +148,7 @@ const AnimatedEarnings: React.FC<{ amount: number; color: string }> = ({ amount,
       300,
       withTiming(amount, { duration: 600, easing: Easing.out(Easing.cubic) }),
     );
-  }, [amount]);
+  }, [amount, animatedValue, opacity, translateY]);
 
   useDerivedValue(() => {
     const rounded = Math.round(animatedValue.value);
@@ -216,7 +216,7 @@ export const AnswerResultOverlay: React.FC<AnswerResultOverlayProps> = ({
         timerRef.current = null;
       }
     };
-  }, [visible, isCorrect, earnedAmount, earnedPoints, streakCount, onDismiss]);
+  }, [visible, isCorrect, earnedAmount, earnedPoints, streakCount, onDismiss, opacity, translateY]);
 
   const overlayStyle = useAnimatedStyle(() => ({
     transform: [{ translateY: translateY.value }],

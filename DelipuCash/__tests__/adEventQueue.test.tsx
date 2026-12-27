@@ -18,7 +18,6 @@ jest.mock('@/services/adApi', () => ({
 
 const recordAdImpression = adApi.recordAdImpression as jest.Mock;
 const recordAdClick = adApi.recordAdClick as jest.Mock;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const enqueue = (kind: 'impression' | 'click', eventId: string, adId = 'ad-1') =>
   useAdEventQueueStore.getState().enqueue({ kind, eventId, payload: { adId, eventId } as any });
 

@@ -21,6 +21,7 @@ import {
   makeUploadSurvey,
   makeAttemptStatus,
 } from '@/__tests__/fixtures/survey.factory';
+import SurveyAttemptScreen from '@/app/survey/[id]';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -59,8 +60,6 @@ jest.mock('@/services/configHooks', () => ({
     },
   }),
 }));
-
-import SurveyAttemptScreen from '@/app/survey/[id]';
 
 const mockUseSurvey = useSurvey as jest.Mock;
 const mockUseCheckAttempt = useCheckSurveyAttempt as jest.Mock;

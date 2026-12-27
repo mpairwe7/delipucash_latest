@@ -22,13 +22,12 @@ import {
 } from "@/utils/theme";
 import { router, useLocalSearchParams } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { MessageSquare, RefreshCw, Send } from "lucide-react-native";
+import { MessageSquare, Send } from "lucide-react-native";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   FlatList,
   KeyboardAvoidingView,
   Platform,
-  Pressable,
   RefreshControl,
   StyleSheet,
   Text,

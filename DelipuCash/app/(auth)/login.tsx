@@ -4,7 +4,6 @@ import { OTPVerificationModal } from "@/components/profile/OTPVerificationModal"
 import { AuthErrorMessage } from "@/components/ui/AuthErrorMessage";
 import { useSend2FACodeMutation, useVerify2FALoginMutation } from "@/services/authHooks";
 import { useAuth } from "@/utils/auth";
-import { useAuthStore } from "@/utils/auth/store";
 import {
     SPACING,
     TYPOGRAPHY,

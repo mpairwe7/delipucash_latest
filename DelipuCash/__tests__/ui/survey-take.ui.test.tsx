@@ -9,7 +9,7 @@
  * and the file-upload question (expo-document-picker) are stubbed so the screen renders in jsdom.
  */
 import React from 'react';
-import { Alert } from 'react-native';
+import { Alert, Text as MockText, TouchableOpacity as MockTouchableOpacity } from 'react-native';
 import { renderWithProviders, screen, fireEvent, act } from '@/test-utils';
 import { useSurvey, useCheckSurveyAttempt, useSubmitSurvey } from '@/services/hooks';
 import { useSurveyAttemptStore } from '@/store/SurveyAttemptStore';
@@ -19,6 +19,7 @@ import {
   makeUploadSurvey,
   makeAttemptStatus,
 } from '@/__tests__/fixtures/survey.factory';
+import SurveyAttemptScreen from '@/app/survey/[id]';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -60,8 +61,7 @@ jest.mock('@/components/survey/FileUploadQuestion', () => ({
 // The success overlay is confetti/reanimated-heavy and non-deterministic. Stub it to a props
 // renderer so the success branch (and the awarded points it receives) can be asserted.
 jest.mock('@/components/survey/SurveyCompletionOverlay', () => {
-  const React = require('react');
-  const { Text, TouchableOpacity } = require('react-native');
+  const React = jest.requireActual<typeof import('react')>('react');
   return {
     __esModule: true,
     SurveyCompletionOverlay: ({
@@ -72,14 +72,12 @@ jest.mock('@/components/survey/SurveyCompletionOverlay', () => {
       onBackToSurveys: () => void;
     }) =>
       React.createElement(
-        TouchableOpacity,
+        MockTouchableOpacity,
         { accessibilityRole: 'button', accessibilityLabel: 'Back to surveys', onPress: onBackToSurveys },
-        React.createElement(Text, null, `Completed: ${pointsEarned} pts`)
+        React.createElement(MockText, null, `Completed: ${pointsEarned} pts`)
       ),
   };
 });
-
-import SurveyAttemptScreen from '@/app/survey/[id]';
 
 const mockUseSurvey = useSurvey as jest.Mock;
 const mockUseCheckAttempt = useCheckSurveyAttempt as jest.Mock;

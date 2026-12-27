@@ -30,9 +30,6 @@ import {
 import { useShouldShowAds } from "@/services/useShouldShowAds";
 import {
   BannerAd,
-  NativeAd,
-  FeaturedAd,
-  AdPlacementWrapper,
   AdCarousel,
   BetweenContentAd,
 } from "@/components/ads";
@@ -180,7 +177,6 @@ export default function HomePage(): React.ReactElement {
     removeFromHistory,
     clearHistory,
     submitSearch,
-    suggestions,
   } = useSearch({
     data: searchableData,
     searchFields: ['title', 'description'],

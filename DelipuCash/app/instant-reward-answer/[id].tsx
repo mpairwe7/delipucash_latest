@@ -12,11 +12,8 @@ import { RewardAnswerResult, RewardQuestionType, TextInputOptions } from "@/type
 import {
   TextAnswerInput,
   CountdownTimer,
-  countdownStyles,
-  WinnerRow,
   WinnersSection,
   TrustCard,
-  formatTime,
 } from "@/components/reward";
 import {
     BORDER_WIDTH,
@@ -178,7 +175,6 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
   const showSessionClosed = sessionClosed.show;
   const sessionClosedReason = sessionClosed.reason;
   const setShowSessionClosed = useCallback((show: boolean) => setSessionClosed(prev => ({ ...prev, show })), []);
-  const setSessionClosedReason = useCallback((reason: 'EXPIRED' | 'SLOTS_FULL' | 'COMPLETED') => setSessionClosed(prev => ({ ...prev, reason })), []);
 
   const [quickRedeem, setQuickRedeem] = useState<{ provider?: 'MTN' | 'AIRTEL'; phone?: string; type?: 'CASH' | 'AIRTIME' }>({});
   const quickRedeemProvider = quickRedeem.provider;
@@ -194,9 +190,6 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
   const overlayEarned = overlay.earned;
   const overlayEarnedPoints = overlay.earnedPoints;
   const setShowResultOverlay = useCallback((show: boolean) => setOverlay(prev => ({ ...prev, show })), []);
-  const setOverlayIsCorrect = useCallback((v: boolean) => setOverlay(prev => ({ ...prev, isCorrect: v })), []);
-  const setOverlayEarned = useCallback((v: number) => setOverlay(prev => ({ ...prev, earned: v })), []);
-  const setOverlayEarnedPoints = useCallback((v: number) => setOverlay(prev => ({ ...prev, earnedPoints: v })), []);
   const submitGuardRef = useRef(false);
   const { showToast } = useToast();
 
@@ -355,7 +348,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     transitionOpacity.value = 1;
     transitionTranslateX.value = 0;
     recordQuestionStart();
-  }, [questionId, transitionOpacity, transitionTranslateX, recordQuestionStart]);
+  }, [questionId, transitionOpacity, transitionTranslateX, recordQuestionStart, setShowResultOverlay]);
 
   // Offline queue flush is handled globally by useOfflineQueueProcessor in _layout.tsx
 
@@ -541,7 +534,11 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
 
   const handleBack = useCallback((): void => {
     triggerHaptic('light');
-    router.canGoBack() ? router.back() : router.replace('/instant-reward-questions');
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/instant-reward-questions');
+    }
   }, []);
 
   // Navigate to next question after transition animation completes
@@ -797,7 +794,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
         },
       }
     );
-  }, [question, selectedOption, textAnswer, isTextInput, isAuthenticated, userPhone, hasAlreadyAttempted, rewardAmount, rewardPoints, submitAnswer, markQuestionAttempted, confirmReward, updateSessionSummary, unansweredQuestions, handleTransitionToNext, showToast, addPendingSubmission, hasPendingSubmission, isOnline, user, recordAdQuestionAnswered]);
+  }, [question, selectedOption, textAnswer, isTextInput, isAuthenticated, userPhone, hasAlreadyAttempted, rewardAmount, submitAnswer, markQuestionAttempted, confirmReward, updateSessionSummary, unansweredQuestions, handleTransitionToNext, showToast, addPendingSubmission, hasPendingSubmission, isOnline, user, recordAdQuestionAnswered]);
 
   // Handle redemption via unified useRedeem hook
   // The hook manages idempotency keys, optimistic updates, cache invalidation, and burst polling
@@ -854,7 +851,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     setQuickRedeemPhone(undefined);
     setShowSessionSummary(false);
     setShowRedemptionModal(true);
-  }, []);
+  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleRedeemAirtime = useCallback(() => {
     setQuickRedeemType(undefined);
@@ -862,7 +859,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     setQuickRedeemPhone(undefined);
     setShowSessionSummary(false);
     setShowRedemptionModal(true);
-  }, []);
+  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleQuickRedeem = useCallback((provider: 'MTN' | 'AIRTEL', phoneNumber: string) => {
     setQuickRedeemType('CASH');
@@ -870,7 +867,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     setQuickRedeemPhone(phoneNumber);
     setShowSessionSummary(false);
     setShowRedemptionModal(true);
-  }, []);
+  }, [setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   // Continue after session summary: refetch fresh data, start new session
   // if open questions exist, otherwise gracefully exit (Instagram/TikTok pattern)
@@ -903,12 +900,16 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
 
   const handleCloseSession = useCallback(() => {
     setShowSessionSummary(false);
-    router.canGoBack() ? router.back() : router.replace('/instant-reward-questions');
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/instant-reward-questions');
+    }
   }, []);
 
   const handleOverlayDismiss = useCallback(() => {
     setShowResultOverlay(false);
-  }, []);
+  }, [setShowResultOverlay]);
 
   const handleCloseRedemption = useCallback(() => {
     setShowRedemptionModal(false);
@@ -947,7 +948,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
       endSession();
       setShowSessionSummary(true);
     }
-  }, [refetchAllQuestions, questionId, question?.isInstantReward, attemptHistory, transitionOpacity, transitionTranslateX, executeTransition, endSession]);
+  }, [refetchAllQuestions, questionId, question?.isInstantReward, attemptHistory, transitionOpacity, transitionTranslateX, executeTransition, endSession, setShowSessionClosed]);
 
   const handleSessionClosedRedeem = useCallback(() => {
     triggerHaptic('medium');
@@ -956,13 +957,17 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     setQuickRedeemProvider(undefined);
     setQuickRedeemPhone(undefined);
     setShowRedemptionModal(true);
-  }, []);
+  }, [setShowSessionClosed, setQuickRedeemPhone, setQuickRedeemProvider, setQuickRedeemType]);
 
   const handleSessionClosedExit = useCallback(() => {
     triggerHaptic('light');
     setShowSessionClosed(false);
-    router.canGoBack() ? router.back() : router.replace('/instant-reward-questions');
-  }, []);
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/instant-reward-questions');
+    }
+  }, [setShowSessionClosed]);
 
   const averageTimeSeconds = useMemo(() => {
     const { questionsAnswered, totalTimeSpentMs } = sessionSummary;

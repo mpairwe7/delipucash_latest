@@ -15,6 +15,7 @@ import {
 } from '@/services/questionHooks';
 import { useLikeResponse, useDislikeResponse } from '@/services/hooks';
 import { makeQuestionDetail } from '@/__tests__/fixtures/question.factory';
+import QuestionCommentsScreen from '@/app/question-detail';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -32,9 +33,6 @@ jest.mock('@/services/hooks', () => ({
   useLikeResponse: jest.fn(),
   useDislikeResponse: jest.fn(),
 }));
-
-// Imported after jest.mock so the default export wiring resolves to the mocked module.
-import QuestionCommentsScreen from '@/app/question-detail';
 
 const mockUseQuestionDetail = useQuestionDetail as jest.Mock;
 const mockUseSubmit = useSubmitQuestionResponse as jest.Mock;

@@ -155,14 +155,17 @@ export function useQuizAdPlacement({
     setQuestionsAnswered((prev) => prev + 1);
   }, []);
 
+  const { trackImpression: trackPostAnswerPlacementImpression } = postAnswerPlacement;
+  const { trackImpression: trackSessionPlacementImpression } = sessionPlacement;
+
   const trackPostAnswerImpression = useCallback(async () => {
     lastAdShownAtRef.current = questionsAnswered;
-    await postAnswerPlacement.trackImpression();
-  }, [questionsAnswered, postAnswerPlacement.trackImpression]);
+    await trackPostAnswerPlacementImpression();
+  }, [questionsAnswered, trackPostAnswerPlacementImpression]);
 
   const trackSessionImpression = useCallback(async () => {
-    await sessionPlacement.trackImpression();
-  }, [sessionPlacement.trackImpression]);
+    await trackSessionPlacementImpression();
+  }, [trackSessionPlacementImpression]);
 
   return useMemo(() => ({
     postAnswerAd,

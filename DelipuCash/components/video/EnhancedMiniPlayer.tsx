@@ -60,7 +60,6 @@ import {
   X,
   ChevronUp,
   SkipForward,
-  BadgeCheck,
 } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
 import {

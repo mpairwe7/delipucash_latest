@@ -29,7 +29,6 @@ import {
   TYPOGRAPHY,
   RADIUS,
   SHADOWS,
-  withAlpha,
 } from '@/utils/theme';
 import { triggerHaptic } from '@/utils/quiz-utils';
 

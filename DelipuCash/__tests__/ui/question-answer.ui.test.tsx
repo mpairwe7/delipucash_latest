@@ -15,6 +15,7 @@ import {
 } from '@/services/questionHooks';
 import { useQuestionAnswerStore } from '@/store';
 import { makeQuestionDetail } from '@/__tests__/fixtures/question.factory';
+import QuestionAnswerScreen from '@/app/question-answer/[id]';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -45,8 +46,6 @@ jest.mock('@/components/ads/PostQuestionAdSlot', () => ({
   __esModule: true,
   PostQuestionAdSlot: () => null,
 }));
-
-import QuestionAnswerScreen from '@/app/question-answer/[id]';
 
 const mockUseQuestionDetail = useQuestionDetail as jest.Mock;
 const mockUseSubmit = useSubmitQuestionResponse as jest.Mock;

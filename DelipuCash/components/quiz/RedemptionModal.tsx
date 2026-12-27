@@ -14,7 +14,7 @@
  * - Keyboard-aware layout with smooth transitions
  */
 
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -38,7 +38,6 @@ import Animated, {
   Easing,
   FadeIn,
   FadeInDown,
-  FadeInUp,
   SlideInDown,
 } from 'react-native-reanimated';
 import { BlurView } from 'expo-blur';
@@ -48,14 +47,11 @@ import {
   Smartphone,
   Check,
   AlertCircle,
-  Phone,
   ChevronRight,
   ChevronLeft,
-  ArrowRight,
   CircleCheck,
   CircleX,
   Shield,
-  Sparkles,
   ArrowUpRight,
   Copy,
 } from 'lucide-react-native';
@@ -80,11 +76,10 @@ import {
   PaymentProvider,
   pointsToCash,
   getRedemptionOptions,
-  type RewardConfig,
 } from '@/store/InstantRewardStore';
 import { useRewardConfig } from '@/services/configHooks';
 import { triggerHaptic } from '@/utils/quiz-utils';
-import { usePaymentFlowStore, selectLastUsedPhone, selectLastUsedProvider } from '@/store/PaymentFlowStore';
+import { usePaymentFlowStore } from '@/store/PaymentFlowStore';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -253,7 +248,7 @@ const ConfettiParticle: React.FC<{
       withTiming(360 * seed.rotDir, { duration: 1200 }),
     );
     opacity.value = withDelay(d + 700, withTiming(0, { duration: 500 }));
-  }, []);
+  }, [index, opacity, rotate, scale, seed.dx, seed.rotDir, seed.speed, x, y]);
 
   const style = useAnimatedStyle(() => ({
     transform: [
@@ -331,8 +326,6 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   const { height: screenHeight } = useWindowDimensions();
 
   // Cross-flow phone pre-fill from PaymentFlowStore (M7)
-  const lastUsedPhone = usePaymentFlowStore(selectLastUsedPhone);
-  const lastUsedProvider = usePaymentFlowStore(selectLastUsedProvider);
   const setLastUsedDetails = usePaymentFlowStore((s) => s.setLastUsedDetails);
 
   // State
@@ -342,7 +335,6 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   const [selectedProvider, setSelectedProvider] = useState<PaymentProvider>('MTN');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [transactionRef, setTransactionRef] = useState<string | null>(null);
 
   // Track whether the phone was pre-filled from profile (for UI hint)
@@ -355,7 +347,6 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   useEffect(() => {
     if (visible) {
       setError(null);
-      setSuccessMessage(null);
       setTransactionRef(null);
 
       if (initialType && initialProvider && initialPhone) {
@@ -372,7 +363,8 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         setSelectedAmount(0);
 
         // Pre-fill phone: profile > PaymentFlowStore > empty
-        const prefillPhone = userPhone || lastUsedPhone || '';
+        const { lastUsedPhone: storedPhone, lastUsedProvider: storedProvider } = usePaymentFlowStore.getState();
+        const prefillPhone = userPhone || storedPhone || '';
         setPhoneNumber(prefillPhone);
         setIsPhonePrefilled(!!prefillPhone);
 
@@ -380,8 +372,8 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         if (prefillPhone) {
           const detected = detectProviderFromPhone(prefillPhone);
           if (detected) setSelectedProvider(detected);
-        } else if (lastUsedProvider) {
-          setSelectedProvider(lastUsedProvider);
+        } else if (storedProvider) {
+          setSelectedProvider(storedProvider);
         }
       }
     }
@@ -396,6 +388,9 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
     ? getRedemptionOptions(rewardConfig).filter((opt) => opt.points <= availablePoints)
     : [];
 
+  const errorRef = useRef(error);
+  useEffect(() => { errorRef.current = error; }, [error]);
+
   // Announce step transitions to screen readers
   useEffect(() => {
     if (!visible) return;
@@ -408,7 +403,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
     } else if (step === 'PROCESSING') {
       AccessibilityInfo.announceForAccessibility('Processing your redemption, please wait.');
     } else if (step === 'ERROR') {
-      AccessibilityInfo.announceForAccessibility(`Redemption failed. ${error || ''}`);
+      AccessibilityInfo.announceForAccessibility(`Redemption failed. ${errorRef.current || ''}`);
     }
   }, [step, visible]);
 
@@ -457,9 +452,6 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         // Persist phone/provider for cross-flow pre-fill on next redemption
         setLastUsedDetails(cleanPhone, selectedProvider);
         setTransactionRef(result.transactionRef ?? null);
-        setSuccessMessage(
-          result.message || `${formatCurrency(cashValue)} sent to your ${selectedProvider} number!`,
-        );
         setStep('SUCCESS');
         AccessibilityInfo.announceForAccessibility(
           `Redemption successful. ${formatCurrency(cashValue)} sent.`,
@@ -474,7 +466,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
       setError(err instanceof Error ? err.message : 'An error occurred');
       setStep('ERROR');
     }
-  }, [selectedType, selectedAmount, phoneNumber, selectedProvider, onRedeem]);
+  }, [isLoading, step, selectedType, selectedAmount, phoneNumber, selectedProvider, rewardConfig, onRedeem, setLastUsedDetails]);
 
   const handleBack = useCallback(() => {
     triggerHaptic('light');

@@ -55,7 +55,7 @@ export class SSEManager {
   private netInfoUnsubscribe: (() => void) | null = null;
 
   // Event batching state
-  private eventBatch: Array<{ type: SSEEventType; data: unknown }> = [];
+  private eventBatch: { type: SSEEventType; data: unknown }[] = [];
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
   private noBodyLogged = false;
 

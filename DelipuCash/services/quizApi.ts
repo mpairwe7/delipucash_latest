@@ -14,6 +14,11 @@ import {
   PaymentStatus,
 } from '@/types';
 import { useAuthStore } from '@/utils/auth/store';
+import {
+  pointsToUgx as configPointsToUgx,
+  getRedemptionOptions as configGetRedemptionOptions,
+  type RewardConfig,
+} from './configHooks';
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_URL || '';
 
@@ -329,13 +334,6 @@ export function useInitiateDisbursement(): UseMutationResult<
 // Points Conversion Utilities
 // Delegates to config-driven helpers; accepts optional RewardConfig
 // ===========================================
-
-import {
-  pointsToUgx as configPointsToUgx,
-  ugxToPoints as configUgxToPoints,
-  getRedemptionOptions as configGetRedemptionOptions,
-  type RewardConfig,
-} from './configHooks';
 
 /** UI fallback — overridden by config.minWithdrawalPoints at runtime */
 export const MIN_REDEMPTION_POINTS = 50;

@@ -5,6 +5,13 @@
  * activity — without needing AsyncStorage / Zustand persist round-trips.
  */
 
+import {
+  selectWalletBalance,
+  selectAttemptedCount,
+  selectIsSessionActive,
+  selectHasPendingSubmissions,
+} from '../store/InstantRewardStore';
+
 jest.mock('@react-native-async-storage/async-storage', () => ({
   __esModule: true,
   default: {
@@ -13,13 +20,6 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
     removeItem: jest.fn(),
   },
 }));
-
-import {
-  selectWalletBalance,
-  selectAttemptedCount,
-  selectIsSessionActive,
-  selectHasPendingSubmissions,
-} from '../store/InstantRewardStore';
 
 describe('InstantRewardStore selectors', () => {
   it('selectWalletBalance returns the stored balance', () => {

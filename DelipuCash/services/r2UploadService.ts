@@ -137,7 +137,7 @@ async function safeParseJSON(response: Response): Promise<any> {
   const text = await response.text();
   try {
     return JSON.parse(text);
-  } catch (parseError) {
+  } catch {
     throw new Error(`Failed to parse server response. Got: ${text.substring(0, 100)}`);
   }
 }

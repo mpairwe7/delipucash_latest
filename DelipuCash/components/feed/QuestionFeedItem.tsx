@@ -726,7 +726,7 @@ const areEqualQuestionFeedItem = (
   if (prev.onPressById !== next.onPressById) return false;
   if (prev.onVoteById !== next.onVoteById) return false;
 
-  const fields: Array<keyof typeof prevQ> = [
+  const fields: (keyof typeof prevQ)[] = [
     "text",
     "updatedAt",
     "totalAnswers",

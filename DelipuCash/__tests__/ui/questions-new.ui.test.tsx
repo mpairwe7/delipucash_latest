@@ -14,6 +14,7 @@ import { useInfiniteQuestionsFeed } from '@/services/questionHooks';
 import { useAuth } from '@/utils/auth/useAuth';
 import { useQuestionUIStore } from '@/store';
 import { makeInfiniteFeedResult, makeFeedPage, makeFeedQuestion } from '@/__tests__/fixtures/question.factory';
+import QuestionsScreen from '@/app/(tabs)/questions-new';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -88,8 +89,6 @@ jest.mock('@/components/ads', () => ({
   BetweenContentAd: () => null,
   AdPlacementWrapper: ({ children }: { children?: React.ReactNode }) => children ?? null,
 }));
-
-import QuestionsScreen from '@/app/(tabs)/questions-new';
 
 const mockFeed = useInfiniteQuestionsFeed as jest.Mock;
 

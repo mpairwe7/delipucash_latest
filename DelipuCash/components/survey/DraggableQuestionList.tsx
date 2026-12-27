@@ -11,10 +11,9 @@
  * Uses FlatList with manual drag tracking (no external drag library needed).
  */
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback } from 'react';
 import {
   View,
-  Text,
   TouchableOpacity,
   FlatList,
   StyleSheet,
@@ -22,7 +21,7 @@ import {
 } from 'react-native';
 import * as Haptics from '@/utils/haptics';
 import { GripVertical, ChevronUp, ChevronDown } from 'lucide-react-native';
-import { SPACING, RADIUS, TYPOGRAPHY, useTheme, withAlpha } from '@/utils/theme';
+import { SPACING, useTheme, withAlpha } from '@/utils/theme';
 
 // ============================================================================
 // TYPES
@@ -66,7 +65,7 @@ export const DraggableQuestionList: React.FC<DraggableQuestionListProps> = ({
         `Moved to position ${index} of ${items.length}`,
       );
     },
-    [onReorder],
+    [onReorder, items.length],
   );
 
   const handleMoveDown = useCallback(

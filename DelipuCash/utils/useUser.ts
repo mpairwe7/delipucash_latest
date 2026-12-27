@@ -190,33 +190,30 @@ export default function useUser(): UseUserResult {
   // Memoized fallback from persisted auth user — avoids new object reference
   // every render, preventing unnecessary downstream re-renders in React.memo
   // consumers (ProfileUserCard, HeaderSection, etc.).
-  // Deps include id (identity), updatedAt (profile edits), and firstName
-  // (captures the null→populated transition after login, where id alone
-  // wouldn't trigger if updatedAt equals createdAt on fresh accounts).
+  const authUser = auth?.user;
   const fallbackProfile = useMemo<UserProfile | null>(() => {
-    const u = auth?.user;
-    if (!u) return null;
+    if (!authUser) return null;
     return {
-      id: u.id,
-      email: u.email,
-      firstName: u.firstName,
-      lastName: u.lastName,
-      phone: u.phone,
-      telephone: u.phone,
-      points: u.points,
-      avatar: u.avatar,
-      role: u.role,
-      subscriptionStatus: u.subscriptionStatus,
-      surveysubscriptionStatus: u.surveysubscriptionStatus,
+      id: authUser.id,
+      email: authUser.email,
+      firstName: authUser.firstName,
+      lastName: authUser.lastName,
+      phone: authUser.phone,
+      telephone: authUser.phone,
+      points: authUser.points,
+      avatar: authUser.avatar,
+      role: authUser.role,
+      subscriptionStatus: authUser.subscriptionStatus,
+      surveysubscriptionStatus: authUser.surveysubscriptionStatus,
       walletBalance: 0,
       totalEarnings: 0,
       totalRewards: 0,
-      twoFactorEnabled: u.twoFactorEnabled ?? false,
-      emailVerified: u.emailVerified ?? false,
-      createdAt: u.createdAt,
-      updatedAt: u.updatedAt,
+      twoFactorEnabled: authUser.twoFactorEnabled ?? false,
+      emailVerified: authUser.emailVerified ?? false,
+      createdAt: authUser.createdAt,
+      updatedAt: authUser.updatedAt,
     };
-  }, [auth?.user?.id, auth?.user?.updatedAt, auth?.user?.firstName, auth?.user?.lastName, auth?.user?.avatar]);
+  }, [authUser]);
 
   return {
     // Prefer fresh API data, fall back to persisted auth store data

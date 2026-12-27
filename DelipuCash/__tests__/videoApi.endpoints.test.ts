@@ -11,6 +11,8 @@
  *  - URL normalization + unplayable-video filtering (getPlayableVideos)
  */
 
+import { videoApi } from '@/services/videoApi';
+
 // Controllable auth state for the mocked store (name must start with `mock`).
 const mockAuthState: { token: string | null; userId: string | null } = {
   token: 'test-token',
@@ -31,8 +33,6 @@ jest.mock('@/utils/auth/store', () => ({
 jest.mock('@/services/telemetryApi', () => ({
   telemetry: { getSessionId: () => 'sess-test' },
 }));
-
-import { videoApi } from '@/services/videoApi';
 
 // ---------------------------------------------------------------------------
 // fetch mock helpers

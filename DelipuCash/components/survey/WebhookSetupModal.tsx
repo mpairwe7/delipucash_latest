@@ -36,7 +36,7 @@ import {
   RefreshCw,
 } from 'lucide-react-native';
 import * as Haptics from '@/utils/haptics';
-import { SPACING, RADIUS, TYPOGRAPHY, SHADOWS, useTheme, withAlpha } from '@/utils/theme';
+import { SPACING, RADIUS, TYPOGRAPHY, useTheme, withAlpha } from '@/utils/theme';
 import { useReducedMotion } from '@/utils/accessibility';
 import {
   useSurveyWebhooks,

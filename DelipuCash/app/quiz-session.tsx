@@ -23,7 +23,6 @@ import {
   Animated,
   Alert,
   ActivityIndicator,
-  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -82,7 +81,6 @@ import { useInstantRewardStore } from '@/store/InstantRewardStore';
 import { lockPortrait } from '@/hooks/useScreenOrientation';
 import { formatCurrency } from '@/services';
 import {
-  QuizSessionState,
   QuizAnswerResult,
   QuizSessionSummary,
   RewardRedemptionType,
@@ -302,7 +300,6 @@ export default function QuizSessionScreen({
 }: QuizSessionScreenProps): React.ReactElement {
   const { colors, statusBarStyle } = useTheme();
   const insets = useSafeAreaInsets();
-  const { width: screenWidth } = useWindowDimensions();
 
   // Lock to portrait — quiz layouts are designed exclusively for portrait orientation
   useEffect(() => { lockPortrait(); }, []);
@@ -350,15 +347,12 @@ export default function QuizSessionScreen({
   // ── QuizStore: actions (stable references) ──
   const storeStartSession = useQuizStore((s) => s.startSession);
   const storeResetSession = useQuizStore((s) => s.resetSession);
-  const storeSetSessionState = useQuizStore((s) => s.setSessionState);
-  const storeSetCurrentIndex = useQuizStore((s) => s.setCurrentIndex);
   const storeSetSelectedAnswer = useQuizStore((s) => s.setSelectedAnswer);
   const storeSetTextAnswer = useQuizStore((s) => s.setTextAnswer);
   const storeSetTimeRemaining = useQuizStore((s) => s.setTimeRemaining);
   const storeRevealAnswer = useQuizStore((s) => s.revealAnswer);
   const storeSubmitAnswer = useQuizStore((s) => s.submitAnswer);
   const storeGoToNextQuestion = useQuizStore((s) => s.goToNextQuestion);
-  const storeStartTimer = useQuizStore((s) => s.startTimer);
   const storeStopTimer = useQuizStore((s) => s.stopTimer);
   const storeSetTransitioning = useQuizStore((s) => s.setTransitioning);
 
@@ -439,7 +433,7 @@ export default function QuizSessionScreen({
         timerRef.current = null;
       }
     };
-  }, [currentIndex, sessionState]);
+  }, [currentIndex, sessionState, storeSetTimeRemaining]);
 
   // Handle time up separately
   useEffect(() => {
@@ -450,7 +444,7 @@ export default function QuizSessionScreen({
       // Force check answer as timeout
       storeRevealAnswer();
     }
-  }, [timeRemaining, sessionState]);
+  }, [timeRemaining, sessionState, storeRevealAnswer]);
 
   // Cleanup timer
   useEffect(() => {

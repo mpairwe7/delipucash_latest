@@ -9,6 +9,7 @@ import { renderWithProfiler } from '@/test-utils';
 import { usePersonalizedFeed, useInfiniteFollowingVideos, useInfiniteTrendingVideos } from '@/services/videoHooks';
 import { useVideoFeedStore } from '@/store/VideoFeedStore';
 import { makeInfiniteVideoResult, makeVideos } from '@/__tests__/fixtures/video.factory';
+import VideosScreen from '@/app/(tabs)/videos-new';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -81,8 +82,6 @@ jest.mock('@/components/video', () => ({
 jest.mock('@/components/livestream', () => ({ __esModule: true, LiveStreamScreen: () => null }));
 jest.mock('@/components/ads', () => ({ __esModule: true, InterstitialAd: () => null, AdFeedbackModal: () => null }));
 jest.mock('@/components/cards', () => ({ __esModule: true, SearchOverlay: () => null }));
-
-import VideosScreen from '@/app/(tabs)/videos-new';
 
 beforeEach(() => {
   useVideoFeedStore.getState().reset();

@@ -17,7 +17,7 @@ import { useInstantRewardStore } from '@/store';
 import { useAuthStore } from '@/utils/auth/store';
 import { useToast } from '@/components/ui/Toast';
 import { onlineManager, useQueryClient } from '@tanstack/react-query';
-import api from '@/services/api';
+import apis from '@/services/api';
 import { queryKeys } from '@/services/hooks';
 
 const MAX_RETRIES = 3;
@@ -74,7 +74,7 @@ export function useOfflineQueueProcessor() {
             // Increment retry count before attempting
             useInstantRewardStore.getState().updatePendingSubmissionRetry(submission.id);
 
-            const response = await api.rewards.submitAnswer(
+            const response = await apis.rewards.submitAnswer(
               submission.questionId,
               submission.answer,
               submission.phoneNumber,

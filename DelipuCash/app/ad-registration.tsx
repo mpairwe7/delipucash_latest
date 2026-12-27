@@ -610,7 +610,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
       setUploadedUrl("");
       setR2Metadata(null);
     }
-  }, [uploadAdMedia]);
+  }, [uploadAdMedia, userId]);
 
   const mediaPreview = useMemo(() => {
     if (!hasMedia) return null;
@@ -784,7 +784,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
     } finally {
       setSubmitting(false);
     }
-  }, [validate, createAdMutation, form, mediaKind, uploadedUrl, r2Metadata]);
+  }, [validate, createAdMutation, form, mediaKind, uploadedUrl, r2Metadata, userId]);
 
   return (
     <SafeAreaView style={themedStyles.safeArea} edges={['top', 'bottom']}> 

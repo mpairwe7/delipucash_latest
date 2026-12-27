@@ -180,7 +180,6 @@ const TARGETING_REASONS = [
   { key: 'general', label: 'General audience targeting' },
 ];
 
-const AD_PREFERENCES_KEY = '@ad_preferences';
 const AD_FEEDBACK_KEY = '@ad_feedback_history';
 
 // ============================================================================
@@ -273,7 +272,7 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
     } finally {
       setIsSubmitting(false);
     }
-  }, [selectedFeedback, ad, hideAdvertiser, onFeedback, onClose]);
+  }, [selectedFeedback, ad, hideAdvertiser, blockAdvertiser, onFeedback, onClose]);
 
   const handleOpenPrivacyPolicy = useCallback(() => {
     // Replace with actual privacy policy URL

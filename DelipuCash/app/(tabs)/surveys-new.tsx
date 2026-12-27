@@ -56,10 +56,8 @@ import {
   BORDER_WIDTH,
   COMPONENT_SIZE,
   RADIUS,
-  SHADOWS,
   SPACING,
   TYPOGRAPHY,
-  useTheme,
   withAlpha,
 } from "@/utils/theme";
 import { Href, router } from "expo-router";
@@ -74,10 +72,10 @@ import {
   Grid3X3,
   List,
   Play,
-  Plus,
   Search,
   ShieldCheck,
   Sparkles,
+  X,
 } from "lucide-react-native";
 import React, { useCallback, useMemo, useState, useRef, memo } from "react";
 import {
@@ -96,7 +94,6 @@ import {
 } from "react-native";
 import { useReducedMotion } from "@/utils/accessibility";
 import { useSharedValue, withTiming } from "react-native-reanimated";
-import { X } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Haptics from "@/utils/haptics";
 import { useResponsiveLayout, FONT_SCALE } from "@/hooks/useResponsiveLayout";
@@ -266,16 +263,8 @@ export default function SurveysScreen(): React.ReactElement {
   const {
     canCreateSurvey: hasActiveSubscription,
     isLoading: loadingSubscription,
-    subscription: subscriptionStatus,
     refetch: refetchSubscription,
   } = useSurveyCreatorAccess();
-
-  // Calculate remaining days from RevenueCat expiration date
-  const remainingDays = useMemo(() => {
-    if (!subscriptionStatus?.expirationDate) return 0;
-    const diff = subscriptionStatus.expirationDate.getTime() - Date.now();
-    return Math.max(0, Math.ceil(diff / (1000 * 60 * 60 * 24)));
-  }, [subscriptionStatus?.expirationDate]);
 
   // Check if user is admin
   const isAdmin = useMemo(() => {
@@ -1098,8 +1087,9 @@ export default function SurveysScreen(): React.ReactElement {
     </View>
   ), [
     authReady, clearSearch, colors, currentSurveys.length, activeTab, handleTabChange,
-    hasActiveSubscription, isAdmin, isAuthenticated, isSearching, isTablet, remainingDays, search,
-    searchHasNoResults, searchedSurveys.length, setCardViewStyle, subscriptionStatus, tabs, cardViewStyle
+    isAdmin, isAuthenticated, isSearching, isTablet, refetchSubscription,
+    search, searchHasNoResults, setCardViewStyle,
+    tabIndicatorAnim, tabs, cardViewStyle, width,
   ]);
 
   // Key extractor

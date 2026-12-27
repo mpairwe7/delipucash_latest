@@ -14,6 +14,7 @@ import {
   useSubmitQuestionResponse,
 } from '@/services/questionHooks';
 import { makeQuestionDetail } from '@/__tests__/fixtures/question.factory';
+import QuestionCommentsScreen from '@/app/question-detail';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -25,8 +26,6 @@ jest.mock('@/services/questionHooks', () => ({
   useQuestionDetail: jest.fn(),
   useSubmitQuestionResponse: jest.fn(),
 }));
-
-import QuestionCommentsScreen from '@/app/question-detail';
 
 beforeEach(() => {
   (useQuestionDetail as jest.Mock).mockReturnValue({

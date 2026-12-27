@@ -16,7 +16,7 @@ import {
   useLikeResponse,
 } from '@/services/hooks';
 import { questionQueryKeys } from '@/services/questionHooks';
-import api from '@/services/api';
+import apis from '@/services/api';
 
 const resp = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -99,7 +99,7 @@ describe('useLikeResponse (mutation wiring)', () => {
   afterEach(() => likeSpy?.mockRestore());
 
   it('bumps the detail cache optimistically and rolls back on failure', async () => {
-    likeSpy = jest.spyOn(api.responses, 'like').mockRejectedValue(new Error('offline'));
+    likeSpy = jest.spyOn(apis.responses, 'like').mockRejectedValue(new Error('offline'));
 
     const queryClient = createTestQueryClient();
     const detailKey = questionQueryKeys.detail('q1');

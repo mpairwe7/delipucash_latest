@@ -21,7 +21,6 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as Haptics from '@/utils/haptics';
 import {
   Upload,
-  FileText,
   Trash2,
   RefreshCw,
   CheckCircle2,
@@ -59,13 +58,6 @@ function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function getFileIcon(mimeType: string): string {
-  if (mimeType.startsWith('image/')) return 'image';
-  if (mimeType.includes('pdf')) return 'pdf';
-  if (mimeType.includes('spreadsheet') || mimeType.includes('excel') || mimeType.includes('csv')) return 'spreadsheet';
-  return 'document';
 }
 
 // ============================================================================

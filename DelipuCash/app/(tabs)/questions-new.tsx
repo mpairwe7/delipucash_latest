@@ -34,7 +34,6 @@ import {
   RefreshControl,
   Pressable,
   ListRenderItemInfo,
-  ViewToken,
   ViewabilityConfig,
   ActivityIndicator,
   NativeSyntheticEvent,
@@ -120,14 +119,13 @@ import {
 } from "@/services/adHooksRefactored";
 import { useShouldShowAds } from "@/services/useShouldShowAds";
 import { useSearch } from "@/hooks/useSearch";
-import useUser from "@/utils/useUser";
 import { useAuth } from "@/utils/auth/useAuth";
 
 // Store — persisted tab selection
 import { useQuestionUIStore, selectSelectedTab } from "@/store";
 
 // Types
-import { UserRole, Ad, Question } from "@/types";
+import { Ad } from "@/types";
 
 // Theme
 import {
@@ -466,7 +464,6 @@ export default function QuestionsScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const { colors, style: statusBarStyle } = useStatusBar();
   const layout = useResponsiveLayout();
-  const { data: user } = useUser();
   const { isReady: authReady, isAuthenticated } = useAuth();
 
   // Responsive padding — adapts to phone size class
@@ -553,8 +550,6 @@ export default function QuestionsScreen(): React.ReactElement {
   const createQuestion = useCreateQuestion();
 
   // User permissions
-  const isAdmin =
-    user?.role === UserRole.ADMIN || user?.role === UserRole.MODERATOR;
   const isStatsLoading = isUserStatsLoading && !userStats;
 
   // Flatten infinite pages into a single array

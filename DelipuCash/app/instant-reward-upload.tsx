@@ -16,7 +16,6 @@ import {
   WizardFooter,
   OptionInputGroup,
   CorrectAnswerSelector,
-  RewardAmountInput,
   RewardAmountWithDefault,
   ReviewRow,
   reviewStyles,
@@ -447,11 +446,6 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   }, [currentStep, validateStep]);
 
   // ── Derived values for review ───────────────────────────────────────────
-
-  const filledOptions = useMemo(
-    () => options.filter((o) => o.trim().length > 0),
-    [options]
-  );
 
   const conversionHint = rewardConfig
     ? `${rewardConfig.pointsToCashDenominator} points = ${rewardConfig.pointsToCashNumerator} UGX`

@@ -20,7 +20,6 @@ import {
   StyleProp,
   ViewStyle,
   Pressable,
-  AccessibilityInfo,
 } from "react-native";
 import Animated, {
   useSharedValue,
@@ -32,12 +31,10 @@ import Animated, {
 } from "react-native-reanimated";
 import {
   MessageCircle,
-  DollarSign,
   Zap,
   Clock,
   Users,
   ChevronRight,
-  Award,
 } from "lucide-react-native";
 import {
   useTheme,

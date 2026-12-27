@@ -12,10 +12,12 @@
  * skeleton, header, quick actions and the rest of @/components/home stay real.
  */
 import React from 'react';
+import { View as MockView } from 'react-native';
 import { router } from 'expo-router';
 import { renderWithProviders, screen, act } from '@/test-utils';
 import { useDailyReward } from '@/services/hooks';
 import { useUnreadNotificationCount } from '@/services/notificationHooks';
+import HomePage from '@/app/(tabs)/home-redesigned';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -77,11 +79,10 @@ jest.mock('@/utils/useUser', () => ({
 // else exported from @/components/home (incl. HeroCardSkeleton) stays real.
 jest.mock('@/components/home', () => {
   const actual = jest.requireActual('@/components/home');
-  const React = require('react');
-  const { View } = require('react-native');
+  const React = jest.requireActual<typeof import('react')>('react');
   return {
     ...actual,
-    HeroRewardCard: () => React.createElement(View, { testID: 'hero-reward-card' }),
+    HeroRewardCard: () => React.createElement(MockView, { testID: 'hero-reward-card' }),
   };
 });
 // Ad components are out of scope (ads are gated off via useShouldShowAds anyway).
@@ -93,8 +94,6 @@ jest.mock('@/components/ads', () => ({
   BetweenContentAd: () => null,
   AdPlacementWrapper: () => null,
 }));
-
-import HomePage from '@/app/(tabs)/home-redesigned';
 
 const mockDailyReward = useDailyReward as jest.Mock;
 const mockUnread = useUnreadNotificationCount as jest.Mock;

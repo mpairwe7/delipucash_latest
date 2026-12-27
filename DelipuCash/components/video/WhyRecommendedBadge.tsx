@@ -8,7 +8,7 @@
  */
 
 import React, { memo } from 'react';
-import { StyleSheet, View, Text } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import {
   Users,

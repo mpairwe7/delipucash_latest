@@ -41,7 +41,6 @@ import AnimatedLib, {
   FadeIn,
   SlideInUp,
   SlideOutDown,
-  SlideInRight,
   SlideInDown,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';

@@ -11,15 +11,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useStatusBar } from '@/hooks/useStatusBar';
-import { useTheme } from '@/utils/theme';
 
 interface ParentSitemap {
-  expoPages?: Array<{
+  expoPages?: {
     id: string;
     name: string;
     filePath: string;
     cleanRoute?: string;
-  }>;
+  }[];
 }
 
 function NotFoundScreen() {

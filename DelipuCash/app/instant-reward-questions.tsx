@@ -456,7 +456,11 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
 
   const handleBack = useCallback(() => {
     triggerHaptic('light');
-    router.canGoBack() ? router.back() : router.replace('/(tabs)/profile-new');
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/profile-new');
+    }
   }, []);
 
   const handleUpload = useCallback(() => {
@@ -600,9 +604,8 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
 
   // ── Session summary average time ──
   const averageTimeSeconds = useMemo(() => {
-    const { questionsAnswered, totalTimeSpentMs } = sessionSummary;
-    if (questionsAnswered === 0) return 0;
-    return Math.round(totalTimeSpentMs / questionsAnswered / 1000);
+    if (sessionSummary.questionsAnswered === 0) return 0;
+    return Math.round(sessionSummary.totalTimeSpentMs / sessionSummary.questionsAnswered / 1000);
   }, [sessionSummary.questionsAnswered, sessionSummary.totalTimeSpentMs]);
 
   // ── Modal callbacks ──
@@ -662,7 +665,11 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
   const handleSessionClose = useCallback(() => {
     setShowSessionSummary(false);
     resetSession();
-    router.canGoBack() ? router.back() : router.replace('/(tabs)/profile-new');
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/profile-new');
+    }
   }, [resetSession]);
 
   const handleCloseRedemption = useCallback(() => {
@@ -748,7 +755,11 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
   const handleSessionClosedExit = useCallback(() => {
     triggerHaptic('light');
     setShowSessionClosed(false);
-    router.canGoBack() ? router.back() : router.replace('/(tabs)/profile-new');
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/profile-new');
+    }
   }, []);
 
   const listHeader = useMemo(() => (

@@ -4,16 +4,14 @@
  * Replaces the minimal success state with a rich, engaging overlay inspired by
  * Google Opinion Rewards, Duolingo, and Cash App:
  * - Confetti celebration (deterministic, seeded particles)
- * - Animated count-up earnings display
  * - Wallet balance + progress toward minimum withdrawal
  * - Smart CTAs: Withdraw Cash / Next Survey / Back to Surveys
  * - Inline next-survey preview card
  * - WCAG 2.2 AA accessible, reduced-motion aware
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
-  AccessibilityInfo,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -22,9 +20,7 @@ import {
 } from 'react-native';
 import Animated, {
   Easing,
-  runOnJS,
   useAnimatedStyle,
-  useDerivedValue,
   useSharedValue,
   withDelay,
   withSpring,
@@ -168,66 +164,6 @@ const ConfettiParticle: React.FC<{
 };
 
 // ============================================================================
-// ANIMATED COUNT-UP (same pattern as AnswerResultOverlay)
-// ============================================================================
-
-const AnimatedCountUp: React.FC<{
-  amount: number;
-  color: string;
-  delay?: number;
-  reducedMotion: boolean;
-}> = ({ amount, color, delay = 400, reducedMotion }) => {
-  const animatedValue = useSharedValue(0);
-  const translateY = useSharedValue(reducedMotion ? 0 : 16);
-  const opacityVal = useSharedValue(reducedMotion ? 1 : 0);
-  const [displayText, setDisplayText] = useState(
-    reducedMotion ? `+${formatCurrency(amount)}` : '+0'
-  );
-
-  const updateDisplayText = useCallback((rounded: number) => {
-    setDisplayText(`+${formatCurrency(rounded)}`);
-  }, []);
-
-  useEffect(() => {
-    if (reducedMotion) {
-      setDisplayText(`+${formatCurrency(amount)}`);
-      return;
-    }
-    opacityVal.value = withDelay(delay, withTiming(1, { duration: 200 }));
-    translateY.value = withDelay(delay, withSpring(0, { damping: 14, stiffness: 140 }));
-    animatedValue.value = withDelay(
-      delay + 100,
-      withTiming(amount, { duration: 700, easing: Easing.out(Easing.cubic) }),
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [amount, reducedMotion]);
-
-  useDerivedValue(() => {
-    if (!reducedMotion) {
-      const rounded = Math.round(animatedValue.value);
-      runOnJS(updateDisplayText)(rounded);
-    }
-    return 0;
-  });
-
-  const animStyle = useAnimatedStyle(() => ({
-    opacity: opacityVal.value,
-    transform: [{ translateY: translateY.value }],
-  }));
-
-  return (
-    <Animated.View style={animStyle}>
-      <Text
-        style={[styles.countUpText, { color }]}
-        accessibilityLabel={formatMoneyForAccessibility(amount)}
-      >
-        {displayText}
-      </Text>
-    </Animated.View>
-  );
-};
-
-// ============================================================================
 // MAIN COMPONENT
 // ============================================================================
 
@@ -285,7 +221,6 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
   const titleTranslateY = useSharedValue(reducedMotion ? 0 : 12);
   const balanceOpacity = useSharedValue(reducedMotion ? 1 : 0);
   const progressWidth = useSharedValue(reducedMotion ? withdrawalProgress : 0);
-  const bannerOpacity = useSharedValue(reducedMotion ? 1 : 0);
   const ctaOpacity = useSharedValue(reducedMotion ? 1 : 0);
   const ctaTranslateY = useSharedValue(reducedMotion ? 0 : 16);
   const nextCardOpacity = useSharedValue(reducedMotion ? 1 : 0);
@@ -295,20 +230,33 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
   useEffect(() => {
     if (!visible || reducedMotion) return;
 
-    // Staggered entrance animations
     iconScale.value = withDelay(100, withSpring(1, { damping: 12, stiffness: 120 }));
     titleOpacity.value = withDelay(300, withTiming(1, { duration: 250 }));
     titleTranslateY.value = withDelay(300, withSpring(0, { damping: 14, stiffness: 140 }));
     balanceOpacity.value = withDelay(500, withTiming(1, { duration: 250 }));
-    progressWidth.value = withDelay(600, withTiming(withdrawalProgress, { duration: 600, easing: Easing.out(Easing.cubic) }));
-    bannerOpacity.value = withDelay(700, withTiming(1, { duration: 250 }));
     ctaOpacity.value = withDelay(800, withTiming(1, { duration: 250 }));
     ctaTranslateY.value = withDelay(800, withSpring(0, { damping: 14, stiffness: 140 }));
     nextCardOpacity.value = withDelay(900, withTiming(1, { duration: 250 }));
     nextCardTranslateY.value = withDelay(900, withSpring(0, { damping: 14, stiffness: 140 }));
     linkOpacity.value = withDelay(1000, withTiming(1, { duration: 250 }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, reducedMotion]);
+  }, [
+    visible,
+    reducedMotion,
+    iconScale,
+    titleOpacity,
+    titleTranslateY,
+    balanceOpacity,
+    ctaOpacity,
+    ctaTranslateY,
+    nextCardOpacity,
+    nextCardTranslateY,
+    linkOpacity,
+  ]);
+
+  useEffect(() => {
+    if (!visible || reducedMotion) return;
+    progressWidth.value = withDelay(600, withTiming(withdrawalProgress, { duration: 600, easing: Easing.out(Easing.cubic) }));
+  }, [visible, reducedMotion, withdrawalProgress, progressWidth]);
 
   // Accessibility announcement
   useEffect(() => {
@@ -358,9 +306,6 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
   }));
   const progressAnimStyle = useAnimatedStyle(() => ({
     width: `${progressWidth.value * 100}%` as any,
-  }));
-  const bannerAnimStyle = useAnimatedStyle(() => ({
-    opacity: bannerOpacity.value,
   }));
   const ctaAnimStyle = useAnimatedStyle(() => ({
     opacity: ctaOpacity.value,

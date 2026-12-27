@@ -14,7 +14,7 @@
  * - Zustand: Client state (view mode, filters, UI preferences)
  */
 
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   AccessibilityInfo,
   ActivityIndicator,

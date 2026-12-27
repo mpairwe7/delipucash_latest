@@ -7,10 +7,12 @@
  * pulling expo-video. The real VideoFeedStore supplies liked state. Mirrors question-detail.
  */
 import React from 'react';
+import { Text as MockText } from 'react-native';
 import { renderWithProviders, screen } from '@/test-utils';
 import { useVideoDetails, useLikeVideo } from '@/services/videoHooks';
 import { useVideoFeedStore } from '@/store/VideoFeedStore';
 import { makeVideo, makeVideoDetailQuery } from '@/__tests__/fixtures/video.factory';
+import VideoDeepLinkScreen from '@/app/video/[id]';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -25,16 +27,13 @@ jest.mock('@/services/videoHooks', () => ({
 // Stub only the export the screen uses, so the heavy @/components/video barrel (expo-video,
 // VerticalVideoFeed, gesture players) is never loaded.
 jest.mock('@/components/video', () => {
-  const React = require('react');
-  const { Text } = require('react-native');
+  const React = jest.requireActual<typeof import('react')>('react');
   return {
     __esModule: true,
     VideoPlayer: (props: { videoDetails?: { title?: string | null } }) =>
-      React.createElement(Text, { testID: 'video-player' }, `Player: ${props.videoDetails?.title ?? ''}`),
+      React.createElement(MockText, { testID: 'video-player' }, `Player: ${props.videoDetails?.title ?? ''}`),
   };
 });
-
-import VideoDeepLinkScreen from '@/app/video/[id]';
 
 const mockUseDetails = useVideoDetails as jest.Mock;
 

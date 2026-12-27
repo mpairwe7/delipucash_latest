@@ -15,6 +15,7 @@ import {
 } from '@/services/hooks';
 import { useSurveyUIStore } from '@/store/SurveyUIStore';
 import { makeSurveys, makeSurveyQuery } from '@/__tests__/fixtures/survey.factory';
+import SurveysScreen from '@/app/(tabs)/surveys-new';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -89,7 +90,7 @@ jest.mock('@/services/configHooks', () => ({
   }),
 }));
 jest.mock('@/components/payment', () => {
-  const React = require('react');
+  const React = jest.requireActual<typeof import('react')>('react');
   const InlinePremiumSection = React.forwardRef(() => null);
   InlinePremiumSection.displayName = 'InlinePremiumSection';
   return { __esModule: true, InlinePremiumSection };
@@ -106,8 +107,6 @@ jest.mock('@/components/survey', () => ({
   SurveyTemplatesGallery: () => null,
   ImportWizard: () => null,
 }));
-
-import SurveysScreen from '@/app/(tabs)/surveys-new';
 
 const mockRunning = useRunningSurveys as jest.Mock;
 const mockUpcoming = useUpcomingSurveys as jest.Mock;

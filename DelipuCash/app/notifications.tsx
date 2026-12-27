@@ -30,10 +30,8 @@ import { router, Href, useFocusEffect } from "expo-router";
 import {
   ArrowLeft,
   Bell,
-  BellRing,
   CheckCheck,
   ChevronRight,
-  Clock,
   CreditCard,
   DollarSign,
   Inbox,
@@ -151,17 +149,6 @@ function getCategoryColor(category: string | null, colors: ThemeColors): string 
       return colors.info ?? colors.primary;
     default:
       return colors.textMuted;
-  }
-}
-
-function getPriorityColor(priority: string, colors: ThemeColors): string {
-  switch (priority) {
-    case "URGENT":
-      return colors.error;
-    case "HIGH":
-      return colors.warning;
-    default:
-      return "transparent";
   }
 }
 

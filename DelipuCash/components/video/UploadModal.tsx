@@ -21,7 +21,6 @@ import {
   TextInput,
   ScrollView,
   KeyboardAvoidingView,
-  Platform,
   Alert,
   Image,
 } from 'react-native';
@@ -86,32 +85,6 @@ interface SelectedThumbnail {
   uri: string;
   name: string;
   type: string;
-}
-
-const NON_RETRYABLE_UPLOAD_ERROR_PATTERNS = [
-  'validation',
-  'authentication',
-  'auth_required',
-  'missing_user_id',
-  'user_not_found',
-  'user_mismatch',
-  'file too large',
-  'invalid file type',
-  'invalid file',
-  'user id is required',
-  'user not found',
-  'authenticated user does not match requested user',
-  'unauthorized',
-  'forbidden',
-  'token expired',
-  'not signed in',
-  'failed to get upload url',
-  'file not found in storage',
-];
-
-function isNonRetryableUploadError(message: string): boolean {
-  const normalized = message.toLowerCase();
-  return NON_RETRYABLE_UPLOAD_ERROR_PATTERNS.some(pattern => normalized.includes(pattern));
 }
 
 /**

@@ -49,10 +49,6 @@ const getPlayableVideos = (videos: Video[]): Video[] =>
     .map(normalizeVideo)
     .filter((video) => typeof video.videoUrl === 'string' && video.videoUrl.trim().length > 0);
 
-/** Get current authenticated user ID from auth store */
-const getCurrentUserId = (): string | null =>
-  useAuthStore.getState().auth?.user?.id || null;
-
 /** Get current auth token for protected API calls */
 const getAuthToken = (): string | null =>
   useAuthStore.getState().auth?.token || null;

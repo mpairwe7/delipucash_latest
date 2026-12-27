@@ -73,7 +73,6 @@ import {
   BadgeCheck,
   Shield,
   Clock,
-  Sparkles,
   ExternalLink,
   Info,
 } from 'lucide-react-native';
@@ -712,8 +711,10 @@ function VideoFeedItemComponent({
 
   // Ref to track isActive inside event listeners without stale closures
   const isActiveRef = useRef(isActive);
+  const indexRef = useRef(index);
   const activeVideoIdRef = useRef<string | null>(null);
   useEffect(() => { isActiveRef.current = isActive; }, [isActive]);
+  useEffect(() => { indexRef.current = index; }, [index]);
 
   // Tracks one-shot UI timeouts (heart burst, seek indicator, deferred tap) so
   // they can be cleared on unmount — prevents setState-after-unmount when the
@@ -809,17 +810,18 @@ function VideoFeedItemComponent({
     if (!player || !isMountedRef.current || !videoSource) return;
 
     if (isActive) {
+      const t = telemetryRef.current;
       if (activeVideoIdRef.current !== video.id) {
         hasEndedRef.current = false;
         userPausedRef.current = false;
         activeVideoIdRef.current = video.id;
+        t.impressionSent = false;
       }
 
       // Telemetry: track impression + reset milestones
-      const t = telemetryRef.current;
       if (!t.impressionSent) {
         t.impressionSent = true;
-        telemetry.track({ videoId: video.id, eventType: 'impression', videoIndex: index });
+        telemetry.track({ videoId: video.id, eventType: 'impression', videoIndex: indexRef.current });
       }
       t.viewportEnterTime = Date.now();
       t.playStartTime = Date.now();
@@ -858,10 +860,10 @@ function VideoFeedItemComponent({
       const t = telemetryRef.current;
       if (t.viewportEnterTime > 0) {
         const dwellMs = Date.now() - t.viewportEnterTime;
-        telemetry.track({ videoId: video.id, eventType: 'dwell', videoIndex: index, payload: { dwellMs } });
+        telemetry.track({ videoId: video.id, eventType: 'dwell', videoIndex: indexRef.current, payload: { dwellMs } });
 
         if (!t.milestones['3s']) {
-          telemetry.track({ videoId: video.id, eventType: 'skip', videoIndex: index, payload: { dwellMs } });
+          telemetry.track({ videoId: video.id, eventType: 'skip', videoIndex: indexRef.current, payload: { dwellMs } });
         }
         t.viewportEnterTime = 0;
         t.impressionSent = false;
@@ -875,7 +877,7 @@ function VideoFeedItemComponent({
       thumbnailOpacity.value = withTiming(1, { duration: 200 });
       setShowThumbnail(true);
     }
-  }, [isActive, player, videoSource, thumbnailOpacity, setPlayerStatus, safePlayerCall, isDataSaver]);
+  }, [isActive, player, videoSource, video.id, thumbnailOpacity, setPlayerStatus, safePlayerCall, isDataSaver]);
 
   // Sync mute state
   useEffect(() => {
@@ -1065,7 +1067,7 @@ function VideoFeedItemComponent({
 
           if (currentTime >= 3 && !t.milestones['3s']) {
             t.milestones['3s'] = true;
-            telemetry.track({ videoId: video.id, eventType: 'play_3s', videoIndex: index, payload: { duration } });
+            telemetry.track({ videoId: video.id, eventType: 'play_3s', videoIndex: indexRef.current, payload: { duration } });
             // Organic view — the single watch path for all feed tabs. Sponsored
             // items are synthetic (ad-*) entries with their own impression
             // tracking; they are not Video rows, so don't count them here.
@@ -1073,19 +1075,19 @@ function VideoFeedItemComponent({
           }
           if (pct >= 25 && !t.milestones['25pct']) {
             t.milestones['25pct'] = true;
-            telemetry.track({ videoId: video.id, eventType: 'play_25pct', videoIndex: index, payload: { duration } });
+            telemetry.track({ videoId: video.id, eventType: 'play_25pct', videoIndex: indexRef.current, payload: { duration } });
           }
           if (pct >= 50 && !t.milestones['50pct']) {
             t.milestones['50pct'] = true;
-            telemetry.track({ videoId: video.id, eventType: 'play_50pct', videoIndex: index, payload: { duration } });
+            telemetry.track({ videoId: video.id, eventType: 'play_50pct', videoIndex: indexRef.current, payload: { duration } });
           }
           if (pct >= 75 && !t.milestones['75pct']) {
             t.milestones['75pct'] = true;
-            telemetry.track({ videoId: video.id, eventType: 'play_75pct', videoIndex: index, payload: { duration } });
+            telemetry.track({ videoId: video.id, eventType: 'play_75pct', videoIndex: indexRef.current, payload: { duration } });
           }
           if (pct >= 98 && !t.milestones['100pct']) {
             t.milestones['100pct'] = true;
-            telemetry.track({ videoId: video.id, eventType: 'play_100pct', videoIndex: index, payload: { duration } });
+            telemetry.track({ videoId: video.id, eventType: 'play_100pct', videoIndex: indexRef.current, payload: { duration } });
           }
 
           // Check if video ended — fire once per play session. Require some

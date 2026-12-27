@@ -78,7 +78,6 @@ import { triggerHaptic } from '@/utils/quiz-utils';
 
 // ─── Reanimated SVG wrapper ──────────────────────────────────────────────────
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
-const AnimatedText = Animated.createAnimatedComponent(Text);
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -158,22 +157,6 @@ function getPerformanceTier(accuracy: number, isDark: boolean): PerformanceTier 
   };
 }
 
-// ─── useCountUp — Animated number hook ───────────────────────────────────────
-
-function useCountUp(target: number, delay: number = 0, duration: number = 900) {
-  const value = useSharedValue(0);
-
-  useEffect(() => {
-    value.value = withDelay(
-      delay,
-      withTiming(target, { duration, easing: Easing.out(Easing.cubic) }),
-    );
-  }, [target, delay, duration]);
-
-  const display = useDerivedValue(() => Math.round(value.value));
-  return display;
-}
-
 // ─── Animated Accuracy Ring ──────────────────────────────────────────────────
 
 interface AccuracyRingProps {
@@ -201,17 +184,10 @@ const AccuracyRing: React.FC<AccuracyRingProps> = ({ accuracy, tier, size = 140 
       400,
       withTiming(accuracy, { duration: 1200, easing: Easing.out(Easing.cubic) }),
     );
-  }, [accuracy]);
+  }, [accuracy, displayValue, progress]);
 
   const animatedProps = useAnimatedProps(() => ({
     strokeDashoffset: circumference * (1 - progress.value),
-  }));
-
-  const percentText = useDerivedValue(() => `${Math.round(displayValue.value)}%`);
-
-  const percentStyle = useAnimatedStyle(() => ({
-    // Force re-render as value changes
-    opacity: 1,
   }));
 
   return (
@@ -348,7 +324,7 @@ const ConfettiParticle: React.FC<{
       withTiming(360 * seed.rotDir, { duration: 1400 }),
     );
     opacity.value = withDelay(d + 800, withTiming(0, { duration: 600 }));
-  }, []);
+  }, [index, opacity, rotate, scale, seed.dx, seed.rotDir, seed.speed, x, y]);
 
   const style = useAnimatedStyle(() => ({
     transform: [
@@ -423,7 +399,7 @@ const StatCard: React.FC<StatCardProps> = ({ icon, value, label, color, delay, s
       delay,
       withTiming(value, { duration: 800, easing: Easing.out(Easing.cubic) }),
     );
-  }, [value, delay]);
+  }, [value, delay, animatedValue]);
 
   return (
     <Animated.View
@@ -593,7 +569,7 @@ const RedemptionProgressBar: React.FC<RedemptionProgressBarProps> = ({ currentBa
       delay + 200,
       withTiming(progress, { duration: 1000, easing: Easing.out(Easing.cubic) }),
     );
-  }, [progress, delay]);
+  }, [progress, delay, barWidth]);
 
   const barStyle = useAnimatedStyle(() => ({
     width: `${barWidth.value * 100}%` as any,

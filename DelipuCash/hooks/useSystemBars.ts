@@ -127,7 +127,6 @@ export function useSystemBars(options: UseSystemBarsOptions = {}): UseSystemBars
   const {
     mode = 'edge-to-edge',
     statusBarStyle: initialStyle = 'light',
-    translucent = true,
     statusBarBackground,
     animated = true,
     restoreOnUnmount = true,

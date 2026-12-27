@@ -26,8 +26,6 @@ import { useState, useCallback } from 'react';
 import { useMutation, useQueryClient, UseMutationResult } from '@tanstack/react-query';
 import {
   validateUpload,
-  uploadVideoToR2,
-  uploadMediaToR2,
   uploadThumbnailToR2,
   getPresignedUploadUrl,
   uploadToPresignedUrl,

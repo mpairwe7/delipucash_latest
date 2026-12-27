@@ -16,7 +16,7 @@
 
 import { useQuery, useMutation, useQueryClient, UseQueryResult } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef } from 'react';
-import { Platform, AppState, AppStateStatus, Linking } from 'react-native';
+import { Platform, AppState, AppStateStatus } from 'react-native';
 import type { Ad } from '../types';
 import type { AdType } from '../store/AdStore';
 import { adApi, type AdFilters, type CreateAdPayload, type UpdateAdPayload } from './adApi';

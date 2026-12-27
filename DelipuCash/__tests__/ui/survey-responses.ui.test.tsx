@@ -12,6 +12,7 @@ import { renderWithProviders, screen, fireEvent, act } from '@/test-utils';
 import { useSurveyResponseData } from '@/services/surveyResponseHooks';
 import { useSurveyResponseUIStore } from '@/store/SurveyResponseUIStore';
 import { makeResponseData, makeSurveyResponses } from '@/__tests__/fixtures/survey.factory';
+import SurveyResponsesScreen from '@/app/survey-responses/[id]';
 
 jest.mock('expo-router', () => ({
   __esModule: true,
@@ -28,8 +29,8 @@ jest.mock('@/utils/auth', () => ({
 }));
 // Charts render SVG/canvas — stub to inert host nodes so the analytics view renders in jsdom.
 jest.mock('@/components/ui/SurveyCharts', () => {
-  const React = require('react');
-  const Stub = (props: { children?: unknown }) => React.createElement('Chart', props, props?.children);
+  const React = jest.requireActual<typeof import('react')>('react');
+  const Stub = (props: { children?: React.ReactNode }) => React.createElement('Chart', props, props?.children);
   return {
     __esModule: true,
     BarChart: Stub,
@@ -42,8 +43,6 @@ jest.mock('@/components/ui/SurveyCharts', () => {
     default: Stub,
   };
 });
-
-import SurveyResponsesScreen from '@/app/survey-responses/[id]';
 
 const mockUseResponseData = useSurveyResponseData as jest.Mock;
 

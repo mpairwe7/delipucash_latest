@@ -18,6 +18,7 @@ import { persist, createJSONStorage, devtools } from 'zustand/middleware';
 import { useShallow } from 'zustand/react/shallow';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getStreakBonus } from '@/utils/quiz-utils';
+import { useAuthStore } from '@/utils/auth/store';
 import type { RewardConfig } from '@/services/configHooks';
 
 // ===========================================
@@ -987,8 +988,6 @@ export const getAvailableRedemptionOptions = (userPoints: number, config: Reward
 // Subscribe to auth changes at module scope.
 // When user identity changes (login/logout/switch), reset all persisted
 // state to prevent wallet/queue data leaking between accounts.
-import { useAuthStore } from '@/utils/auth/store';
-
 useAuthStore.subscribe((state, prevState) => {
   const newEmail = state.auth?.user?.email ?? null;
   const prevEmail = prevState?.auth?.user?.email ?? null;

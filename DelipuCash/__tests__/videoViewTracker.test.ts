@@ -7,12 +7,12 @@
  * behavior — a failing send never throws into the playback path and does not
  * re-open the dedup for that video.
  */
+import { videoApi } from '@/services/videoApi';
+import { recordView, __resetViewTrackerForTests } from '@/services/viewTracker';
+
 jest.mock('@/services/videoApi', () => ({
   videoApi: { incrementView: jest.fn() },
 }));
-
-import { videoApi } from '@/services/videoApi';
-import { recordView, __resetViewTrackerForTests } from '@/services/viewTracker';
 
 const incrementViewMock = videoApi.incrementView as jest.Mock;
 

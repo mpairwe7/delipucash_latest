@@ -8,7 +8,6 @@ import {
   Comment,
   LoginSession,
     Notification,
-    Payment,
     Question,
     Response,
     Reward,
@@ -24,7 +23,18 @@ import {
 } from "@/types";
 import { useCallback } from "react";
 import { keepPreviousData, useMutation, UseMutationResult, useQuery, useQueryClient, UseQueryResult, useSuspenseQuery } from "@tanstack/react-query";
-import api from "./api";
+import apis from "./api";
+import {
+  videoApi,
+  VideoPremiumLimits,
+  ValidateUploadRequest,
+  ValidateUploadResponse,
+  StartLivestreamRequest,
+  LivestreamSessionResponse,
+  EndLivestreamRequest,
+  ValidateSessionRequest,
+  ValidateSessionResponse,
+} from "./videoApi";
 import { surveyApi } from "./surveyApi";
 import { useAuthStore } from '@/utils/auth/store';
 import { useInstantRewardStore } from '@/store/InstantRewardStore';
@@ -112,7 +122,7 @@ export function useUserProfile(): UseQueryResult<AppUser, Error> {
   return useQuery({
     queryKey: queryKeys.user,
     queryFn: async () => {
-      const response = await api.user.getProfile();
+      const response = await apis.user.getProfile();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -127,7 +137,7 @@ export function useUserStats(): UseQueryResult<UserStats, Error> {
   return useQuery({
     queryKey: queryKeys.userStats,
     queryFn: async () => {
-      const response = await api.user.getStats();
+      const response = await apis.user.getStats();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -142,7 +152,7 @@ export function useReferralStats() {
   return useQuery({
     queryKey: ['user', 'referralStats'],
     queryFn: async () => {
-      const response = await api.user.getReferralStats();
+      const response = await apis.user.getReferralStats();
       return response.data as { referralCount: number; totalBonusEarned: number };
     },
     staleTime: 1000 * 60 * 5, // 5 minutes
@@ -163,7 +173,7 @@ export function useUpdateProfile(): UseMutationResult<AppUser, Error, Partial<Ap
   return useMutation({
     mutationKey: ['user', 'updateProfile'],
     mutationFn: async (data: Partial<AppUser>) => {
-      const response = await api.user.updateProfile(data);
+      const response = await apis.user.updateProfile(data);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -213,7 +223,7 @@ export function useUserSessions(): UseQueryResult<LoginSession[], Error> {
   return useQuery({
     queryKey: queryKeys.userSessions,
     queryFn: async () => {
-      const response = await api.user.getSessions();
+      const response = await apis.user.getSessions();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -230,7 +240,7 @@ export function useRevokeSession(): UseMutationResult<{ revoked: boolean }, Erro
   return useMutation({
     mutationKey: ['user', 'revokeSession'],
     mutationFn: async (sessionId: string) => {
-      const response = await api.user.revokeSession(sessionId);
+      const response = await apis.user.revokeSession(sessionId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -288,7 +298,7 @@ export function useUpdateTwoFactor(): UseMutationResult<
   return useMutation({
     mutationKey: ['user', 'updateTwoFactor'],
     mutationFn: async ({ enabled, password, code }) => {
-      const response = await api.user.updateTwoFactor(enabled, password, code);
+      const response = await apis.user.updateTwoFactor(enabled, password, code);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -313,7 +323,7 @@ export function useVerify2FACode(): UseMutationResult<{ enabled: boolean; token?
   return useMutation({
     mutationKey: ['user', 'verify2FA'],
     mutationFn: async (code: string) => {
-      const response = await api.user.verify2FACode(code);
+      const response = await apis.user.verify2FACode(code);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -336,7 +346,7 @@ export function useResend2FACode(): UseMutationResult<
   return useMutation({
     mutationKey: ['user', 'resend2FA'],
     mutationFn: async () => {
-      const response = await api.user.resend2FACode();
+      const response = await apis.user.resend2FACode();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -354,7 +364,7 @@ export function useChangePassword(): UseMutationResult<{ token?: string; refresh
   return useMutation({
     mutationKey: ['user', 'changePassword'],
     mutationFn: async ({ currentPassword, newPassword }) => {
-      const response = await api.user.changePassword(currentPassword, newPassword);
+      const response = await apis.user.changePassword(currentPassword, newPassword);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -377,7 +387,7 @@ export function useUpdatePrivacySettings(): UseMutationResult<{ shareProfile: bo
   return useMutation({
     mutationKey: ['user', 'updatePrivacy'],
     mutationFn: async (settings) => {
-      const response = await api.user.updatePrivacySettings(settings);
+      const response = await apis.user.updatePrivacySettings(settings);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -399,7 +409,7 @@ export function useSuspenseUserProfile() {
   return useSuspenseQuery({
     queryKey: queryKeys.user,
     queryFn: async () => {
-      const response = await api.user.getProfile();
+      const response = await apis.user.getProfile();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -415,7 +425,7 @@ export function useSuspenseUserStats() {
   return useSuspenseQuery({
     queryKey: queryKeys.userStats,
     queryFn: async () => {
-      const response = await api.user.getStats();
+      const response = await apis.user.getStats();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -431,7 +441,7 @@ export function useSuspenseUserSessions() {
   return useSuspenseQuery({
     queryKey: queryKeys.userSessions,
     queryFn: async () => {
-      const response = await api.user.getSessions();
+      const response = await apis.user.getSessions();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -453,7 +463,7 @@ export function useVideos(params?: { page?: number; limit?: number; category?: s
   return useQuery({
     queryKey: [...queryKeys.videos, params],
     queryFn: async () => {
-      const response = await api.videos.getAll(params);
+      const response = await apis.videos.getAll(params);
       if (!response.success) throw new Error("Failed to fetch videos");
       return {
         videos: response.data,
@@ -471,7 +481,7 @@ export function useVideo(videoId: string): UseQueryResult<Video | null, Error> {
   return useQuery({
     queryKey: queryKeys.video(videoId),
     queryFn: async () => {
-      const response = await api.videos.getById(videoId);
+      const response = await apis.videos.getById(videoId);
       return response.data;
     },
     enabled: !!videoId,
@@ -488,7 +498,7 @@ export function useLikeVideo(): UseMutationResult<Video, Error, string> {
   return useMutation({
     mutationKey: ['videos', 'like'],
     mutationFn: async (videoId: string) => {
-      const response = await api.videos.like(videoId);
+      const response = await apis.videos.like(videoId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -507,7 +517,7 @@ export function useTrendingVideos(limit: number = 10): UseQueryResult<Video[], E
   return useQuery({
     queryKey: [...queryKeys.trendingVideos, limit],
     queryFn: async () => {
-      const response = await api.videos.getTrending(limit);
+      const response = await apis.videos.getTrending(limit);
       if (!response.success) throw new Error(response.error || "Failed to fetch trending videos");
       return response.data;
     },
@@ -523,7 +533,7 @@ export function useLiveVideos(): UseQueryResult<Video[], Error> {
   return useQuery({
     queryKey: ["videos", "live"],
     queryFn: async () => {
-      const response = await api.videos.getLive();
+      const response = await apis.videos.getLive();
       if (!response.success) throw new Error(response.error || "Failed to fetch live videos");
       return response.data;
     },
@@ -538,7 +548,7 @@ export function useRecommendedVideos(limit: number = 10): UseQueryResult<Video[]
   return useQuery({
     queryKey: ["videos", "recommended", limit],
     queryFn: async () => {
-      const response = await api.videos.getRecommended(limit);
+      const response = await apis.videos.getRecommended(limit);
       if (!response.success) throw new Error(response.error || "Failed to fetch recommended videos");
       return response.data;
     },
@@ -556,7 +566,7 @@ export function useBookmarkVideo(): UseMutationResult<Video, Error, string> {
   return useMutation({
     mutationKey: ['videos', 'bookmark'],
     mutationFn: async (videoId: string) => {
-      const response = await api.videos.bookmark(videoId);
+      const response = await apis.videos.bookmark(videoId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -577,7 +587,7 @@ export function useUnlikeVideo(): UseMutationResult<Video, Error, string> {
   return useMutation({
     mutationKey: ['videos', 'unlike'],
     mutationFn: async (videoId: string) => {
-      const response = await api.videos.unlike(videoId);
+      const response = await apis.videos.unlike(videoId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -606,7 +616,7 @@ export function useShareVideo(): UseMutationResult<
   return useMutation({
     mutationKey: ['videos', 'share'],
     mutationFn: async ({ videoId, platform }) => {
-      const response = await api.videos.share(videoId, platform);
+      const response = await apis.videos.share(videoId, platform);
       if (!response.success) throw new Error(response.error);
       return { shared: response.data.shared, platform };
     },
@@ -627,7 +637,7 @@ export function useAddComment(): UseMutationResult<
   return useMutation({
     mutationKey: ['videos', 'addComment'],
     mutationFn: async ({ videoId, text, mediaUrls }) => {
-      const response = await api.videos.addComment(videoId, text, mediaUrls);
+      const response = await apis.videos.addComment(videoId, text, mediaUrls);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -650,7 +660,7 @@ export function useVideoComments(
   return useQuery({
     queryKey: ['comments', videoId, page, limit],
     queryFn: async () => {
-      const response = await api.videos.getComments(videoId);
+      const response = await apis.videos.getComments(videoId);
       if (!response.success) throw new Error(response.error || 'Failed to fetch comments');
       return {
         comments: response.data,
@@ -675,7 +685,7 @@ export function useUploadVideo(): UseMutationResult<
   return useMutation({
     mutationKey: ['videos', 'upload'],
     mutationFn: async (data) => {
-      const response = await api.videos.upload(data);
+      const response = await apis.videos.upload(data);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -692,7 +702,7 @@ export function useSearchVideos(query: string): UseQueryResult<Video[], Error> {
   return useQuery({
     queryKey: ["videos", "search", query],
     queryFn: async () => {
-      const response = await api.videos.search(query);
+      const response = await apis.videos.search(query);
       if (!response.success) throw new Error(response.error || "Search failed");
       return response.data;
     },
@@ -716,7 +726,7 @@ export function useIncrementVideoView(): UseMutationResult<Video, Error, string>
   return useMutation({
     mutationKey: ['videos', 'incrementView'],
     mutationFn: async (videoId: string) => {
-      const response = await api.videos.incrementView(videoId);
+      const response = await apis.videos.incrementView(videoId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -735,7 +745,7 @@ export function useAddVideoComment(): UseMutationResult<Comment, Error, { videoI
   return useMutation({
     mutationKey: ['videos', 'addVideoComment'],
     mutationFn: async ({ videoId, text }) => {
-      const response = await api.videos.addComment(videoId, text);
+      const response = await apis.videos.addComment(videoId, text);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -757,7 +767,7 @@ export function useRunningSurveys(): UseQueryResult<Survey[], Error> {
   return useQuery({
     queryKey: queryKeys.runningSurveys,
     queryFn: async () => {
-      const response = await api.surveys.getRunning();
+      const response = await apis.surveys.getRunning();
       if (!response.success) throw new Error(response.error);
       const payload = response.data as any;
       return Array.isArray(payload) ? payload : (payload?.data ?? []);
@@ -774,7 +784,7 @@ export function useUpcomingSurveys(): UseQueryResult<Survey[], Error> {
   return useQuery({
     queryKey: queryKeys.upcomingSurveys,
     queryFn: async () => {
-      const response = await api.surveys.getUpcoming();
+      const response = await apis.surveys.getUpcoming();
       if (!response.success) throw new Error(response.error);
       const payload = response.data as any;
       return Array.isArray(payload) ? payload : (payload?.data ?? []);
@@ -791,7 +801,7 @@ export function useCompletedSurveys(): UseQueryResult<Survey[], Error> {
   return useQuery({
     queryKey: queryKeys.completedSurveys,
     queryFn: async () => {
-      const response = await api.surveys.getCompleted();
+      const response = await apis.surveys.getCompleted();
       if (!response.success) throw new Error(response.error);
       const payload = response.data as any;
       return Array.isArray(payload) ? payload : (payload?.data ?? []);
@@ -807,7 +817,7 @@ export function useSurveys(filters?: { status?: string; search?: string }): UseQ
   return useQuery({
     queryKey: [...queryKeys.surveys, filters],
     queryFn: async () => {
-      const response = await api.surveys.getAll(filters);
+      const response = await apis.surveys.getAll(filters);
       if (!response.success) throw new Error(response.error);
       const payload = response.data as any;
       return Array.isArray(payload) ? payload : (payload?.data ?? []);
@@ -823,7 +833,7 @@ export function useSurvey(surveyId: string): UseQueryResult<Survey | null, Error
   return useQuery({
     queryKey: queryKeys.survey(surveyId),
     queryFn: async () => {
-      const response = await api.surveys.getById(surveyId);
+      const response = await apis.surveys.getById(surveyId);
       return response.data;
     },
     enabled: !!surveyId,
@@ -844,7 +854,7 @@ export function usePrefetchSurvey(): (surveyId: string) => void {
       queryClient.prefetchQuery({
         queryKey: queryKeys.survey(surveyId),
         queryFn: async () => {
-          const response = await api.surveys.getById(surveyId);
+          const response = await apis.surveys.getById(surveyId);
           return response.data;
         },
         staleTime: 1000 * 60 * 2,
@@ -868,7 +878,7 @@ export function useCheckSurveyAttempt(
       if (!userId) {
         return { hasAttempted: false, attemptedAt: null, message: "User not authenticated" };
       }
-      const response = await api.surveys.checkAttempt(surveyId, userId);
+      const response = await apis.surveys.checkAttempt(surveyId, userId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -942,7 +952,7 @@ export function useCreateSurvey(): UseMutationResult<Survey, Error, {
   return useMutation({
     mutationKey: ['surveys', 'create'],
     mutationFn: async (data) => {
-      const response = await api.surveys.create(data);
+      const response = await apis.surveys.create(data);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -963,7 +973,7 @@ export function useDeleteSurvey(): UseMutationResult<{ deleted: boolean }, Error
   return useMutation({
     mutationKey: ['surveys', 'delete'],
     mutationFn: async (surveyId) => {
-      const response = await api.surveys.delete(surveyId);
+      const response = await apis.surveys.delete(surveyId);
       if (!response.success) throw new Error(response.error || "Failed to delete survey");
       return response.data;
     },
@@ -986,7 +996,7 @@ export function useRecentQuestions(limit: number = 5): UseQueryResult<Question[]
   return useQuery({
     queryKey: [...queryKeys.recentQuestions, limit],
     queryFn: async () => {
-      const response = await api.questions.getAll({ limit });
+      const response = await apis.questions.getAll({ limit });
       if (!response.success) throw new Error("Failed to fetch recent questions");
       return response.data.slice(0, limit);
     },
@@ -1002,7 +1012,7 @@ export function useQuestion(questionId: string): UseQueryResult<Question | null,
   return useQuery({
     queryKey: queryKeys.question(questionId),
     queryFn: async () => {
-      const response = await api.questions.getById(questionId);
+      const response = await apis.questions.getById(questionId);
       return response.data;
     },
     enabled: !!questionId,
@@ -1018,7 +1028,7 @@ export function useSubmitResponse(): UseMutationResult<Response, Error, { questi
   return useMutation({
     mutationKey: ['questions', 'submitResponse'],
     mutationFn: async ({ questionId, responseText }) => {
-      const response = await api.questions.submitResponse(questionId, responseText);
+      const response = await apis.questions.submitResponse(questionId, responseText);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1135,7 +1145,7 @@ export function useLikeResponse(): UseMutationResult<Response, Error, { response
   return useMutation({
     mutationKey: ['responses', 'like'],
     mutationFn: async ({ responseId, isLiked = true }) => {
-      const response = await api.responses.like(responseId, isLiked);
+      const response = await apis.responses.like(responseId, isLiked);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1171,7 +1181,7 @@ export function useDislikeResponse(): UseMutationResult<Response, Error, { respo
   return useMutation({
     mutationKey: ['responses', 'dislike'],
     mutationFn: async ({ responseId, isDisliked = true }) => {
-      const response = await api.responses.dislike(responseId, isDisliked);
+      const response = await apis.responses.dislike(responseId, isDisliked);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1205,7 +1215,7 @@ export function useQuestionCategories(): UseQueryResult<string[], Error> {
   return useQuery({
     queryKey: ["questions", "categories"],
     queryFn: async () => {
-      const response = await api.questions.getCategories();
+      const response = await apis.questions.getCategories();
       if (!response.success) throw new Error("Failed to fetch categories");
       return response.data;
     },
@@ -1225,7 +1235,7 @@ export function useTransactions(params?: { type?: string; status?: string }): Us
   return useQuery({
     queryKey: [...queryKeys.transactions, params],
     queryFn: async () => {
-      const response = await api.transactions.getAll(params);
+      const response = await apis.transactions.getAll(params);
       if (!response.success) throw new Error(response.error);
       return (response.data as any)?.transactions ?? response.data;
     },
@@ -1274,7 +1284,7 @@ export function useNotifications(): UseQueryResult<Notification[], Error> {
   return useQuery({
     queryKey: queryKeys.notifications,
     queryFn: async () => {
-      const response = await api.notifications.getAll();
+      const response = await apis.notifications.getAll();
       if (!response.success) throw new Error(response.error);
       // Extract notifications array from the NotificationsResponse shape
       return response.data?.notifications ?? [];
@@ -1297,7 +1307,7 @@ export function useUnreadCount(enabled?: boolean): UseQueryResult<number, Error>
   return useQuery({
     queryKey: queryKeys.unreadCount,
     queryFn: async () => {
-      const response = await api.notifications.getUnreadCount();
+      const response = await apis.notifications.getUnreadCount();
       if (!response.success) throw new Error(response.error);
       // Handle both number and object response formats
       return typeof response.data === 'number' ? response.data : response.data?.count ?? 0;
@@ -1320,7 +1330,7 @@ export function useMarkNotificationRead(): UseMutationResult<Notification, Error
   return useMutation({
     mutationKey: ['notifications', 'markRead'],
     mutationFn: async (notificationId: string) => {
-      const response = await api.notifications.markRead(notificationId);
+      const response = await apis.notifications.markRead(notificationId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1359,7 +1369,7 @@ export function useMarkAllNotificationsRead() {
   return useMutation({
     mutationKey: ['notifications', 'markAllRead'],
     mutationFn: async () => {
-      const response = await api.notifications.markAllRead();
+      const response = await apis.notifications.markAllRead();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1393,7 +1403,7 @@ export function useDeleteNotification() {
   return useMutation({
     mutationKey: ['notifications', 'delete'],
     mutationFn: async (notificationId: string) => {
-      const response = await api.notifications.delete(notificationId);
+      const response = await apis.notifications.delete(notificationId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1441,7 +1451,7 @@ export function useWithdraw(): UseMutationResult<
       // Reuse caller-supplied key (survives retry) or generate fresh one
       const idempotencyKey = data.idempotencyKey || generateWithdrawIdempotencyKey();
 
-      const response = await api.rewards.redeem({
+      const response = await apis.rewards.redeem({
         cashValue: data.amount,
         pointsToRedeem: data.pointsToRedeem,
         provider: data.provider.toUpperCase(),
@@ -1527,7 +1537,7 @@ export function useRewards(): UseQueryResult<Reward[], Error> {
   return useQuery({
     queryKey: queryKeys.rewards,
     queryFn: async () => {
-      const response = await api.rewards.getAll();
+      const response = await apis.rewards.getAll();
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1544,7 +1554,7 @@ export function useRewardQuestions(enabled = true): UseQueryResult<RewardQuestio
   return useQuery<{ rewardQuestions: RewardQuestion[] }, Error, RewardQuestion[]>({
     queryKey: queryKeys.rewardQuestions,
     queryFn: async () => {
-      const response = await api.rewards.getQuestions();
+      const response = await apis.rewards.getQuestions();
       if (!response.success) throw new Error(response.error);
       return response.data as unknown as { rewardQuestions: RewardQuestion[] };
     },
@@ -1564,7 +1574,7 @@ export function useRegularRewardQuestions(page = 1, limit = 20): UseQueryResult<
   return useQuery<RegularRewardQuestionsPayload, Error, RewardQuestion[]>({
     queryKey: [...queryKeys.regularRewardQuestions, page, limit],
     queryFn: async () => {
-      const response = await api.rewards.getRegularQuestions(page, limit);
+      const response = await apis.rewards.getRegularQuestions(page, limit);
       if (!response.success) throw new Error(response.error);
       return response.data as unknown as RegularRewardQuestionsPayload;
     },
@@ -1584,7 +1594,7 @@ export function useRegularRewardQuestionAttempts(page = 1, limit = 20): UseQuery
   return useQuery<RegularRewardQuestionsPayload, Error, UserAttemptRecord[]>({
     queryKey: [...queryKeys.regularRewardQuestions, page, limit],
     queryFn: async () => {
-      const response = await api.rewards.getRegularQuestions(page, limit);
+      const response = await apis.rewards.getRegularQuestions(page, limit);
       if (!response.success) throw new Error(response.error);
       return response.data as unknown as RegularRewardQuestionsPayload;
     },
@@ -1604,7 +1614,7 @@ export function useInstantRewardQuestions(page = 1, limit = 20): UseQueryResult<
   return useQuery<InstantRewardQuestionsPayload, Error, RewardQuestion[]>({
     queryKey: [...queryKeys.instantQuestions, page, limit],
     queryFn: async () => {
-      const response = await api.rewards.getInstantQuestions(page, limit);
+      const response = await apis.rewards.getInstantQuestions(page, limit);
       if (!response.success) throw new Error(response.error);
       return response.data as unknown as InstantRewardQuestionsPayload;
     },
@@ -1624,7 +1634,7 @@ export function useInstantRewardQuestionAttempts(page = 1, limit = 20): UseQuery
   return useQuery<InstantRewardQuestionsPayload, Error, UserAttemptRecord[]>({
     queryKey: [...queryKeys.instantQuestions, page, limit],
     queryFn: async () => {
-      const response = await api.rewards.getInstantQuestions(page, limit);
+      const response = await apis.rewards.getInstantQuestions(page, limit);
       if (!response.success) throw new Error(response.error);
       return response.data as unknown as InstantRewardQuestionsPayload;
     },
@@ -1643,7 +1653,7 @@ export function useRewardQuestion(questionId: string): UseQueryResult<RewardQues
   return useQuery<RewardQuestionByIdPayload, Error, RewardQuestion | null>({
     queryKey: queryKeys.rewardQuestion(questionId),
     queryFn: async () => {
-      const response = await api.rewards.getQuestionById(questionId);
+      const response = await apis.rewards.getQuestionById(questionId);
       if (!response.success) throw new Error(response.error);
       // API layer types this as RewardQuestion|null but backend wraps in { rewardQuestion: {...} }
       return response.data as unknown as RewardQuestionByIdPayload;
@@ -1664,7 +1674,7 @@ export function useSubmitRewardAnswer(): UseMutationResult<RewardAnswerResult, E
   return useMutation({
     mutationKey: ['rewards', 'submitAnswer'],
     mutationFn: async ({ questionId, answer, phoneNumber, userEmail }) => {
-      const response = await api.rewards.submitAnswer(questionId, answer, phoneNumber, userEmail);
+      const response = await apis.rewards.submitAnswer(questionId, answer, phoneNumber, userEmail);
       if (!response.success) {
         // Propagate structured error code from backend for reliable frontend matching
         const err = new Error(response.error) as Error & { code?: string };
@@ -1708,7 +1718,7 @@ export function useCreateRewardQuestion(): UseMutationResult<RewardQuestion, Err
   return useMutation({
     mutationKey: ['rewards', 'createQuestion'],
     mutationFn: async (data) => {
-      const response = await api.rewards.createRewardQuestion(data);
+      const response = await apis.rewards.createRewardQuestion(data);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1728,7 +1738,7 @@ export function useBulkCreateQuestions(): UseMutationResult<
   { created: number; failed: number; questions: RewardQuestion[] },
   Error,
   {
-    questions: Array<{
+    questions: {
       text: string;
       options: string[] | Record<string, string>;
       correctAnswer?: string | string[];
@@ -1740,7 +1750,7 @@ export function useBulkCreateQuestions(): UseMutationResult<
       explanation?: string;
       timeLimit?: number;
       pointValue?: number;
-    }>;
+    }[];
     userId: string;
   }
 > {
@@ -1749,7 +1759,7 @@ export function useBulkCreateQuestions(): UseMutationResult<
   return useMutation({
     mutationKey: ['rewards', 'bulkCreate'],
     mutationFn: async (data) => {
-      const response = await api.rewards.bulkCreateQuestions(data.questions, data.userId);
+      const response = await apis.rewards.bulkCreateQuestions(data.questions, data.userId);
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
@@ -1786,7 +1796,7 @@ export function useDailyReward(): UseQueryResult<DailyRewardData, Error> {
     queryKey: queryKeys.dailyReward,
     queryFn: async () => {
       try {
-        const response = await api.rewards.claimDaily();
+        const response = await apis.rewards.claimDaily();
         if (response.success && response.data) {
           const d = response.data as any;
           return {
@@ -1834,7 +1844,7 @@ export function useDashboardStats(): UseQueryResult<DashboardStats, Error> {
   return useQuery({
     queryKey: queryKeys.dashboard,
     queryFn: async () => {
-      const userStatsResponse = await api.user.getStats();
+      const userStatsResponse = await apis.user.getStats();
       if (!userStatsResponse.success) throw new Error("Failed to fetch dashboard stats");
       
       const stats = userStatsResponse.data;
@@ -1866,7 +1876,7 @@ export function useClaimDailyReward(): UseMutationResult<{ points: number; messa
   return useMutation({
     mutationKey: ['dashboard', 'claimDailyReward'],
     mutationFn: async () => {
-      const response = await api.rewards.claimDaily();
+      const response = await apis.rewards.claimDaily();
       if (!response.success) throw new Error(response.error || 'Failed to claim daily reward');
       const d = response.data as any;
       return { points: d.reward ?? 0, message: d.message ?? 'Daily reward claimed!' };
@@ -1897,17 +1907,6 @@ export function useClaimDailyReward(): UseMutationResult<{ points: number; messa
 // ===========================================
 // Video Premium & Limits Hooks
 // ===========================================
-
-import videoApi, {
-  VideoPremiumLimits,
-  ValidateUploadRequest,
-  ValidateUploadResponse,
-  StartLivestreamRequest,
-  LivestreamSessionResponse,
-  EndLivestreamRequest,
-  ValidateSessionRequest,
-  ValidateSessionResponse,
-} from './videoApi';
 
 // Query keys for video limits
 export const videoLimitsQueryKeys = {

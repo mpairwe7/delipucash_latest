@@ -34,7 +34,7 @@ export function useSSEConnection(): void {
   const auth = useAuthStore((state) => state.auth);
   const isEnabled = useSSEStore((state) => state.isEnabled);
   const setStatus = useSSEStore((state) => state.setStatus);
-  const cleanupRef = useRef<Array<() => void>>([]);
+  const cleanupRef = useRef<(() => void)[]>([]);
 
   useEffect(() => {
     // Gate on auth readiness — prevents a wasted connect attempt with a null
@@ -55,7 +55,7 @@ export function useSSEConnection(): void {
 
     // --- Static event → query invalidation routes ---
 
-    const routes: Array<[string, () => void]> = [
+    const routes: [string, () => void][] = [
       [
         'notification.new',
         () => {

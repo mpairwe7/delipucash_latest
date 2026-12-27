@@ -23,8 +23,10 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AlertOctagon, Lock, ShieldAlert, X } from 'lucide-react-native';
 
-import { useDeleteAccountMutation } from '@/services/authHooks';
-import { useSend2FACodeMutation } from '@/services/authHooks';
+import {
+  useDeleteAccountMutation,
+  useSend2FACodeMutation,
+} from '@/services/authHooks';
 import { useToast } from '@/components/ui/Toast';
 import { router } from 'expo-router';
 import {

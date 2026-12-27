@@ -15,7 +15,6 @@ import {
   WizardFooter,
   OptionInputGroup,
   CorrectAnswerSelector,
-  RewardAmountInput,
   RewardAmountWithDefault,
   ReviewRow,
   reviewStyles,

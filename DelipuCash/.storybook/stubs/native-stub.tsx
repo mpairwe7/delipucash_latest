@@ -1,12 +1,9 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 /**
  * Web stub for native-only modules (RevenueCat, react-native-maps, webview, expo-video,
  * expo-camera) that the `@/components` barrel transitively imports. Storybook never renders
  * the payment/livestream components, so these only need to satisfy the import graph — every
  * named import used across the codebase is exported here as an inert value/component.
  */
-import * as React from 'react';
-
 const NullComponent = (_props: any) => null;
 const noop = () => undefined;
 
