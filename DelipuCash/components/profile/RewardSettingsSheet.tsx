@@ -31,9 +31,10 @@ import Animated, {
   useSharedValue,
   useAnimatedStyle,
   withSpring,
-  useReducedMotion,
   interpolateColor,
 } from 'react-native-reanimated';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { BlurView } from 'expo-blur';
 import {
   X,
@@ -81,6 +82,7 @@ export interface RewardSettingsSheetProps {
 
 export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetProps) {
   const { colors, isDark } = useTheme();
+  const { isTablet, sheetMaxWidth } = useResponsiveLayout();
   const { data: config, isLoading } = useRewardConfig();
   const updateConfig = useUpdateRewardConfig();
 
@@ -270,7 +272,11 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
         <Animated.View
           entering={SlideInDown.springify().damping(20).stiffness(200)}
           exiting={SlideOutDown.duration(200)}
-          style={[styles.sheet, { backgroundColor: colors.card }]}
+          style={[
+            styles.sheet,
+            isTablet && { maxWidth: sheetMaxWidth, alignSelf: 'center', width: '100%' },
+            { backgroundColor: colors.card },
+          ]}
         >
           {/* Header */}
           <View style={[styles.header, { borderBottomColor: withAlpha(colors.border, 0.3) }]}>

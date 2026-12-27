@@ -14,6 +14,7 @@ import { StatusBar } from 'expo-status-bar';
 import { CircleCheck, AlertCircle } from 'lucide-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Animated, {
+  cancelAnimation,
   FadeIn,
   useSharedValue,
   useAnimatedStyle,
@@ -24,6 +25,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme, SPACING, RADIUS, withAlpha } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { AccessibleText } from '@/components/profile/AccessibleText';
 import { useVerifyMagicLinkMutation } from '@/services/authHooks';
 import * as Haptics from '@/utils/haptics';
@@ -32,6 +34,7 @@ export default function VerifyLoginScreen(): React.ReactElement {
   const { token, email } = useLocalSearchParams<{ token?: string; email?: string }>();
   const { colors, statusBarStyle } = useTheme();
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const verifyMutation = useVerifyMagicLinkMutation();
   const hasAttempted = useRef(false);
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
@@ -49,15 +52,21 @@ export default function VerifyLoginScreen(): React.ReactElement {
     transform: [{ scale: successScale.value }],
   }));
 
-  // Start spinner
   useEffect(() => {
+    if (reduceMotion) {
+      cancelAnimation(spinnerRotation);
+      spinnerRotation.value = 0;
+      return;
+    }
     spinnerRotation.value = withRepeat(
       withTiming(360, { duration: 800, easing: Easing.linear }),
       -1,
       false
     );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    return () => {
+      cancelAnimation(spinnerRotation);
+    };
+  }, [reduceMotion, spinnerRotation]);
 
   // Verify on mount
   useEffect(() => {

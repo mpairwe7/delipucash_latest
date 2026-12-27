@@ -127,7 +127,6 @@ import {
 } from "@/components/ads";
 import { useResponsiveLayout, FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { useSearch } from '@/hooks/useSearch';
-import { isSmallScreen } from '@/utils/responsive';
 
 // Show the scroll-to-top FAB once the user has scrolled roughly past the
 // hero + wallet fold. Evaluated on the UI thread; only flips React state on change.
@@ -703,7 +702,14 @@ export default function HomePage(): React.ReactElement {
                     </Text>
                   </View>
                   <Text
-                    style={styles.walletBalance}
+                    style={[
+                      styles.walletBalance,
+                      {
+                        fontSize: layout.isSmallPhone
+                          ? TYPOGRAPHY.fontSize["4xl"]
+                          : TYPOGRAPHY.fontSize["5xl"],
+                      },
+                    ]}
                     accessibilityLabel={`Wallet balance: ${user?.walletBalance?.toLocaleString() || 0} Ugandan shillings`}
                     accessibilityLiveRegion="polite"
                     allowFontScaling
@@ -1327,7 +1333,6 @@ const styles = StyleSheet.create({
   },
   walletBalance: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize["4xl"] : TYPOGRAPHY.fontSize["5xl"],
     color: "#FFFFFF",
     marginBottom: SPACING.base,
   },

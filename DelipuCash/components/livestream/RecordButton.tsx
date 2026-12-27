@@ -1,41 +1,31 @@
-/**
- * RecordButton Component
- * Main recording button with animated states
- * Design System Compliant - Inspired by TikTok/Instagram capture UI
- */
-
-import React, { memo, useEffect, useRef } from 'react';
+import React, { memo, useCallback, useEffect } from 'react';
 import {
-  TouchableOpacity,
+  Pressable,
   View,
   StyleSheet,
-  Animated,
 } from 'react-native';
+import Animated, {
+  cancelAnimation,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import * as Haptics from '@/utils/haptics';
-import { SHADOWS } from '@/utils/theme';
-
-// ============================================================================
-// TYPES
-// ============================================================================
+import { ANIMATION, SHADOWS } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 
 export interface RecordButtonProps {
-  /** Whether recording is in progress */
   isRecording: boolean;
-  /** Whether button is disabled */
   disabled?: boolean;
-  /** Press handler */
   onPress: () => void;
   /** Long press handler (for hold-to-record) */
   onLongPress?: () => void;
-  /** Size variant */
   size?: 'small' | 'medium' | 'large';
-  /** Button style variant */
   variant?: 'default' | 'live';
 }
-
-// ============================================================================
-// CONSTANTS
-// ============================================================================
 
 const SIZES = {
   small: { outer: 60, inner: 46, stop: 18 },
@@ -58,10 +48,6 @@ const COLORS = {
   },
 } as const;
 
-// ============================================================================
-// COMPONENT
-// ============================================================================
-
 export const RecordButton = memo<RecordButtonProps>(({
   isRecording,
   disabled = false,
@@ -70,84 +56,78 @@ export const RecordButton = memo<RecordButtonProps>(({
   size = 'medium',
   variant = 'default',
 }) => {
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const reduceMotion = useReducedMotion();
+  const pulse = useSharedValue(1);
+  const scale = useSharedValue(1);
 
   const sizeConfig = SIZES[size];
   const colorConfig = COLORS[variant];
 
-  // Pulsing animation when recording
   useEffect(() => {
-    if (isRecording) {
-      const animation = Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, {
-            toValue: 1.15,
-            duration: 800,
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulseAnim, {
-            toValue: 1,
-            duration: 800,
-            useNativeDriver: true,
-          }),
-        ])
-      );
-      animation.start();
-      return () => animation.stop();
-    } else {
-      pulseAnim.setValue(1);
+    if (reduceMotion) {
+      cancelAnimation(pulse);
+      cancelAnimation(scale);
+      pulse.value = 1;
+      scale.value = 1;
+      return;
     }
-  }, [isRecording, pulseAnim]);
+    if (isRecording) {
+      pulse.value = withRepeat(
+        withSequence(
+          withTiming(1.15, { duration: 800 }),
+          withTiming(1, { duration: 800 }),
+        ),
+        -1,
+        false,
+      );
+    } else {
+      cancelAnimation(pulse);
+      pulse.value = 1;
+    }
+    return () => {
+      cancelAnimation(pulse);
+      cancelAnimation(scale);
+    };
+  }, [isRecording, reduceMotion, pulse, scale]);
 
-  const handlePressIn = () => {
-    Animated.spring(scaleAnim, {
-      toValue: 0.95,
-      useNativeDriver: true,
-    }).start();
-  };
+  const containerStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: (isRecording ? pulse.value : 1) * scale.value }],
+  }));
 
-  const handlePressOut = () => {
-    Animated.spring(scaleAnim, {
-      toValue: 1,
-      useNativeDriver: true,
-    }).start();
-  };
+  const handlePressIn = useCallback(() => {
+    if (!reduceMotion && !disabled) {
+      scale.value = withSpring(0.95, ANIMATION.spring.snappy);
+    }
+  }, [reduceMotion, disabled, scale]);
 
-  const handlePress = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+  const handlePressOut = useCallback(() => {
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
+  }, [reduceMotion, scale]);
+
+  const handlePress = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     onPress();
-  };
+  }, [onPress]);
 
-  const handleLongPress = () => {
+  const handleLongPress = useCallback(() => {
     if (onLongPress) {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy).catch(() => {});
       onLongPress();
     }
-  };
+  }, [onLongPress]);
 
   return (
-    <Animated.View
-      style={[
-        styles.container,
-        {
-          transform: [
-            { scale: isRecording ? pulseAnim : scaleAnim },
-          ],
-        },
-      ]}
-    >
-      <TouchableOpacity
+    <Animated.View style={[styles.container, containerStyle]}>
+      <Pressable
         onPress={handlePress}
         onLongPress={handleLongPress}
         onPressIn={handlePressIn}
         onPressOut={handlePressOut}
         disabled={disabled}
-        activeOpacity={0.9}
         accessibilityLabel={isRecording ? 'Stop recording' : 'Start recording'}
         accessibilityRole="button"
-        accessibilityState={{ disabled }}
-        style={[
+        accessibilityState={{ disabled, selected: isRecording }}
+        style={({ pressed }) => [
           styles.button,
           {
             width: sizeConfig.outer,
@@ -155,12 +135,11 @@ export const RecordButton = memo<RecordButtonProps>(({
             borderRadius: sizeConfig.outer / 2,
             borderColor: isRecording ? colorConfig.recordingBorder : colorConfig.outer,
             backgroundColor: isRecording ? colorConfig.recording : 'transparent',
-            opacity: disabled ? 0.5 : 1,
+            opacity: disabled ? 0.5 : pressed ? 0.9 : 1,
           },
         ]}
       >
         {isRecording ? (
-          // Stop icon (square)
           <View
             style={[
               styles.stopIcon,
@@ -173,7 +152,6 @@ export const RecordButton = memo<RecordButtonProps>(({
             ]}
           />
         ) : (
-          // Record icon (circle)
           <View
             style={[
               styles.recordIcon,
@@ -186,16 +164,12 @@ export const RecordButton = memo<RecordButtonProps>(({
             ]}
           />
         )}
-      </TouchableOpacity>
+      </Pressable>
     </Animated.View>
   );
 });
 
 RecordButton.displayName = 'RecordButton';
-
-// ============================================================================
-// STYLES
-// ============================================================================
 
 const styles = StyleSheet.create({
   container: {

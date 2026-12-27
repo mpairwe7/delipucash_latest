@@ -24,7 +24,7 @@
  */
 
 import React, { useEffect, useRef } from 'react';
-import { View, StyleSheet, Dimensions, Text, ViewStyle } from 'react-native';
+import { View, StyleSheet, Text, ViewStyle } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Stop, G } from 'react-native-svg';
 import Animated, {
   useSharedValue,
@@ -34,11 +34,9 @@ import Animated, {
   Easing,
 } from 'react-native-reanimated';
 import { useTheme, TYPOGRAPHY, withAlpha } from '@/utils/theme';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const isSmallScreen = SCREEN_WIDTH < 375;
 
 export interface ProgressRingProps {
   /** Progress value from 0 to 1 */
@@ -69,7 +67,7 @@ export interface ProgressRingProps {
 
 export function ProgressRing({
   progress,
-  size = isSmallScreen ? 80 : 100,
+  size,
   strokeWidth = 8,
   color,
   gradientEndColor,
@@ -82,6 +80,8 @@ export function ProgressRing({
   useSpring: useSpringAnimation = true,
 }: ProgressRingProps): React.ReactElement {
   const { colors } = useTheme();
+  const { isSmallPhone } = useResponsiveLayout();
+  const resolvedSize = size ?? (isSmallPhone ? 80 : 100);
   
   // Use theme colors if not provided
   const primaryColor = color || colors.primary;
@@ -89,8 +89,8 @@ export function ProgressRing({
   const bgTrackColor = trackColor || withAlpha(colors.border, 0.3);
 
   // Calculate ring dimensions
-  const center = size / 2;
-  const radius = (size - strokeWidth) / 2;
+  const center = resolvedSize / 2;
+  const radius = (resolvedSize - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
 
   // Animated progress value
@@ -129,7 +129,7 @@ export function ProgressRing({
 
   return (
     <View
-      style={[styles.container, { width: size, height: size }, style]}
+      style={[styles.container, { width: resolvedSize, height: resolvedSize }, style]}
       accessible
       accessibilityRole="progressbar"
       accessibilityLabel={accessibilityLabel || `Progress: ${percentage}%`}
@@ -139,7 +139,7 @@ export function ProgressRing({
         now: percentage,
       }}
     >
-      <Svg width={size} height={size}>
+      <Svg width={resolvedSize} height={resolvedSize}>
         <Defs>
           <LinearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="100%">
             <Stop offset="0%" stopColor={primaryColor} />

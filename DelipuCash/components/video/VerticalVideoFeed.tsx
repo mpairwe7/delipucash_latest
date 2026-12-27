@@ -36,7 +36,7 @@ import {
   View,
   FlatList,
   StyleSheet,
-  Dimensions,
+  useWindowDimensions,
   ViewToken,
   RefreshControl,
   AccessibilityInfo,
@@ -67,8 +67,6 @@ import { VideoFeedSkeleton } from './VideoFeedSkeleton';
 // ============================================================================
 // CONSTANTS
 // ============================================================================
-
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 /** Viewability config for determining which video should play */
 const VIEWABILITY_CONFIG = {
@@ -185,6 +183,7 @@ function VerticalVideoFeedComponent({
   onScroll,
 }: VerticalVideoFeedProps): React.ReactElement {
   const { colors } = useTheme();
+  const { height: screenHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const flatListRef = useRef<FlatList<Video>>(null);
 
@@ -216,8 +215,8 @@ function VerticalVideoFeedComponent({
   // below the header; otherwise fall back to safe-area-only calculation.
   const effectiveTopOffset = headerHeight ?? insets.top;
   const itemHeight = useMemo(() => {
-    return SCREEN_HEIGHT - effectiveTopOffset;
-  }, [effectiveTopOffset]);
+    return screenHeight - effectiveTopOffset;
+  }, [screenHeight, effectiveTopOffset]);
 
   // Bottom tab bar height — used to offset interactive content above the tab bar
   const bottomInset = TAB_BAR_BASE_HEIGHT + (insets.bottom || 8);

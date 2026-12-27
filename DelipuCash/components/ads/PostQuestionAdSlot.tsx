@@ -19,11 +19,12 @@
 
 import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, AccessibilityInfo } from 'react-native';
-import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
+import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { Info, X } from 'lucide-react-native';
 import { SmartAd } from './AdComponent';
 import { AdFeedbackModal } from './AdFeedbackModal';
 import { triggerHaptic } from '@/utils/quiz-utils';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   BORDER_WIDTH,
   COMPONENT_SIZE,

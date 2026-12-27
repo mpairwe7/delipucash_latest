@@ -33,7 +33,6 @@ import {
   View,
   TouchableOpacity,
   StyleSheet,
-  Dimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -63,9 +62,7 @@ import {
   ICON_SIZE,
 } from '@/utils/theme';
 import { AccessibleText } from './AccessibleText';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const isSmallScreen = SCREEN_WIDTH < 375;
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
 
@@ -125,6 +122,8 @@ export function EarningsOverview({
   testID,
 }: EarningsOverviewProps): React.ReactElement {
   const { colors } = useTheme();
+  const { isSmallPhone } = useResponsiveLayout();
+  const balanceFontSize = isSmallPhone ? TYPOGRAPHY.fontSize['4xl'] : TYPOGRAPHY.fontSize['5xl'];
 
   // Button animation values
   const withdrawScale = useSharedValue(1);
@@ -226,7 +225,7 @@ export function EarningsOverview({
                 <AccessibleText
                   variant="h1"
                   customColor="#FFFFFF"
-                  style={styles.balanceValue}
+                  style={[styles.balanceValue, { fontSize: balanceFontSize }]}
                   accessibilityLiveRegion="polite"
                   accessibilityLabel={`Balance: ${pointsBalance} points`}
                 >
@@ -244,7 +243,7 @@ export function EarningsOverview({
               <AccessibleText
                 variant="h1"
                 customColor="#FFFFFF"
-                style={styles.balanceValue}
+                style={[styles.balanceValue, { fontSize: balanceFontSize }]}
                 accessibilityLiveRegion="polite"
                 accessibilityLabel={`Balance: ${formatCurrency(walletBalance)}`}
               >
@@ -411,7 +410,6 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.lg,
   },
   balanceValue: {
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize['4xl'] : TYPOGRAPHY.fontSize['5xl'],
     letterSpacing: -1,
     marginTop: SPACING.xs,
   },

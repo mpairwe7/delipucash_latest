@@ -22,7 +22,7 @@ import {
 } from 'lucide-react-native';
 import { SPACING, Z_INDEX } from '@/utils/theme';
 import { CameraControlButton } from './CameraControlButton';
-import { getResponsiveSize, getResponsivePadding } from '@/utils/video-utils';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
 // TYPES
@@ -73,12 +73,13 @@ export const CameraControls = memo<CameraControlsProps>(({
   visible = true,
   isRecording = false,
 }) => {
+  const { responsiveValue, contentPadding } = useResponsiveLayout();
   if (!visible) return null;
 
-  const responsiveSize = getResponsiveSize(36, 44, 52);
+  const responsiveSize = responsiveValue(36, 44, 52);
   const buttonSize: 'small' | 'medium' | 'large' = responsiveSize <= 36 ? 'small' : responsiveSize <= 44 ? 'medium' : 'large';
-  const iconSize = getResponsiveSize(20, 24, 28);
-  const padding = getResponsivePadding();
+  const iconSize = responsiveValue(20, 24, 28);
+  const padding = contentPadding;
 
   const content = (
     <View style={[styles.container, { paddingHorizontal: padding }]}>

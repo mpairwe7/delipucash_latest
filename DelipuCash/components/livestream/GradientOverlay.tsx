@@ -8,7 +8,7 @@ import React, { memo } from 'react';
 import { StyleSheet } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Z_INDEX } from '@/utils/theme';
-import { getResponsiveSize } from '@/utils/video-utils';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
 // TYPES
@@ -32,7 +32,8 @@ export const GradientOverlay = memo<GradientOverlayProps>(({
   intensity = 0.7,
   height,
 }) => {
-  const defaultHeight = getResponsiveSize(100, 140, 180);
+  const { responsiveValue } = useResponsiveLayout();
+  const defaultHeight = responsiveValue(100, 140, 180);
   const finalHeight = height || defaultHeight;
 
   const colors = position === 'top'

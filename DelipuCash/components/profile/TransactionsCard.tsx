@@ -31,8 +31,6 @@ import {
   View,
   TouchableOpacity,
   StyleSheet,
-  Dimensions,
-  AccessibilityInfo,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -45,6 +43,7 @@ import {
   Zap,
 } from 'lucide-react-native';
 import Animated, {
+  cancelAnimation,
   FadeIn,
   FadeInDown,
   ReduceMotion,
@@ -55,6 +54,8 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import * as Haptics from '@/utils/haptics';
 import {
   useTheme,
@@ -67,9 +68,6 @@ import {
 } from '@/utils/theme';
 import { AccessibleText } from './AccessibleText';
 import { ProgressRing } from './ProgressRing';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const isSmallScreen = SCREEN_WIDTH < 375;
 
 const AnimatedTouchable = Animated.createAnimatedComponent(TouchableOpacity);
 
@@ -201,14 +199,9 @@ export const TransactionsCard = memo(function TransactionsCard({
   const flamePulse = useSharedValue(1);
 
   // Reduced motion check for ongoing animations
-  const [reduceMotion, setReduceMotion] = React.useState(false);
-  React.useEffect(() => {
-    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    return () => sub.remove();
-  }, []);
+  const reduceMotion = useReducedMotion();
+  const { isSmallPhone } = useResponsiveLayout();
 
-  // Flame pulse animation for active streaks — respects reduced motion
   React.useEffect(() => {
     if (currentStreak > 0 && !reduceMotion) {
       flamePulse.value = withRepeat(
@@ -220,10 +213,13 @@ export const TransactionsCard = memo(function TransactionsCard({
         true
       );
     } else {
+      cancelAnimation(flamePulse);
       flamePulse.value = 1;
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentStreak, reduceMotion]);
+    return () => {
+      cancelAnimation(flamePulse);
+    };
+  }, [currentStreak, reduceMotion, flamePulse]);
 
   const cardAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: cardScale.value }],
@@ -313,10 +309,17 @@ export const TransactionsCard = memo(function TransactionsCard({
                 variant="h2"
                 bold
                 color="success"
-                style={styles.statValue}
+                style={[
+                  styles.statValue,
+                  {
+                    fontSize: isSmallPhone
+                      ? TYPOGRAPHY.fontSize['2xl']
+                      : TYPOGRAPHY.fontSize['3xl'],
+                  },
+                ]}
                 accessibilityLabel={`Total earned: ${formatCurrency(totalEarned)}`}
               >
-                {formatCurrency(totalEarned, isSmallScreen)}
+                {formatCurrency(totalEarned, isSmallPhone)}
               </AccessibleText>
               <AccessibleText variant="caption" color="success" style={styles.statSubtext}>
                 Lifetime earnings
@@ -465,7 +468,6 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.xs,
   },
   statValue: {
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize['2xl'] : TYPOGRAPHY.fontSize['3xl'],
     letterSpacing: -0.5,
   },
   statSubtext: {

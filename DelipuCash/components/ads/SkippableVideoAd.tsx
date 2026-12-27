@@ -39,7 +39,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Pressable,
-  Dimensions,
+  useWindowDimensions,
   ActivityIndicator,
   Image,
   AccessibilityInfo,
@@ -122,8 +122,6 @@ export interface SkippableVideoAdProps {
 // ============================================================================
 // CONSTANTS
 // ============================================================================
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 const CTA_CONFIG: Record<string, { label: string; icon: string }> = {
   learn_more: { label: 'Learn More', icon: 'info' },
@@ -416,7 +414,8 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
 
   // ========== COMPUTED ==========
 
-  const computedHeight = Math.min(SCREEN_WIDTH / aspectRatio, maxHeight);
+  const { width: screenWidth } = useWindowDimensions();
+  const computedHeight = Math.min(screenWidth / aspectRatio, maxHeight);
 
   const formatTime = (seconds: number): string => {
     const mins = Math.floor(seconds / 60);

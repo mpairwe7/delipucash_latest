@@ -26,13 +26,12 @@ import {
   Text,
   Pressable,
   StyleSheet,
-  Dimensions,
-  AccessibilityInfo,
 } from 'react-native';
 import { Gift, Flame, Clock, ChevronRight, Sparkles, Star } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Circle, G, Defs, LinearGradient as SvgLinearGradient, Stop } from 'react-native-svg';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
@@ -43,6 +42,8 @@ import Animated, {
   FadeInDown,
   ZoomIn,
 } from 'react-native-reanimated';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   useTheme,
   SPACING,
@@ -54,11 +55,6 @@ import {
 } from '@/utils/theme';
 import { triggerHaptic } from '@/utils/quiz-utils';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const isSmallScreen = SCREEN_WIDTH < 375;
-
-// Progress ring dimensions
-const RING_SIZE = isSmallScreen ? 80 : 100;
 const RING_STROKE = 6;
 
 export interface HeroRewardCardProps {
@@ -148,35 +144,35 @@ function StreakProgressRing({
   isAvailable: boolean;
 }): React.ReactElement {
   const { colors } = useTheme();
+  const { isSmallPhone } = useResponsiveLayout();
+  const ringSize = isSmallPhone ? 80 : 100;
   const progress = Math.min((current / max) * 100, 100);
   
-  const radius = (RING_SIZE - RING_STROKE) / 2;
+  const radius = (ringSize - RING_STROKE) / 2;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (progress / 100) * circumference;
 
   return (
-    <View style={styles.progressRingContainer}>
-      <Svg width={RING_SIZE} height={RING_SIZE}>
+    <View style={[styles.progressRingContainer, { width: ringSize, height: ringSize }]}>
+      <Svg width={ringSize} height={ringSize}>
         <Defs>
           <SvgLinearGradient id="ringGradient" x1="0%" y1="0%" x2="100%" y2="100%">
             <Stop offset="0%" stopColor={isAvailable ? '#FFD700' : colors.textMuted} />
             <Stop offset="100%" stopColor={isAvailable ? '#FF8C00' : colors.textMuted} />
           </SvgLinearGradient>
         </Defs>
-        <G rotation="-90" origin={`${RING_SIZE / 2}, ${RING_SIZE / 2}`}>
-          {/* Background circle */}
+        <G rotation="-90" origin={`${ringSize / 2}, ${ringSize / 2}`}>
           <Circle
-            cx={RING_SIZE / 2}
-            cy={RING_SIZE / 2}
+            cx={ringSize / 2}
+            cy={ringSize / 2}
             r={radius}
             stroke={withAlpha(isAvailable ? '#FFD700' : colors.border, 0.2)}
             strokeWidth={RING_STROKE}
             fill="transparent"
           />
-          {/* Progress circle */}
           <Circle
-            cx={RING_SIZE / 2}
-            cy={RING_SIZE / 2}
+            cx={ringSize / 2}
+            cy={ringSize / 2}
             r={radius}
             stroke="url(#ringGradient)"
             strokeWidth={RING_STROKE}
@@ -187,10 +183,9 @@ function StreakProgressRing({
           />
         </G>
       </Svg>
-      {/* Center icon */}
       <View style={styles.ringCenter}>
         <Gift
-          size={isSmallScreen ? 28 : 36}
+          size={isSmallPhone ? 28 : 36}
           color={isAvailable ? '#FFFFFF' : colors.textMuted}
           strokeWidth={1.5}
         />
@@ -224,20 +219,11 @@ export function HeroRewardCard({
   testID = 'hero-reward-card',
 }: HeroRewardCardProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
+  const { isSmallPhone } = useResponsiveLayout();
   const [showConfetti, setShowConfetti] = useState(false);
-  const [reduceMotion, setReduceMotion] = useState(false);
 
   const totalReward = todayReward + streakBonus;
-
-  // Respect reduced-motion accessibility setting (WCAG 2.2 §2.3.3)
-  useEffect(() => {
-    const subscription = AccessibilityInfo.addEventListener(
-      'reduceMotionChanged',
-      (isEnabled) => setReduceMotion(isEnabled)
-    );
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    return () => subscription.remove();
-  }, []);
 
   // Pulse animation for CTA button
   const pulseScale = useSharedValue(1);
@@ -261,7 +247,16 @@ export function HeroRewardCard({
         -1,
         false
       );
+    } else {
+      cancelAnimation(pulseScale);
+      cancelAnimation(glowOpacity);
+      pulseScale.value = 1;
+      glowOpacity.value = 0.3;
     }
+    return () => {
+      cancelAnimation(pulseScale);
+      cancelAnimation(glowOpacity);
+    };
   }, [isAvailable, isLoading, reduceMotion, pulseScale, glowOpacity]);
 
   const pulseStyle = useAnimatedStyle(() => ({
@@ -339,7 +334,10 @@ export function HeroRewardCard({
               <Text
                 style={[
                   styles.title,
-                  { color: isAvailable ? '#FFFFFF' : colors.text },
+                  {
+                    color: isAvailable ? '#FFFFFF' : colors.text,
+                    fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.lg : TYPOGRAPHY.fontSize.xl,
+                  },
                 ]}
                 allowFontScaling
                 maxFontSizeMultiplier={1.2}
@@ -387,7 +385,10 @@ export function HeroRewardCard({
             {isAvailable ? (
               <View style={styles.rewardRow}>
                 <Text
-                  style={styles.rewardAmount}
+                  style={[
+                    styles.rewardAmount,
+                    { fontSize: isSmallPhone ? TYPOGRAPHY.fontSize['3xl'] : TYPOGRAPHY.fontSize['4xl'] },
+                  ]}
                   accessibilityLabel={`${totalReward} points reward`}
                   allowFontScaling
                   maxFontSizeMultiplier={1.2}
@@ -471,8 +472,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   progressRingContainer: {
-    width: RING_SIZE,
-    height: RING_SIZE,
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: SPACING.base,
@@ -493,7 +492,6 @@ const styles = StyleSheet.create({
   },
   title: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize.lg : TYPOGRAPHY.fontSize.xl,
   },
   streakRow: {
     flexDirection: 'row',
@@ -514,7 +512,6 @@ const styles = StyleSheet.create({
   },
   rewardAmount: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize['3xl'] : TYPOGRAPHY.fontSize['4xl'],
     color: '#FFFFFF',
   },
   rewardLabel: {

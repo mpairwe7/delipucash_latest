@@ -15,7 +15,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
-  Dimensions,
   FlatList,
   ListRenderItem,
   Platform,
@@ -24,6 +23,7 @@ import {
   Text,
   View,
   ViewToken,
+  useWindowDimensions,
 } from "react-native";
 import { router } from "expo-router";
 import { useStatusBar } from '@/hooks/useStatusBar';
@@ -65,8 +65,6 @@ import {
 // ============================================================================
 // TYPES & CONSTANTS
 // ============================================================================
-
-const { width: SCREEN_WIDTH } = Dimensions.get("window");
 
 interface OnboardingStep {
   id: string;
@@ -181,17 +179,19 @@ const StepCard = React.memo(function StepCard({
   isActive,
   colors,
   reduceMotion,
+  cardWidth,
 }: {
   step: OnboardingStep;
   index: number;
   isActive: boolean;
   colors: ReturnType<typeof useTheme>["colors"];
   reduceMotion: boolean;
+  cardWidth: number;
 }) {
   const Icon = step.icon;
 
   return (
-    <View style={[styles.stepCardWrapper, { width: SCREEN_WIDTH - SPACING.xl * 2 }]}>
+    <View style={[styles.stepCardWrapper, { width: cardWidth }]}>
       <Animated.View
         entering={
           reduceMotion
@@ -404,6 +404,9 @@ export default function WelcomeScreen(): React.ReactElement {
     []
   );
 
+  const { width: screenWidth } = useWindowDimensions();
+  const cardWidth = Math.max(0, screenWidth - SPACING.xl * 2);
+
   const renderStep: ListRenderItem<OnboardingStep> = useCallback(
     ({ item, index }) => (
       <StepCard
@@ -412,9 +415,10 @@ export default function WelcomeScreen(): React.ReactElement {
         isActive={index === activeStep}
         colors={colors}
         reduceMotion={reduceMotion}
+        cardWidth={cardWidth}
       />
     ),
-    [activeStep, colors, reduceMotion]
+    [activeStep, colors, reduceMotion, cardWidth]
   );
 
   const keyExtractor = useCallback((item: OnboardingStep) => item.id, []);
@@ -462,8 +466,8 @@ export default function WelcomeScreen(): React.ReactElement {
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={viewabilityConfig}
             getItemLayout={(_data, index) => ({
-              length: SCREEN_WIDTH - SPACING.xl * 2,
-              offset: (SCREEN_WIDTH - SPACING.xl * 2) * index,
+              length: cardWidth,
+              offset: cardWidth * index,
               index,
             })}
           />

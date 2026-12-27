@@ -1,24 +1,7 @@
-/**
- * VideoFeedSkeleton Component — 2026 Industry-Standard Loading Skeleton
- * Branded shimmer skeleton with content-aware layout placeholders
- *
- * 2026 Standards Applied:
- * 1. Gradient Pulse Shimmer — Smooth, branded shimmer with warm tint
- * 2. Content-Aware Layout — Skeleton matches 2026 VideoFeedItem layout (gift button, verified badge, engagement row)
- * 3. WCAG 2.2 AAA — progressbar role, busy state, descriptive label
- * 4. Reduced Motion — Falls back to static opacity if reduce-motion enabled
- * 5. Depth Layering — Gradient overlay matching feed scrim
- * 6. Branded Background — Dark charcoal (#111111) for OLED optimization
- *
- * @example
- * ```tsx
- * <VideoFeedSkeleton count={3} itemHeight={screenHeight} />
- * ```
- */
-
 import React, { memo, useEffect } from 'react';
-import { View, StyleSheet, Dimensions } from 'react-native';
+import { View, StyleSheet, useWindowDimensions } from 'react-native';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
@@ -27,47 +10,40 @@ import Animated, {
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
+  DARK_COLORS,
   SPACING,
   RADIUS,
   withAlpha,
 } from '@/utils/theme';
 import { useReducedMotion } from '@/utils/accessibility';
+import { SkeletonGroup } from '@/components/ui/Skeleton';
 
-// ============================================================================
-// CONSTANTS
-// ============================================================================
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const SHIMMER_DURATION = 1200;
 
-// ============================================================================
-// TYPES
-// ============================================================================
-
 export interface VideoFeedSkeletonProps {
-  /** Number of skeleton items to render */
   count?: number;
-  /** Height of each skeleton item */
   itemHeight: number;
-  /** Test ID */
   testID?: string;
 }
-
-// ============================================================================
-// SHIMMER COMPONENT
-// ============================================================================
 
 const ShimmerOverlay = memo(({ width, height }: { width: number; height: number }) => {
   const shimmerPosition = useSharedValue(-1);
   const reduceMotion = useReducedMotion();
 
   useEffect(() => {
-    if (reduceMotion) return;
+    if (reduceMotion) {
+      cancelAnimation(shimmerPosition);
+      shimmerPosition.value = 0;
+      return;
+    }
     shimmerPosition.value = withRepeat(
       withTiming(1, { duration: SHIMMER_DURATION }),
       -1,
       false
     );
+    return () => {
+      cancelAnimation(shimmerPosition);
+    };
   }, [shimmerPosition, reduceMotion]);
 
   const shimmerStyle = useAnimatedStyle(() => ({
@@ -75,6 +51,8 @@ const ShimmerOverlay = memo(({ width, height }: { width: number; height: number 
       { translateX: interpolate(shimmerPosition.value, [-1, 1], [-width, width]) },
     ],
   }));
+
+  if (reduceMotion) return null;
 
   return (
     <Animated.View style={[StyleSheet.absoluteFill, shimmerStyle]}>
@@ -96,20 +74,19 @@ const ShimmerOverlay = memo(({ width, height }: { width: number; height: number 
 
 ShimmerOverlay.displayName = 'ShimmerOverlay';
 
-// ============================================================================
-// SKELETON ITEM
-// ============================================================================
-
 const SkeletonItem = memo(({ itemHeight }: { itemHeight: number }) => {
-  const bgColor = withAlpha('#333333', 0.6);
+  const { width: screenWidth } = useWindowDimensions();
+  const bgColor = withAlpha(DARK_COLORS.skeleton, 0.9);
 
   return (
-    <View 
-      style={[styles.item, { height: itemHeight, backgroundColor: '#111111' }]}
+    <View
+      style={[
+        styles.item,
+        { width: screenWidth, height: itemHeight, backgroundColor: DARK_COLORS.elevated },
+      ]}
       accessibilityRole="none"
     >
-      {/* Main shimmer */}
-      <ShimmerOverlay width={SCREEN_WIDTH} height={itemHeight} />
+      <ShimmerOverlay width={screenWidth} height={itemHeight} />
 
       {/* Gradient overlay */}
       <LinearGradient
@@ -175,41 +152,30 @@ const SkeletonItem = memo(({ itemHeight }: { itemHeight: number }) => {
 
 SkeletonItem.displayName = 'SkeletonItem';
 
-// ============================================================================
-// MAIN COMPONENT
-// ============================================================================
-
 function VideoFeedSkeletonComponent({
   count = 3,
   itemHeight,
   testID,
 }: VideoFeedSkeletonProps): React.ReactElement {
   return (
-    <View
+    <SkeletonGroup
       testID={testID}
       style={styles.container}
-      accessibilityRole="progressbar"
-      accessibilityLabel="Loading videos"
-      accessibilityState={{ busy: true }}
+      label="Loading videos"
     >
       {Array.from({ length: count }).map((_, index) => (
         <SkeletonItem key={index} itemHeight={itemHeight} />
       ))}
-    </View>
+    </SkeletonGroup>
   );
 }
-
-// ============================================================================
-// STYLES
-// ============================================================================
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#000000',
+    backgroundColor: DARK_COLORS.background,
   },
   item: {
-    width: SCREEN_WIDTH,
     position: 'relative',
     overflow: 'hidden',
   },

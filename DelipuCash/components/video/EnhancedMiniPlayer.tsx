@@ -27,16 +27,15 @@
  * ```
  */
 
-import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   Pressable,
   Image,
-  Dimensions,
+  useWindowDimensions,
   ActivityIndicator,
-  AccessibilityInfo,
 } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -77,12 +76,8 @@ import {
 } from '@/utils/theme';
 import { Video } from '@/types';
 import { getBestThumbnailUrl, getPlaceholderImage } from '@/utils/thumbnail-utils';
+import { useReducedMotion } from '@/utils/accessibility';
 
-// ============================================================================
-// CONSTANTS
-// ============================================================================
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const MINI_PLAYER_HEIGHT = 68;
 const SWIPE_THRESHOLD = 50;
 const DISMISS_VELOCITY = 500;
@@ -128,7 +123,14 @@ function EnhancedMiniPlayerComponent({
   testID,
 }: EnhancedMiniPlayerProps): React.ReactElement {
   const { colors } = useTheme();
+  const { width: screenWidth } = useWindowDimensions();
+  const reducedMotionEnabled = useReducedMotion();
   const insets = useSafeAreaInsets();
+  const screenWidthSV = useSharedValue(screenWidth);
+
+  useEffect(() => {
+    screenWidthSV.value = screenWidth;
+  }, [screenWidth, screenWidthSV]);
 
   // Animation values
   const translateY = useSharedValue(MINI_PLAYER_HEIGHT + 100); // Start off screen
@@ -140,7 +142,6 @@ function EnhancedMiniPlayerComponent({
   // Local state
   const [thumbnailUrl, setThumbnailUrl] = useState(video.thumbnail);
   const [isLoadingThumbnail, setIsLoadingThumbnail] = useState(false);
-  const [reducedMotionEnabled, setReducedMotionEnabled] = useState(false);
 
   // 2026: Now-playing waveform animation
   const waveBar1 = useSharedValue(0.3);
@@ -199,29 +200,19 @@ function EnhancedMiniPlayerComponent({
     loadThumbnail();
   }, [video.thumbnail, video.videoUrl]);
 
-  // Animate in on mount
   useEffect(() => {
-    translateY.value = withSpring(0, {
-      damping: 20,
-      stiffness: 300,
-    });
-    opacity.value = withTiming(1, { duration: 200 });
-  }, [translateY, opacity]);
+    if (reducedMotionEnabled) {
+      translateY.value = 0;
+      opacity.value = 1;
+    } else {
+      translateY.value = withSpring(0, {
+        damping: 20,
+        stiffness: 300,
+      });
+      opacity.value = withTiming(1, { duration: 200 });
+    }
+  }, [translateY, opacity, reducedMotionEnabled]);
 
-  // 2026: WCAG 2.2 AAA - Reduced motion detection
-  useEffect(() => {
-    const check = async () => {
-      const isReduceMotion = await AccessibilityInfo.isReduceMotionEnabled();
-      setReducedMotionEnabled(isReduceMotion);
-    };
-    check();
-    const listener = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
-      setReducedMotionEnabled(enabled);
-    });
-    return () => listener.remove();
-  }, []);
-
-  // 2026: Animate waveform bars when playing
   useEffect(() => {
     if (isPlaying && !reducedMotionEnabled) {
       waveBar1.value = withRepeat(withSequence(
@@ -237,16 +228,31 @@ function EnhancedMiniPlayerComponent({
         withTiming(0.1, { duration: 350 }),
       ), -1, true);
     } else {
-      waveBar1.value = withTiming(0.3, { duration: 200 });
-      waveBar2.value = withTiming(0.3, { duration: 200 });
-      waveBar3.value = withTiming(0.3, { duration: 200 });
+      cancelAnimation(waveBar1);
+      cancelAnimation(waveBar2);
+      cancelAnimation(waveBar3);
+      if (reducedMotionEnabled) {
+        waveBar1.value = isPlaying ? 0.35 : 0.3;
+        waveBar2.value = isPlaying ? 0.65 : 0.3;
+        waveBar3.value = isPlaying ? 0.45 : 0.3;
+      } else {
+        waveBar1.value = withTiming(0.3, { duration: 200 });
+        waveBar2.value = withTiming(0.3, { duration: 200 });
+        waveBar3.value = withTiming(0.3, { duration: 200 });
+      }
     }
+    return () => {
+      cancelAnimation(waveBar1);
+      cancelAnimation(waveBar2);
+      cancelAnimation(waveBar3);
+    };
   }, [isPlaying, reducedMotionEnabled, waveBar1, waveBar2, waveBar3]);
 
-  // Update progress animation
   useEffect(() => {
-    progressWidth.value = withTiming(progress * 100, { duration: 100 });
-  }, [progress, progressWidth]);
+    progressWidth.value = reducedMotionEnabled
+      ? progress * 100
+      : withTiming(progress * 100, { duration: 100 });
+  }, [progress, progressWidth, reducedMotionEnabled]);
 
   // ============================================================================
   // HANDLERS
@@ -265,17 +271,28 @@ function EnhancedMiniPlayerComponent({
   const handleClose = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
 
-    // Animate out before closing
+    if (reducedMotionEnabled) {
+      translateY.value = MINI_PLAYER_HEIGHT + 100;
+      opacity.value = 0;
+      onClose();
+      return;
+    }
+
     translateY.value = withTiming(MINI_PLAYER_HEIGHT + 100, { duration: 200 });
     opacity.value = withTiming(0, { duration: 200 });
 
     deferredClose();
-  }, [translateY, opacity, deferredClose]);
+  }, [translateY, opacity, deferredClose, reducedMotionEnabled, onClose]);
 
   const handleExpand = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
-    // Animate scale up before expanding
+    if (reducedMotionEnabled) {
+      scale.value = 1;
+      onExpand();
+      return;
+    }
+
     scale.value = withTiming(1.02, { duration: 100 });
 
     if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
@@ -285,7 +302,7 @@ function EnhancedMiniPlayerComponent({
       scale.value = withTiming(1, { duration: 50 });
       onExpand();
     }, 100);
-  }, [scale, onExpand]);
+  }, [scale, onExpand, reducedMotionEnabled]);
 
   const handlePlayPause = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
@@ -304,55 +321,69 @@ function EnhancedMiniPlayerComponent({
   const startY = useSharedValue(0);
   const startX = useSharedValue(0);
 
-  const panGesture = Gesture.Pan()
-    .onStart(() => {
-      startY.value = translateY.value;
-      startX.value = translateX.value;
-    })
-    .onUpdate((event) => {
-      // Vertical swipe (dismiss or expand)
-      translateY.value = startY.value + event.translationY;
-      
-      // Horizontal swipe (dismiss to side)
-      translateX.value = startX.value + event.translationX * 0.5;
-      
-      // Scale down slightly while dragging
-      const dragDistance = Math.abs(event.translationY) + Math.abs(event.translationX);
-      scale.value = interpolate(
-        dragDistance,
-        [0, 100],
-        [1, 0.95],
-        Extrapolation.CLAMP
-      );
-    })
-    .onEnd((event) => {
-      // Check for vertical swipe gestures
-      if (event.translationY > SWIPE_THRESHOLD || event.velocityY > DISMISS_VELOCITY) {
-        // Swipe down - dismiss (let the exit animation finish before unmount)
-        translateY.value = withTiming(MINI_PLAYER_HEIGHT + 100, { duration: 200 });
-        opacity.value = withTiming(0, { duration: 200 });
-        runOnJS(deferredClose)();
-      } else if (event.translationY < -SWIPE_THRESHOLD || event.velocityY < -DISMISS_VELOCITY) {
-        // Swipe up - expand
-        translateY.value = withSpring(0);
-        scale.value = withSpring(1);
-        runOnJS(handleExpand)();
-      } else if (
-        Math.abs(event.translationX) > SWIPE_THRESHOLD * 1.5 ||
-        Math.abs(event.velocityX) > DISMISS_VELOCITY
-      ) {
-        // Horizontal swipe - dismiss (let the exit animation finish before unmount)
-        const direction = event.translationX > 0 ? 1 : -1;
-        translateX.value = withTiming(SCREEN_WIDTH * direction, { duration: 200 });
-        opacity.value = withTiming(0, { duration: 200 });
-        runOnJS(deferredClose)();
-      } else {
-        // Spring back to position
-        translateY.value = withSpring(0, { damping: 20 });
-        translateX.value = withSpring(0, { damping: 20 });
-        scale.value = withSpring(1);
-      }
-    });
+  const panGesture = useMemo(
+    () =>
+      Gesture.Pan()
+        .onStart(() => {
+          startY.value = translateY.value;
+          startX.value = translateX.value;
+        })
+        .onUpdate((event) => {
+          translateY.value = startY.value + event.translationY;
+          translateX.value = startX.value + event.translationX * 0.5;
+          const dragDistance = Math.abs(event.translationY) + Math.abs(event.translationX);
+          scale.value = interpolate(dragDistance, [0, 100], [1, 0.95], Extrapolation.CLAMP);
+        })
+        .onEnd((event) => {
+          if (event.translationY > SWIPE_THRESHOLD || event.velocityY > DISMISS_VELOCITY) {
+            if (reducedMotionEnabled) {
+              translateY.value = MINI_PLAYER_HEIGHT + 100;
+              opacity.value = 0;
+              runOnJS(onClose)();
+            } else {
+              translateY.value = withTiming(MINI_PLAYER_HEIGHT + 100, { duration: 200 });
+              opacity.value = withTiming(0, { duration: 200 });
+              runOnJS(deferredClose)();
+            }
+          } else if (event.translationY < -SWIPE_THRESHOLD || event.velocityY < -DISMISS_VELOCITY) {
+            translateY.value = reducedMotionEnabled ? 0 : withSpring(0);
+            translateX.value = reducedMotionEnabled ? 0 : withSpring(0);
+            scale.value = reducedMotionEnabled ? 1 : withSpring(1);
+            runOnJS(handleExpand)();
+          } else if (
+            Math.abs(event.translationX) > SWIPE_THRESHOLD * 1.5 ||
+            Math.abs(event.velocityX) > DISMISS_VELOCITY
+          ) {
+            const direction = event.translationX > 0 ? 1 : -1;
+            if (reducedMotionEnabled) {
+              translateX.value = screenWidthSV.value * direction;
+              opacity.value = 0;
+              runOnJS(onClose)();
+            } else {
+              translateX.value = withTiming(screenWidthSV.value * direction, { duration: 200 });
+              opacity.value = withTiming(0, { duration: 200 });
+              runOnJS(deferredClose)();
+            }
+          } else {
+            translateY.value = reducedMotionEnabled ? 0 : withSpring(0, { damping: 20 });
+            translateX.value = reducedMotionEnabled ? 0 : withSpring(0, { damping: 20 });
+            scale.value = reducedMotionEnabled ? 1 : withSpring(1);
+          }
+        }),
+    [
+      startY,
+      startX,
+      translateY,
+      translateX,
+      scale,
+      opacity,
+      screenWidthSV,
+      reducedMotionEnabled,
+      deferredClose,
+      handleExpand,
+      onClose,
+    ],
+  );
 
   // ============================================================================
   // ANIMATED STYLES

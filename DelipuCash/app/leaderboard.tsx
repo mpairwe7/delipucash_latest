@@ -18,7 +18,6 @@ import {
   FlatList,
   RefreshControl,
   Platform,
-  Dimensions,
   ListRenderItem,
 } from "react-native";
 import Animated, {
@@ -57,13 +56,7 @@ import {
   type LeaderboardUser,
   type LeaderboardPeriod,
 } from "@/services/questionHooks";
-
-const { width: SCREEN_WIDTH } = Dimensions.get("window");
-const isTablet = SCREEN_WIDTH >= 768;
-const isSmallScreen = SCREEN_WIDTH < 375;
-
-const rs = (s: number, m: number, l: number) =>
-  isTablet ? l : isSmallScreen ? s : m;
+import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 
 // ─── Medal colors ───────────────────────────────────────────────────────────
 const MEDAL_COLORS = {
@@ -105,21 +98,21 @@ const HeroPodiumPosition = memo(function HeroPodiumPosition({
   delay: number;
 }) {
   const { colors } = useTheme();
+  const { isTablet, responsiveValue } = useResponsiveLayout();
   const medal =
     rank === 1 ? MEDAL_COLORS.gold : rank === 2 ? MEDAL_COLORS.silver : MEDAL_COLORS.bronze;
   const RankIcon = rank === 1 ? Crown : Medal;
-  const avatarSize = rank === 1 ? rs(56, 64, 76) : rs(44, 52, 60);
-  const barHeight = rank === 1 ? rs(64, 72, 84) : rank === 2 ? rs(48, 56, 64) : rs(36, 44, 52);
+  const avatarSize = rank === 1 ? responsiveValue(56, 64, 76) : responsiveValue(44, 52, 60);
+  const barHeight = rank === 1 ? responsiveValue(64, 72, 84) : rank === 2 ? responsiveValue(48, 56, 64) : responsiveValue(36, 44, 52);
 
   return (
     <Animated.View
       entering={FadeInUp.delay(delay).duration(450).springify().damping(14)}
-      style={styles.heroPodiumPosition}
+      style={[styles.heroPodiumPosition, { maxWidth: isTablet ? 140 : 110 }]}
       accessibilityLabel={`Rank ${rank}: ${user.name}, ${user.points} points`}
     >
-      {/* Medal icon */}
       <RankIcon
-        size={rank === 1 ? rs(22, 24, 28) : rs(16, 18, 22)}
+        size={rank === 1 ? responsiveValue(22, 24, 28) : responsiveValue(16, 18, 22)}
         color={medal.primary}
         fill={medal.primary}
       />
@@ -176,7 +169,11 @@ const HeroPodiumPosition = memo(function HeroPodiumPosition({
       <Text
         style={[
           styles.heroName,
-          { color: colors.text, fontSize: rank === 1 ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.sm },
+          {
+            color: colors.text,
+            fontSize: rank === 1 ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.sm,
+            maxWidth: responsiveValue(70, 85, 110),
+          },
         ]}
         numberOfLines={1}
       >
@@ -615,12 +612,10 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "flex-end",
     paddingHorizontal: SPACING.md,
-    gap: isSmallScreen ? SPACING.sm : SPACING.lg,
   },
   heroPodiumPosition: {
     alignItems: "center",
     flex: 1,
-    maxWidth: isTablet ? 140 : 110,
   },
   heroAvatarRing: {
     alignItems: "center",
@@ -639,7 +634,6 @@ const styles = StyleSheet.create({
     fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.medium,
     fontWeight: "600",
     textAlign: "center",
-    maxWidth: rs(70, 85, 110),
   },
   heroPoints: {
     fontFamily: Platform.OS === "ios" ? "System" : TYPOGRAPHY.fontFamily.bold,

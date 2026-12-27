@@ -1,23 +1,19 @@
-/**
- * Payment Method Card Component
- *
- * A selectable card for choosing between Google Play, MTN MoMo, or Airtel Money.
- * Supports brand colors, badges, and accessible radio-selection semantics.
- *
- * @module components/payment/PaymentMethodCard
- */
-
-import React, { memo, useCallback, useRef } from 'react';
+import React, { memo, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
-  TouchableOpacity,
+  Pressable,
   StyleSheet,
-  Animated,
   type ViewStyle,
 } from 'react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import { Check } from 'lucide-react-native';
 import {
+  ANIMATION,
   useTheme,
   SPACING,
   TYPOGRAPHY,
@@ -27,6 +23,10 @@ import {
   ICON_SIZE,
   withAlpha,
 } from '@/utils/theme';
+import { getRelativeLuminance, hexToRgb, useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 export type PaymentMethodType = 'GOOGLE_PLAY' | 'MTN_MOMO' | 'AIRTEL_MONEY';
 
@@ -57,33 +57,46 @@ export const PaymentMethodCard = memo<PaymentMethodCardProps>(({
   style,
   testID,
 }) => {
-  const { colors } = useTheme();
-  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const { colors, isDark } = useTheme();
+  const reduceMotion = useReducedMotion();
+  const scale = useSharedValue(1);
+
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+    }
+  }, [reduceMotion, scale]);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
 
   const handlePressIn = useCallback(() => {
-    Animated.spring(scaleAnim, {
-      toValue: 0.97,
-      useNativeDriver: true,
-      friction: 8,
-    }).start();
-  }, [scaleAnim]);
+    if (!reduceMotion && !disabled) {
+      scale.value = withSpring(0.97, ANIMATION.spring.snappy);
+    }
+  }, [scale, reduceMotion, disabled]);
 
   const handlePressOut = useCallback(() => {
-    Animated.spring(scaleAnim, {
-      toValue: 1,
-      useNativeDriver: true,
-      friction: 8,
-    }).start();
-  }, [scaleAnim]);
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
+  }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {
     if (!disabled) onSelect(method);
   }, [disabled, onSelect, method]);
 
-  const accentColor = isSelected ? (brandColor ?? colors.primary) : colors.border;
+  const resolvedBrand = brandColor ?? colors.primaryAccent;
+  const resolvedRgb = hexToRgb(resolvedBrand);
+  const isLightAccent = resolvedRgb ? getRelativeLuminance(resolvedRgb) > 0.35 : false;
+  const accessibleAccent = !isDark && isLightAccent ? colors.warning : resolvedBrand;
+  const accentColor = isSelected ? resolvedBrand : colors.borderStrong;
+  const selectedBorderColor = isSelected ? accessibleAccent : colors.borderStrong;
+  const selectedTextColor =
+    method === 'GOOGLE_PLAY' && !brandColor ? colors.primaryAccent : accessibleAccent;
+  const checkIconColor = isLightAccent ? '#09090B' : '#FFFFFF';
 
   const badgeColors = {
-    recommended: colors.primary,
+    recommended: colors.primaryAccent,
     popular: colors.warning,
   };
 
@@ -93,84 +106,87 @@ export const PaymentMethodCard = memo<PaymentMethodCardProps>(({
   };
 
   return (
-    <Animated.View style={[{ transform: [{ scale: scaleAnim }] }, style]}>
-      <TouchableOpacity
+    <AnimatedPressable
+      style={[
+        styles.container,
+        {
+          backgroundColor: isSelected
+            ? withAlpha(accentColor, 0.08)
+            : colors.card,
+          borderColor: selectedBorderColor,
+          borderWidth: isSelected ? BORDER_WIDTH.thick : BORDER_WIDTH.thin,
+          opacity: disabled ? 0.5 : 1,
+        },
+        animatedStyle,
+        style,
+      ]}
+      onPress={handlePress}
+      onPressIn={handlePressIn}
+      onPressOut={handlePressOut}
+      disabled={disabled}
+      testID={testID}
+      accessibilityRole="radio"
+      accessibilityState={{ checked: isSelected, disabled }}
+      accessibilityLabel={`${name} payment method`}
+      accessibilityHint={isSelected ? 'Currently selected' : 'Double tap to select'}
+    >
+      <View
         style={[
-          styles.container,
-          {
-            backgroundColor: isSelected
-              ? withAlpha(accentColor, 0.08)
-              : colors.card,
-            borderColor: accentColor,
-            borderWidth: isSelected ? BORDER_WIDTH.thick : BORDER_WIDTH.thin,
-            opacity: disabled ? 0.5 : 1,
-          },
+          styles.accentStrip,
+          { backgroundColor: isSelected ? accentColor : 'transparent' },
         ]}
-        onPress={handlePress}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
-        disabled={disabled}
-        activeOpacity={0.8}
-        testID={testID}
-        accessibilityRole="radio"
-        accessibilityState={{ checked: isSelected, disabled }}
-        accessibilityLabel={`${name} payment method`}
-        accessibilityHint={isSelected ? 'Currently selected' : 'Double tap to select'}
-      >
-        {/* Left accent strip */}
-        <View
-          style={[
-            styles.accentStrip,
-            { backgroundColor: isSelected ? accentColor : 'transparent' },
-          ]}
-        />
+      />
 
-        {/* Icon */}
-        <View style={[styles.iconContainer, { backgroundColor: withAlpha(accentColor, 0.12) }]}>
-          {icon}
-        </View>
+      <View style={[styles.iconContainer, { backgroundColor: withAlpha(accentColor, 0.12) }]}>
+        {icon}
+      </View>
 
-        {/* Text content */}
-        <View style={styles.textContent}>
+      <View style={styles.textContent}>
+        <View style={styles.titleRow}>
           <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.label}
             style={[
               styles.name,
-              { color: isSelected ? accentColor : colors.text },
+              { color: isSelected ? selectedTextColor : colors.text },
             ]}
             numberOfLines={1}
           >
             {name}
           </Text>
-          <Text
-            style={[styles.description, { color: colors.textSecondary }]}
-            numberOfLines={2}
-          >
-            {description}
-          </Text>
+          {badge && (
+            <View
+              style={[
+                styles.badge,
+                { backgroundColor: withAlpha(badgeColors[badge], 0.15) },
+              ]}
+            >
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                style={[styles.badgeText, { color: badgeColors[badge] }]}
+              >
+                {badgeLabels[badge]}
+              </Text>
+            </View>
+          )}
         </View>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
+          style={[styles.description, { color: colors.textSecondary }]}
+          numberOfLines={2}
+        >
+          {description}
+        </Text>
+      </View>
 
-        {/* Badge */}
-        {badge && (
-          <View
-            style={[
-              styles.badge,
-              { backgroundColor: withAlpha(badgeColors[badge], 0.15) },
-            ]}
-          >
-            <Text style={[styles.badgeText, { color: badgeColors[badge] }]}>
-              {badgeLabels[badge]}
-            </Text>
-          </View>
-        )}
-
-        {/* Check indicator */}
-        {isSelected && (
-          <View style={[styles.checkContainer, { backgroundColor: accentColor }]}>
-            <Check size={ICON_SIZE.sm} color="#FFFFFF" />
-          </View>
-        )}
-      </TouchableOpacity>
-    </Animated.View>
+      {isSelected && (
+        <View style={[styles.checkContainer, { backgroundColor: accentColor }]}>
+          <Check size={ICON_SIZE.sm} color={checkIconColor} />
+        </View>
+      )}
+    </AnimatedPressable>
   );
 });
 
@@ -207,10 +223,17 @@ const styles = StyleSheet.create({
     flex: 1,
     marginRight: SPACING.sm,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: SPACING.xs,
+    marginBottom: 2,
+  },
   name: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.base,
-    marginBottom: 2,
+    flexShrink: 1,
   },
   description: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
@@ -218,16 +241,13 @@ const styles = StyleSheet.create({
     lineHeight: TYPOGRAPHY.fontSize.xs * 1.4,
   },
   badge: {
-    position: 'absolute',
-    top: SPACING.xs,
-    right: SPACING.xs,
     paddingHorizontal: SPACING.sm,
     paddingVertical: 2,
     borderRadius: RADIUS.sm,
   },
   badgeText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: 9,
+    fontSize: TYPOGRAPHY.fontSize.xs,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
   },

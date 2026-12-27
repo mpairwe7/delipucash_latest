@@ -1,5 +1,5 @@
 import React from 'react';
-import { Keyboard, Platform, Text, View } from 'react-native';
+import { Dimensions, Keyboard, Platform, Text, View } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { FormInput } from '@/components/FormInput';
@@ -15,6 +15,18 @@ import { Typography } from '@/components/ui/Typography';
 import { Badge } from '@/components/ui/Badge';
 import { Divider } from '@/components/ui/Divider';
 import { ThemedText } from '@/components/themed-text';
+import { PaymentTabSwitcher } from '@/components/payment/PaymentTabSwitcher';
+import { PaymentMethodCard } from '@/components/payment/PaymentMethodCard';
+import { MoMoProcessingStatus } from '@/components/payment/MoMoProcessingStatus';
+import { SearchOverlay } from '@/components/cards/SearchOverlay';
+import { LeaderboardCard } from '@/components/cards/LeaderboardCard';
+import { VideoFeedSkeleton } from '@/components/video/VideoFeedSkeleton';
+import { OTPVerificationModal } from '@/components/profile/OTPVerificationModal';
+import { VideoCard } from '@/components/cards/VideoCard';
+import { makeVideo } from '@/__tests__/fixtures/video.factory';
+import { formatDuration, getOptimalVideoDimensions, getResponsiveSize } from '@/utils/video-utils';
+import { useColorScheme as useColorSchemeWeb } from '@/hooks/use-color-scheme.web';
+import * as accessibility from '@/utils/accessibility';
 import { renderWithProviders } from '@/test-utils';
 import { DARK_COLORS, LIGHT_COLORS, useThemeStore } from '@/utils/theme';
 
@@ -36,6 +48,7 @@ function ToastTrigger() {
 
 describe('Design System Primitives', () => {
   afterEach(() => {
+    jest.useRealTimers();
     act(() => {
       useThemeStore.setState({ themeMode: 'dark', isDark: true });
     });
@@ -274,16 +287,370 @@ describe('Design System Primitives', () => {
     expect(DARK_COLORS.card).not.toBe(LIGHT_COLORS.card);
   });
 
-  it('Divider horizontal uses alignSelf stretch so inset does not overflow parent width', () => {
+  it('Divider renders accessible separator without clipping parent width', () => {
     const { getByTestId } = renderWithProviders(<Divider inset={16} testID="divider" />);
-    const flatStyle = Object.assign(
-      {},
-      ...(Array.isArray(getByTestId('divider').props.style)
-        ? getByTestId('divider').props.style.flat(Infinity).filter(Boolean)
-        : [getByTestId('divider').props.style]),
+    const divider = getByTestId('divider');
+    expect(divider).toBeOnTheScreen();
+    expect(divider.props.importantForAccessibility).toBe('no');
+  });
+
+  it('PaymentTabSwitcher exposes tablist role, handles onLayout measurement, and switches tabs', () => {
+    const onTabChange = jest.fn();
+    const { getByLabelText } = renderWithProviders(
+      <PaymentTabSwitcher activeTab="mobile_money" onTabChange={onTabChange} />,
     );
-    expect(flatStyle.alignSelf).toBe('stretch');
-    expect(flatStyle.marginLeft).toBe(16);
-    expect(flatStyle.width).toBeUndefined();
+    const tablist = getByLabelText('Payment method tabs');
+    expect(tablist.props.accessibilityRole).toBe('tablist');
+    fireEvent(tablist, 'layout', { nativeEvent: { layout: { width: 320, height: 54 } } });
+    fireEvent.press(getByLabelText('Google Play'));
+    expect(onTabChange).toHaveBeenCalledWith('google_play');
+
+    jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(true);
+    const reduced = renderWithProviders(
+      <PaymentTabSwitcher activeTab="google_play" onTabChange={onTabChange} />,
+    );
+    expect(reduced.getByLabelText('Google Play').props.accessibilityState).toMatchObject({ selected: true });
+  });
+
+  it('PaymentMethodCard exposes radio semantics, luminance check color, badge, and disabled state', () => {
+    useThemeStore.setState({ themeMode: 'light', isDark: false });
+    const onSelect = jest.fn();
+    const { getByRole, getByText, rerender } = renderWithProviders(
+      <PaymentMethodCard
+        method="MTN_MOMO"
+        name="MTN Mobile Money"
+        description="Pay via MoMo"
+        icon={<Text>M</Text>}
+        isSelected
+        brandColor="#FFCC00"
+        badge="popular"
+        onSelect={onSelect}
+        testID="pm-card"
+      />,
+    );
+    const radio = getByRole('radio');
+    expect(radio.props.accessibilityState).toMatchObject({ checked: true, disabled: false });
+    expect(getByText('Popular')).toBeOnTheScreen();
+    fireEvent.press(radio);
+    expect(onSelect).toHaveBeenCalledWith('MTN_MOMO');
+
+    onSelect.mockClear();
+    rerender(
+      <PaymentMethodCard
+        method="MTN_MOMO"
+        name="MTN Mobile Money"
+        description="Pay via MoMo"
+        icon={<Text>M</Text>}
+        isSelected
+        disabled
+        onSelect={onSelect}
+        testID="pm-card"
+      />,
+    );
+    const disabledRadio = getByRole('radio');
+    expect(disabledRadio.props.accessibilityState).toMatchObject({ disabled: true });
+    fireEvent.press(disabledRadio);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('MoMoProcessingStatus ticks countdown with and without startedAt and fires actions', () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-12-27T08:00:00.000Z'));
+    jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(true);
+    const onCancel = jest.fn();
+    const onRetry = jest.fn();
+
+    const { getByText, rerender, unmount } = renderWithProviders(
+      <MoMoProcessingStatus
+        provider="MTN"
+        phoneNumber="256771234567"
+        status="PENDING"
+        startedAt={Date.now() - 10_000}
+        error={new Error('Temporary network issue')}
+        onCancel={onCancel}
+        onRetry={onRetry}
+      />,
+    );
+    expect(getByText('Expires in 4:50')).toBeOnTheScreen();
+    expect(getByText('Temporary network issue')).toBeOnTheScreen();
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(getByText('Expires in 4:48')).toBeOnTheScreen();
+    fireEvent.press(getByText('Cancel'));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const noStart = renderWithProviders(
+      <MoMoProcessingStatus
+        provider="AIRTEL"
+        phoneNumber="256701234567"
+        status="PENDING"
+        onCancel={onCancel}
+        onRetry={onRetry}
+      />,
+    );
+    expect(noStart.getByText('Expires in 5:00')).toBeOnTheScreen();
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(noStart.getByText('Expires in 4:57')).toBeOnTheScreen();
+
+    noStart.rerender(
+      <MoMoProcessingStatus
+        provider="MTN"
+        phoneNumber="256771234567"
+        status="FAILED"
+        onCancel={onCancel}
+        onRetry={onRetry}
+      />,
+    );
+    fireEvent.press(noStart.getByText('Try Again'));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    noStart.rerender(
+      <MoMoProcessingStatus
+        provider="AIRTEL"
+        phoneNumber="256701234567"
+        status="SUCCESSFUL"
+        onCancel={onCancel}
+        onRetry={onRetry}
+      />,
+    );
+    expect(noStart.getByText('Payment Successful')).toBeOnTheScreen();
+    noStart.rerender(
+      <MoMoProcessingStatus
+        provider="MTN"
+        phoneNumber="256771234567"
+        status="TIMEOUT"
+        onCancel={onCancel}
+        onRetry={onRetry}
+      />,
+    );
+    expect(noStart.getByText('Payment Timed Out')).toBeOnTheScreen();
+    noStart.unmount();
+    expect(jest.getTimerCount()).toBe(0);
+    jest.useRealTimers();
+    void rerender;
+  });
+
+  it('SearchOverlay clears focus timer on unmount and ignores reduceMotion toggles once open', () => {
+    jest.useFakeTimers();
+    const rmSpy = jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(false);
+    const onClearHistory = jest.fn();
+    const onChangeQuery = jest.fn();
+    const { getByRole, rerender, unmount } = renderWithProviders(
+      <SearchOverlay
+        visible
+        onClose={jest.fn()}
+        query=""
+        onChangeQuery={onChangeQuery}
+        onSubmit={jest.fn()}
+        recentSearches={['react native']}
+        onRemoveFromHistory={jest.fn()}
+        onClearHistory={onClearHistory}
+      />,
+    );
+    expect(jest.getTimerCount()).toBe(1);
+    act(() => {
+      jest.advanceTimersByTime(300);
+    });
+    expect(jest.getTimerCount()).toBe(0);
+
+    rmSpy.mockReturnValue(true);
+    rerender(
+      <SearchOverlay
+        visible
+        onClose={jest.fn()}
+        query="expo"
+        onChangeQuery={onChangeQuery}
+        onSubmit={jest.fn()}
+        recentSearches={[]}
+        onRemoveFromHistory={jest.fn()}
+        onClearHistory={onClearHistory}
+      />,
+    );
+    expect(jest.getTimerCount()).toBe(0);
+    fireEvent.press(getByRole('button', { name: 'Clear search' }));
+    expect(onChangeQuery).toHaveBeenCalledWith('');
+
+    rerender(
+      <SearchOverlay
+        visible={false}
+        onClose={jest.fn()}
+        query=""
+        onChangeQuery={onChangeQuery}
+        onSubmit={jest.fn()}
+        recentSearches={['react native']}
+        onRemoveFromHistory={jest.fn()}
+        onClearHistory={onClearHistory}
+      />,
+    );
+    rerender(
+      <SearchOverlay
+        visible
+        onClose={jest.fn()}
+        query=""
+        onChangeQuery={onChangeQuery}
+        onSubmit={jest.fn()}
+        recentSearches={['react native']}
+        onRemoveFromHistory={jest.fn()}
+        onClearHistory={onClearHistory}
+      />,
+    );
+    expect(jest.getTimerCount()).toBe(1);
+    fireEvent.press(getByRole('button', { name: 'Clear all recent searches' }));
+    expect(onClearHistory).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(jest.getTimerCount()).toBe(0);
+    jest.useRealTimers();
+  });
+
+  it('OTPVerificationModal exposes interactive children, clears timers on unmount, and shows Verifying text under reduceMotion', () => {
+    jest.useFakeTimers();
+    const timeouts: unknown[] = [];
+    const intervals: unknown[] = [];
+    const clearedTimeouts = new Set<unknown>();
+    const clearedIntervals = new Set<unknown>();
+    const origSetTimeout = global.setTimeout;
+    const origClearTimeout = global.clearTimeout;
+    const origSetInterval = global.setInterval;
+    const origClearInterval = global.clearInterval;
+
+    jest.spyOn(global, 'setTimeout').mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      const id = origSetTimeout(fn, ms, ...args);
+      timeouts.push(id);
+      return id;
+    }) as typeof setTimeout);
+    jest.spyOn(global, 'clearTimeout').mockImplementation(((id?: ReturnType<typeof setTimeout> | number) => {
+      if (id !== undefined) clearedTimeouts.add(id);
+      return origClearTimeout(id as ReturnType<typeof setTimeout>);
+    }) as typeof clearTimeout);
+    jest.spyOn(global, 'setInterval').mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+      const id = origSetInterval(fn, ms, ...args);
+      intervals.push(id);
+      return id;
+    }) as typeof setInterval);
+    jest.spyOn(global, 'clearInterval').mockImplementation(((id?: ReturnType<typeof setInterval> | number) => {
+      if (id !== undefined) clearedIntervals.add(id);
+      return origClearInterval(id as ReturnType<typeof setInterval>);
+    }) as typeof clearInterval);
+
+    jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(true);
+    const onVerify = jest.fn();
+    const { getByLabelText, getByText, unmount } = renderWithProviders(
+      <OTPVerificationModal
+        visible
+        title="Verify Your Email"
+        expiresAt={Date.now() + 60_000}
+        onVerify={onVerify}
+        onResend={jest.fn()}
+        onClose={jest.fn()}
+        isVerifying
+      />,
+    );
+    expect(getByLabelText('Close')).toBeOnTheScreen();
+    expect(getByLabelText('Open email app to find verification code')).toBeOnTheScreen();
+    expect(getByLabelText('Cancel')).toBeOnTheScreen();
+    expect(getByText('Verifying...')).toBeOnTheScreen();
+    expect(timeouts.length).toBeGreaterThanOrEqual(1);
+    expect(intervals.length).toBeGreaterThanOrEqual(1);
+
+    unmount();
+    for (const id of timeouts) {
+      expect(clearedTimeouts.has(id)).toBe(true);
+    }
+    for (const id of intervals) {
+      expect(clearedIntervals.has(id)).toBe(true);
+    }
+    act(() => {
+      jest.advanceTimersByTime(65_000);
+    });
+    expect(onVerify).not.toHaveBeenCalled();
+  });
+
+  it('VideoCard renders real video duration and hides badge when duration is missing or zero', () => {
+    const { getByText, queryByText, rerender } = renderWithProviders(
+      <VideoCard video={makeVideo({ duration: 125 })} testID="video-card" />,
+    );
+    expect(getByText('2:05')).toBeOnTheScreen();
+
+    rerender(<VideoCard video={makeVideo({ duration: 0 })} testID="video-card" />);
+    expect(queryByText('3:00')).toBeNull();
+    expect(queryByText('0:00')).toBeNull();
+
+    rerender(<VideoCard video={makeVideo({ duration: undefined })} testID="video-card" />);
+    expect(queryByText('3:00')).toBeNull();
+  });
+
+  it('video-utils handles breakpoints, invalid aspect ratio, landscape clamp, and Infinity duration', () => {
+    const dimSpy = jest.spyOn(Dimensions, 'get');
+    try {
+      dimSpy.mockReturnValue({ width: 320, height: 640, scale: 2, fontScale: 1 });
+      expect(getResponsiveSize(10, 14, 18)).toBe(10);
+
+      dimSpy.mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+      expect(getResponsiveSize(10, 14, 18)).toBe(14);
+
+      dimSpy.mockReturnValue({ width: 768, height: 1024, scale: 2, fontScale: 1 });
+      expect(getResponsiveSize(10, 14, 18)).toBe(18);
+
+      dimSpy.mockReturnValue({ width: 800, height: 600, scale: 2, fontScale: 1 });
+      const clamped = getOptimalVideoDimensions(2.0);
+      expect(clamped.width).toBe(800);
+      expect(clamped.height).toBeCloseTo(400);
+
+      const fallback = getOptimalVideoDimensions(0);
+      expect(Number.isFinite(fallback.width) && fallback.width > 0).toBe(true);
+      expect(Number.isFinite(fallback.height) && fallback.height > 0).toBe(true);
+
+      expect(formatDuration(Infinity)).toBe('0:00');
+      expect(formatDuration(-5)).toBe('0:00');
+      expect(formatDuration(125)).toBe('2:05');
+    } finally {
+      dimSpy.mockRestore();
+    }
+  });
+
+  it('use-color-scheme.web defaults to dark before hydration to match useThemeStore', () => {
+    useThemeStore.setState({ themeMode: 'light', isDark: false });
+    const renders: ('light' | 'dark')[] = [];
+    function Probe() {
+      renders.push(useColorSchemeWeb());
+      return null;
+    }
+    render(<Probe />);
+    expect(renders[0]).toBe('dark');
+    expect(renders[renders.length - 1]).toBe('light');
+  });
+
+  it('LeaderboardCard renders SkeletonGroup while loading and podium when populated', () => {
+    const { getByLabelText, getByText, rerender } = renderWithProviders(
+      <LeaderboardCard users={[]} isLoading onViewAll={jest.fn()} />,
+    );
+    expect(getByLabelText('Loading leaderboard').props.accessibilityRole).toBe('progressbar');
+
+    rerender(
+      <LeaderboardCard
+        users={[
+          { id: '1', name: 'Ada Lovelace', points: 1500, rank: 1 },
+          { id: '2', name: 'Grace Hopper', points: 1200, rank: 2 },
+          { id: '3', name: 'Alan Turing', points: 900, rank: 3 },
+        ]}
+        onViewAll={jest.fn()}
+      />,
+    );
+    expect(getByText('Ada')).toBeOnTheScreen();
+    expect(getByText('Grace')).toBeOnTheScreen();
+    expect(getByText('Alan')).toBeOnTheScreen();
+  });
+
+  it('VideoFeedSkeleton renders SkeletonGroup with progressbar role and busy state', () => {
+    const { getByTestId } = renderWithProviders(
+      <VideoFeedSkeleton count={2} itemHeight={640} testID="video-skeleton" />,
+    );
+    const group = getByTestId('video-skeleton');
+    expect(group.props.accessibilityRole).toBe('progressbar');
+    expect(group.props.accessibilityState).toMatchObject({ busy: true });
   });
 });

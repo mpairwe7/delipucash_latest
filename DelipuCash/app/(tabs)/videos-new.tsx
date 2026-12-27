@@ -32,7 +32,6 @@ import {
   StyleSheet,
   Pressable,
   Share,
-  Dimensions,
   AppState,
   AppStateStatus,
   Platform,
@@ -160,8 +159,6 @@ import { insertAdsIntoFeed, DEFAULT_AD_CONFIG, type FeedItem } from '@/utils/fee
 // ============================================================================
 // CONSTANTS & 2026 CONFIGURATION
 // ============================================================================
-
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 // 2026 Standard: Engagement-driven ad insertion with session caps
 const AD_INSERTION_CONFIG = {

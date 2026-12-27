@@ -27,7 +27,7 @@ import {
   StyleSheet,
   ScrollView,
   TouchableOpacity,
-  Dimensions,
+  useWindowDimensions,
   Animated,
   NativeSyntheticEvent,
   NativeScrollEvent,
@@ -57,19 +57,6 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { getBestThumbnailUrl, getPlaceholderImage } from '@/utils/thumbnail-utils';
 import { useReducedMotion } from '@/utils/accessibility';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-
-// ============================================================================
-// CONSTANTS
-// ============================================================================
-
-/** Slider card width - Full width with padding */
-const SLIDER_WIDTH = SCREEN_WIDTH - SPACING.xl * 2;
-
-/** Slider card height - 16:9 aspect ratio for video */
-const SLIDER_HEIGHT = (SLIDER_WIDTH * 9) / 16;
-
-/** Gap between slider items */
 const SLIDER_GAP = SPACING.md;
 
 /** Auto-scroll interval in ms */
@@ -104,6 +91,8 @@ export interface TrendingVideoCardProps {
   index: number;
   isActive: boolean;
   showRanking: boolean;
+  sliderWidth: number;
+  sliderHeight: number;
   onPress: () => void;
   onLikePress?: () => void;
 }
@@ -150,6 +139,8 @@ const TrendingVideoCard = memo<TrendingVideoCardProps>(({
   index,
   isActive,
   showRanking,
+  sliderWidth,
+  sliderHeight,
   onPress,
   onLikePress,
 }) => {
@@ -213,6 +204,8 @@ const TrendingVideoCard = memo<TrendingVideoCardProps>(({
       style={[
         styles.cardContainer,
         {
+          width: sliderWidth,
+          height: sliderHeight,
           transform: [{ scale: scaleAnim }],
         },
       ]}
@@ -363,6 +356,9 @@ function TrendingVideoSliderComponent({
   testID,
 }: TrendingVideoSliderProps): React.ReactElement | null {
   const { colors } = useTheme();
+  const { width: screenWidth } = useWindowDimensions();
+  const sliderWidth = Math.max(0, screenWidth - SPACING.xl * 2);
+  const sliderHeight = (sliderWidth * 9) / 16;
   const scrollViewRef = useRef<ScrollView>(null);
   const autoScrollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const reduceMotion = useReducedMotion();
@@ -379,12 +375,12 @@ function TrendingVideoSliderComponent({
   // Handle scroll events for pagination
   const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
     const offsetX = event.nativeEvent.contentOffset.x;
-    const newIndex = Math.round(offsetX / (SLIDER_WIDTH + SLIDER_GAP));
+    const newIndex = Math.round(offsetX / (sliderWidth + SLIDER_GAP));
     
     if (newIndex !== activeIndex && newIndex >= 0 && newIndex < displayVideos.length) {
       setActiveIndex(newIndex);
     }
-  }, [activeIndex, displayVideos.length]);
+  }, [activeIndex, displayVideos.length, sliderWidth]);
 
   // Handle scroll start (pause auto-scroll)
   const handleScrollBegin = useCallback(() => {
@@ -410,7 +406,7 @@ function TrendingVideoSliderComponent({
       const nextIndex = (activeIndex + 1) % displayVideos.length;
       
       scrollViewRef.current?.scrollTo({
-        x: nextIndex * (SLIDER_WIDTH + SLIDER_GAP),
+        x: nextIndex * (sliderWidth + SLIDER_GAP),
         animated: true,
       });
       
@@ -422,7 +418,7 @@ function TrendingVideoSliderComponent({
         clearInterval(autoScrollTimerRef.current);
       }
     };
-  }, [autoScroll, autoScrollInterval, activeIndex, displayVideos.length, isUserScrolling]);
+  }, [autoScroll, autoScrollInterval, activeIndex, displayVideos.length, isUserScrolling, reduceMotion, sliderWidth]);
 
   // Don't render if no videos
   if (!displayVideos.length) {
@@ -463,7 +459,7 @@ function TrendingVideoSliderComponent({
         pagingEnabled={false}
         showsHorizontalScrollIndicator={false}
         decelerationRate="fast"
-        snapToInterval={SLIDER_WIDTH + SLIDER_GAP}
+        snapToInterval={sliderWidth + SLIDER_GAP}
         snapToAlignment="start"
         contentContainerStyle={styles.scrollContent}
         onScroll={handleScroll}
@@ -480,6 +476,8 @@ function TrendingVideoSliderComponent({
             index={index}
             isActive={index === activeIndex}
             showRanking={showRanking}
+            sliderWidth={sliderWidth}
+            sliderHeight={sliderHeight}
             onPress={() => onVideoPress(video)}
             onLikePress={() => onLikePress?.(video)}
           />
@@ -541,8 +539,6 @@ const styles = StyleSheet.create({
     gap: SLIDER_GAP,
   },
   cardContainer: {
-    width: SLIDER_WIDTH,
-    height: SLIDER_HEIGHT,
     ...SHADOWS.md,
   },
   card: {

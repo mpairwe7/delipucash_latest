@@ -36,7 +36,6 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  Dimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -49,6 +48,7 @@ import {
   ChevronRight,
 } from 'lucide-react-native';
 import Animated, {
+  cancelAnimation,
   FadeIn,
   FadeInDown,
   FadeInUp,
@@ -60,6 +60,8 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import * as Haptics from '@/utils/haptics';
 import {
   useTheme,
@@ -74,12 +76,6 @@ import {
 import { AccessibleText } from './AccessibleText';
 import { ProgressRing } from './ProgressRing';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const isSmallScreen = SCREEN_WIDTH < 375;
-const isTablet = SCREEN_WIDTH >= 768;
-
-// Avatar sizes
-const AVATAR_SIZE = isSmallScreen ? 80 : isTablet ? 120 : 100;
 const AVATAR_BORDER = 4;
 
 export interface ProfileHeaderProps {
@@ -163,13 +159,16 @@ export function ProfileHeader({
   const { colors } = useTheme();
   const greeting = useMemo(() => getGreeting(), []);
   
+  const reduceMotion = useReducedMotion();
+  const { isSmallPhone, isTablet } = useResponsiveLayout();
+  const avatarSize = isSmallPhone ? 80 : isTablet ? 120 : 100;
+
   // Animated values
   const editScale = useSharedValue(1);
   const badgePulse = useSharedValue(1);
 
-  // Pulse animation for verified badge
   React.useEffect(() => {
-    if (isVerified) {
+    if (isVerified && !reduceMotion) {
       badgePulse.value = withRepeat(
         withSequence(
           withTiming(1.1, { duration: 1000 }),
@@ -178,9 +177,14 @@ export function ProfileHeader({
         -1,
         true
       );
+    } else {
+      cancelAnimation(badgePulse);
+      badgePulse.value = 1;
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isVerified]);
+    return () => {
+      cancelAnimation(badgePulse);
+    };
+  }, [isVerified, reduceMotion, badgePulse]);
 
   const badgeAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: badgePulse.value }],
@@ -237,9 +241,26 @@ export function ProfileHeader({
             colors={[colors.primary, withAlpha(colors.primary, 0.6)]}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
-            style={styles.avatarBorder}
+            style={[
+              styles.avatarBorder,
+              {
+                width: avatarSize + AVATAR_BORDER * 2,
+                height: avatarSize + AVATAR_BORDER * 2,
+                borderRadius: (avatarSize + AVATAR_BORDER * 2) / 2,
+              },
+            ]}
           >
-            <View style={[styles.avatarInner, { backgroundColor: colors.card }]}>
+            <View
+              style={[
+                styles.avatarInner,
+                {
+                  backgroundColor: colors.card,
+                  width: avatarSize,
+                  height: avatarSize,
+                  borderRadius: avatarSize / 2,
+                },
+              ]}
+            >
               {avatarUri ? (
                 <Animated.Image
                   source={{ uri: avatarUri }}
@@ -251,7 +272,7 @@ export function ProfileHeader({
                   colors={[colors.primary, withAlpha(colors.primary, 0.7)]}
                   style={styles.avatarGradient}
                 >
-                  <Text style={styles.avatarInitials}>{initials}</Text>
+                  <Text style={[styles.avatarInitials, { fontSize: avatarSize * 0.36 }]}>{initials}</Text>
                 </LinearGradient>
               )}
             </View>
@@ -429,17 +450,11 @@ const styles = StyleSheet.create({
     marginRight: SPACING.lg,
   },
   avatarBorder: {
-    width: AVATAR_SIZE + AVATAR_BORDER * 2,
-    height: AVATAR_SIZE + AVATAR_BORDER * 2,
-    borderRadius: (AVATAR_SIZE + AVATAR_BORDER * 2) / 2,
     padding: AVATAR_BORDER,
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarInner: {
-    width: AVATAR_SIZE,
-    height: AVATAR_SIZE,
-    borderRadius: AVATAR_SIZE / 2,
     overflow: 'hidden',
   },
   avatarGradient: {
@@ -455,7 +470,6 @@ const styles = StyleSheet.create({
   },
   avatarInitials: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: AVATAR_SIZE * 0.36,
     color: '#FFF',
     letterSpacing: 1,
   },

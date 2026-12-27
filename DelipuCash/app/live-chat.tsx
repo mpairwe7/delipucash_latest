@@ -34,10 +34,6 @@ import {
 } from 'react-native';
 import Animated, {
   FadeIn,
-  useSharedValue,
-  useAnimatedStyle,
-  withRepeat,
-  withTiming,
 } from 'react-native-reanimated';
 import { StatusBar } from 'expo-status-bar';
 import { router } from 'expo-router';
@@ -59,6 +55,7 @@ import * as Haptics from '@/utils/haptics';
 
 import { ThemedText } from '@/components/themed-text';
 import { PrimaryButton } from '@/components/PrimaryButton';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import useUser from '@/utils/useUser';
 import {
@@ -222,25 +219,8 @@ function buildPostInjectedJS(params: {
 // Skeleton Components
 // ---------------------------------------------------------------------------
 
-const SkeletonPulse = memo<{ colors: ThemeColors; style?: object }>(
-  ({ colors, style }) => {
-    const opacity = useSharedValue(0.3);
-
-    React.useEffect(() => {
-      opacity.value = withRepeat(
-        withTiming(1, { duration: 800 }),
-        -1,
-        true,
-      );
-    }, [opacity]);
-
-    const animatedStyle = useAnimatedStyle(() => ({
-      opacity: opacity.value,
-      backgroundColor: colors.border,
-    }));
-
-    return <Animated.View style={[animatedStyle, style]} />;
-  },
+const SkeletonPulse = memo<{ colors?: ThemeColors; style?: object }>(
+  ({ style }) => <Skeleton style={style} />,
 );
 SkeletonPulse.displayName = 'SkeletonPulse';
 

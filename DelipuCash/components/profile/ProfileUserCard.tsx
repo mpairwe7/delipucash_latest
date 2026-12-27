@@ -22,8 +22,6 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  Dimensions,
-  AccessibilityInfo,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -37,6 +35,7 @@ import {
   Phone,
 } from 'lucide-react-native';
 import Animated, {
+  cancelAnimation,
   FadeIn,
   FadeInDown,
   FadeInUp,
@@ -48,6 +47,8 @@ import Animated, {
   withSequence,
   withTiming,
 } from 'react-native-reanimated';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import * as Haptics from '@/utils/haptics';
 import { Image as ExpoImage } from 'expo-image';
 import {
@@ -59,15 +60,6 @@ import {
   withAlpha,
   ICON_SIZE,
 } from '@/utils/theme';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const isSmallScreen = SCREEN_WIDTH < 375;
-const isTablet = SCREEN_WIDTH >= 768;
-
-// Avatar sizes
-const AVATAR_SIZE = isSmallScreen ? 72 : isTablet ? 100 : 84;
-
-
 
 export interface ProfileUserCardProps {
   /** User's first name */
@@ -161,13 +153,9 @@ export function ProfileUserCard({
   const editScale = useSharedValue(1);
   const badgePulse = useSharedValue(1);
 
-  // Pulse animation for verified badge — respects reduced motion
-  const [reduceMotion, setReduceMotion] = React.useState(false);
-  React.useEffect(() => {
-    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduceMotion);
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-    return () => sub.remove();
-  }, []);
+  const reduceMotion = useReducedMotion();
+  const { isSmallPhone, isTablet } = useResponsiveLayout();
+  const avatarSize = isSmallPhone ? 72 : isTablet ? 100 : 84;
 
   React.useEffect(() => {
     if (isVerified && !reduceMotion) {
@@ -180,8 +168,12 @@ export function ProfileUserCard({
         true
       );
     } else {
+      cancelAnimation(badgePulse);
       badgePulse.value = 1;
     }
+    return () => {
+      cancelAnimation(badgePulse);
+    };
   }, [isVerified, badgePulse, reduceMotion]);
 
   const badgeAnimatedStyle = useAnimatedStyle(() => ({
@@ -308,9 +300,26 @@ export function ProfileUserCard({
             colors={[colors.primary, withAlpha(colors.primary, 0.6)]}
             start={{ x: 0, y: 0 }}
             end={{ x: 1, y: 1 }}
-            style={styles.avatarBorder}
+            style={[
+              styles.avatarBorder,
+              {
+                width: avatarSize + 6,
+                height: avatarSize + 6,
+                borderRadius: (avatarSize + 6) / 2,
+              },
+            ]}
           >
-            <View style={[styles.avatarInner, { backgroundColor: colors.card }]}>
+            <View
+              style={[
+                styles.avatarInner,
+                {
+                  backgroundColor: colors.card,
+                  width: avatarSize,
+                  height: avatarSize,
+                  borderRadius: avatarSize / 2,
+                },
+              ]}
+            >
               {avatarUri ? (
                 <ExpoImage
                   source={{ uri: avatarUri }}
@@ -326,7 +335,7 @@ export function ProfileUserCard({
                   colors={[colors.primary, withAlpha(colors.primary, 0.7)]}
                   style={styles.avatarGradient}
                 >
-                  <Text style={styles.avatarInitials}>{initials}</Text>
+                  <Text style={[styles.avatarInitials, { fontSize: avatarSize * 0.35 }]}>{initials}</Text>
                 </LinearGradient>
               )}
             </View>
@@ -357,7 +366,16 @@ export function ProfileUserCard({
         <View style={styles.userInfo}>
           <Animated.View entering={FadeInDown.delay(100).springify().reduceMotion(ReduceMotion.System)}>
             <Text style={[styles.greeting, { color: colors.textMuted }]}>{greeting} 👋</Text>
-            <Text style={[styles.userName, { color: colors.text }]} numberOfLines={1}>
+            <Text
+              style={[
+                styles.userName,
+                {
+                  color: colors.text,
+                  fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.xl : TYPOGRAPHY.fontSize['2xl'],
+                },
+              ]}
+              numberOfLines={1}
+            >
               {fullName}
             </Text>
 
@@ -420,7 +438,7 @@ export function ProfileUserCard({
         >
           <View style={styles.statContent}>
             <Text style={[styles.statLabel, { color: colors.textMuted }]}>Balance</Text>
-            <Text style={[styles.statValue, { color: colors.primary }]}>{formatCurrency(walletBalance)}</Text>
+            <Text style={[styles.statValue, { color: colors.primary, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}>{formatCurrency(walletBalance)}</Text>
           </View>
         </TouchableOpacity>
 
@@ -437,7 +455,7 @@ export function ProfileUserCard({
         >
           <View style={styles.statContent}>
             <Text style={[styles.statLabel, { color: colors.textMuted }]}>Earned</Text>
-            <Text style={[styles.statValue, { color: colors.success }]}>{formatCurrency(totalEarnings)}</Text>
+            <Text style={[styles.statValue, { color: colors.success, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}>{formatCurrency(totalEarnings)}</Text>
           </View>
         </TouchableOpacity>
 
@@ -454,7 +472,7 @@ export function ProfileUserCard({
         >
           <View style={styles.statContent}>
             <Text style={[styles.statLabel, { color: colors.textMuted }]}>Streak</Text>
-            <Text style={[styles.statValue, { color: colors.warning }]}>{streakDays} days</Text>
+            <Text style={[styles.statValue, { color: colors.warning, fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg }]}>{streakDays} days</Text>
           </View>
         </TouchableOpacity>
       </Animated.View>
@@ -550,17 +568,11 @@ const styles = StyleSheet.create({
     position: 'relative',
   },
   avatarBorder: {
-    width: AVATAR_SIZE + 6,
-    height: AVATAR_SIZE + 6,
-    borderRadius: (AVATAR_SIZE + 6) / 2,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 3,
   },
   avatarInner: {
-    width: AVATAR_SIZE,
-    height: AVATAR_SIZE,
-    borderRadius: AVATAR_SIZE / 2,
     overflow: 'hidden',
   },
   avatarGradient: {
@@ -574,7 +586,6 @@ const styles = StyleSheet.create({
     height: '100%',
   },
   avatarInitials: {
-    fontSize: AVATAR_SIZE * 0.35,
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     color: '#FFFFFF',
     letterSpacing: 1,
@@ -611,7 +622,6 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   userName: {
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize.xl : TYPOGRAPHY.fontSize['2xl'],
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     letterSpacing: -0.5,
     marginBottom: SPACING.xs,
@@ -670,7 +680,6 @@ const styles = StyleSheet.create({
     marginBottom: 2,
   },
   statValue: {
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize.base : TYPOGRAPHY.fontSize.lg,
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     letterSpacing: -0.3,
   },

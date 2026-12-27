@@ -37,6 +37,7 @@ import Animated, {
   FadeInDown,
   useAnimatedStyle,
   useSharedValue,
+  cancelAnimation,
   withRepeat,
   withTiming,
   withDelay,
@@ -44,6 +45,8 @@ import Animated, {
 import BottomSheet, { BottomSheetView, BottomSheetBackdrop } from "@gorhom/bottom-sheet";
 import { useStatusBar } from "@/hooks/useStatusBar";
 import { ThemeColors } from "@/utils/theme";
+import { useReducedMotion } from "@/utils/accessibility";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { useUnreadNotificationCount } from "@/services/notificationHooks";
 import { NotificationBell } from "@/components";
 import { formatCurrency, formatDate } from "@/services/api";
@@ -130,20 +133,9 @@ function getEmptyState(filter: TransactionFilterType) {
 // Skeleton Components
 // ---------------------------------------------------------------------------
 
-const SkeletonPulse = memo<{ colors: ThemeColors; style?: object }>(({ colors, style }) => {
-  const opacity = useSharedValue(0.3);
-
-  React.useEffect(() => {
-    opacity.value = withRepeat(withTiming(1, { duration: 800 }), -1, true);
-  }, [opacity]);
-
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-    backgroundColor: colors.border,
-  }));
-
-  return <Animated.View style={[animatedStyle, style]} />;
-});
+const SkeletonPulse = memo<{ colors?: ThemeColors; style?: object }>(({ style }) => (
+  <Skeleton style={style} />
+));
 SkeletonPulse.displayName = "SkeletonPulse";
 
 const TransactionCardSkeleton = memo<{ colors: ThemeColors }>(({ colors }) => (
@@ -386,15 +378,24 @@ TransactionCard.displayName = "TransactionCard";
 
 // Pending pulse wrapper
 const PendingPulseWrapper = memo<{ children: React.ReactNode }>(({ children }) => {
+  const reduceMotion = useReducedMotion();
   const opacity = useSharedValue(1);
 
   React.useEffect(() => {
+    if (reduceMotion) {
+      cancelAnimation(opacity);
+      opacity.value = 1;
+      return;
+    }
     opacity.value = withRepeat(
       withDelay(0, withTiming(0.6, { duration: 1200 })),
       -1,
       true,
     );
-  }, [opacity]);
+    return () => {
+      cancelAnimation(opacity);
+    };
+  }, [opacity, reduceMotion]);
 
   const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
 

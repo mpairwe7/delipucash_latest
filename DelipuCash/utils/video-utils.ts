@@ -46,11 +46,16 @@ export const SCREEN_BREAKPOINTS = {
   large: 1024,
 } as const;
 
-// Device detection
+// Device detection (import-time snapshot — prefer useResponsiveLayout() inside components)
+/** @deprecated Prefer useResponsiveLayout().isSmallPhone inside components */
 export const isSmallScreen = SCREEN_WIDTH < SCREEN_BREAKPOINTS.small;
+/** @deprecated Prefer useResponsiveLayout().isMedium inside components */
 export const isMediumScreen = SCREEN_WIDTH >= SCREEN_BREAKPOINTS.small && SCREEN_WIDTH < SCREEN_BREAKPOINTS.medium;
+/** @deprecated Prefer useResponsiveLayout().isTablet inside components */
 export const isTablet = SCREEN_WIDTH >= SCREEN_BREAKPOINTS.medium;
+/** @deprecated Prefer useResponsiveLayout().isLargeTablet inside components */
 export const isLargeScreen = SCREEN_WIDTH >= SCREEN_BREAKPOINTS.large;
+/** @deprecated Prefer useWindowDimensions() inside components */
 export const isLandscape = SCREEN_WIDTH > SCREEN_HEIGHT;
 
 // Video quality presets
@@ -98,9 +103,9 @@ export const getResponsiveSize = (
   medium: number,
   large: number
 ): number => {
-  if (isLargeScreen) return large;
-  if (isTablet) return medium;
-  if (isMediumScreen) return medium;
+  const { width } = Dimensions.get('window');
+  if (width >= SCREEN_BREAKPOINTS.medium) return large;
+  if (width >= SCREEN_BREAKPOINTS.small) return medium;
   return small;
 };
 
@@ -108,9 +113,10 @@ export const getResponsiveSize = (
  * Get responsive padding based on screen size
  */
 export const getResponsivePadding = (): number => {
-  if (isLargeScreen) return 32;
-  if (isTablet) return 24;
-  if (isSmallScreen) return 16;
+  const { width } = Dimensions.get('window');
+  if (width >= SCREEN_BREAKPOINTS.large) return 32;
+  if (width >= SCREEN_BREAKPOINTS.medium) return 24;
+  if (width < SCREEN_BREAKPOINTS.small) return 16;
   return 20;
 };
 
@@ -118,7 +124,9 @@ export const getResponsivePadding = (): number => {
  * Get responsive font size
  */
 export const getResponsiveFontSize = (baseSize: number): number => {
-  const scale = SCREEN_WIDTH / 375; // Base scale on iPhone X width
+  const { width } = Dimensions.get('window');
+  if (width <= 0) return baseSize;
+  const scale = width / 375;
   const scaledSize = baseSize * Math.min(scale, 1.3);
   return Math.round(scaledSize);
 };
@@ -129,14 +137,19 @@ export const getResponsiveFontSize = (baseSize: number): number => {
 export const getOptimalVideoDimensions = (
   aspectRatio: number = 16 / 9
 ): { width: number; height: number } => {
-  if (isLandscape) {
-    const height = SCREEN_HEIGHT * 0.9;
-    const width = height * aspectRatio;
-    return { width: Math.min(width, SCREEN_WIDTH), height };
+  const { width: winWidth, height: winHeight } = Dimensions.get('window');
+  const safeRatio = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 16 / 9;
+  if (winWidth > winHeight) {
+    const height = winHeight * 0.9;
+    const width = height * safeRatio;
+    if (width > winWidth) {
+      return { width: winWidth, height: winWidth / safeRatio };
+    }
+    return { width, height };
   }
-  
-  const width = SCREEN_WIDTH;
-  const height = width / aspectRatio;
+
+  const width = winWidth;
+  const height = width / safeRatio;
   return { width, height };
 };
 
@@ -148,7 +161,7 @@ export const getOptimalVideoDimensions = (
  * Format seconds to MM:SS or HH:MM:SS
  */
 export const formatDuration = (seconds: number): string => {
-  if (isNaN(seconds) || seconds < 0) return '0:00';
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
@@ -165,7 +178,7 @@ export const formatDuration = (seconds: number): string => {
  * Format duration for display with labels
  */
 export const formatDurationWithLabels = (seconds: number): string => {
-  if (isNaN(seconds) || seconds < 0) return '0 sec';
+  if (!Number.isFinite(seconds) || seconds < 0) return '0 sec';
   
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);

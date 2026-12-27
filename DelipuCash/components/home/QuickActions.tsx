@@ -23,7 +23,6 @@ import {
   Text,
   Pressable,
   StyleSheet,
-  Dimensions,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
@@ -49,13 +48,7 @@ import {
   withAlpha,
 } from '@/utils/theme';
 import { triggerHaptic } from '@/utils/quiz-utils';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const isSmallScreen = SCREEN_WIDTH < 375;
-
-// Responsive sizing
-const ACTION_SIZE = isSmallScreen ? 56 : 64;
-const ICON_SIZE = isSmallScreen ? 24 : 28;
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 export interface QuickAction {
   id: string;
@@ -103,6 +96,8 @@ const MemoizedQuickActionButton = memo(function QuickActionButton({
   testID?: string;
 }): React.ReactElement {
   const { colors } = useTheme();
+  const { isSmallPhone } = useResponsiveLayout();
+  const actionSize = isSmallPhone ? 56 : 64;
   const scale = useSharedValue(1);
 
   const handlePressIn = useCallback(() => {
@@ -125,7 +120,7 @@ const MemoizedQuickActionButton = memo(function QuickActionButton({
   return (
     <Animated.View
       entering={FadeInDown.delay(100 + index * 50).duration(400).springify()}
-      style={styles.actionWrapper}
+      style={[styles.actionWrapper, { maxWidth: actionSize + 24 }]}
     >
       <AnimatedPressable
         onPress={handlePress}
@@ -145,6 +140,7 @@ const MemoizedQuickActionButton = memo(function QuickActionButton({
           end={{ x: 1, y: 1 }}
           style={[
             styles.actionGradient,
+            { width: actionSize, height: actionSize },
             action.isHighlighted && styles.actionHighlighted,
           ]}
         >
@@ -181,7 +177,13 @@ const MemoizedQuickActionButton = memo(function QuickActionButton({
       
       {/* Label */}
       <Text
-        style={[styles.actionLabel, { color: colors.text }]}
+        style={[
+          styles.actionLabel,
+          {
+            color: colors.text,
+            fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.xs : TYPOGRAPHY.fontSize.sm,
+          },
+        ]}
         numberOfLines={1}
         allowFontScaling
         maxFontSizeMultiplier={1.3}
@@ -216,13 +218,15 @@ export function QuickActions({
   testID = 'quick-actions',
 }: QuickActionsProps): React.ReactElement {
   const { colors } = useTheme();
+  const { isSmallPhone } = useResponsiveLayout();
+  const iconSize = isSmallPhone ? 24 : 28;
 
   // Default actions if not provided — memoized to prevent recreating
   // inline JSX icons and closure refs on every render
   const defaultActions: QuickAction[] = useMemo(() => [
     {
       id: 'answer',
-      icon: <MessageCircleQuestion size={ICON_SIZE} color="#FFFFFF" strokeWidth={1.5} />,
+      icon: <MessageCircleQuestion size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
       label: 'Answer',
       sublabel: availableQuestions > 0 ? `${availableQuestions} new` : undefined,
       colors: ['#667eea', '#764ba2'] as const,
@@ -232,7 +236,7 @@ export function QuickActions({
     },
     {
       id: 'watch',
-      icon: <Play size={ICON_SIZE} color="#FFFFFF" strokeWidth={1.5} fill="#FFFFFF" />,
+      icon: <Play size={iconSize} color="#FFFFFF" strokeWidth={1.5} fill="#FFFFFF" />,
       label: 'Watch',
       sublabel: 'Earn points',
       colors: ['#FF6B6B', '#FF8E53'] as const,
@@ -241,7 +245,7 @@ export function QuickActions({
     },
     {
       id: 'survey',
-      icon: <ClipboardList size={ICON_SIZE} color="#FFFFFF" strokeWidth={1.5} />,
+      icon: <ClipboardList size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
       label: 'Survey',
       sublabel: runningSurveys > 0 ? `${runningSurveys} live` : undefined,
       colors: ['#4ECDC4', '#44A08D'] as const,
@@ -251,7 +255,7 @@ export function QuickActions({
     },
     {
       id: 'reward',
-      icon: <Gift size={ICON_SIZE} color="#FFFFFF" strokeWidth={1.5} />,
+      icon: <Gift size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
       label: 'Reward',
       sublabel: dailyRewardAvailable ? 'Claim now!' : 'Claimed',
       colors: dailyRewardAvailable
@@ -267,7 +271,7 @@ export function QuickActions({
   ], [
     availableQuestions, runningSurveys, dailyRewardAvailable,
     onAnswerQuestion, onWatchVideo, onTakeSurvey, onClaimReward,
-    colors.textMuted,
+    colors.textMuted, iconSize,
   ]);
 
   const actionsToRender = customActions || defaultActions;
@@ -328,14 +332,11 @@ const styles = StyleSheet.create({
   actionWrapper: {
     alignItems: 'center',
     flex: 1,
-    maxWidth: ACTION_SIZE + 24,
   },
   actionButton: {
     marginBottom: SPACING.sm,
   },
   actionGradient: {
-    width: ACTION_SIZE,
-    height: ACTION_SIZE,
     borderRadius: RADIUS.xl,
     justifyContent: 'center',
     alignItems: 'center',
@@ -346,7 +347,6 @@ const styles = StyleSheet.create({
   },
   actionLabel: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize.xs : TYPOGRAPHY.fontSize.sm,
     textAlign: 'center',
   },
   actionSublabel: {

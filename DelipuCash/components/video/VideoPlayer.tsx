@@ -34,7 +34,7 @@ import {
   Text,
   TouchableOpacity,
   StyleSheet,
-  Dimensions,
+  useWindowDimensions,
   Animated,
   ActivityIndicator,
   StatusBar,
@@ -43,7 +43,6 @@ import {
   Pressable,
   AppState,
   AppStateStatus,
-  AccessibilityInfo,
   Platform,
 } from 'react-native';
 import { VideoView, useVideoPlayer } from 'expo-video';
@@ -71,6 +70,7 @@ import {
   Sun,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   useTheme,
   SPACING,
@@ -83,8 +83,6 @@ import {
 } from '@/utils/theme';
 import { Video } from '@/types';
 import { ProgressBar } from '../ui/ProgressBar';
-
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 // ============================================================================
 // CONSTANTS
@@ -238,7 +236,13 @@ function VideoPlayerComponent({
   testID,
 }: VideoPlayerProps): React.ReactElement | null {
   const { colors } = useTheme();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const screenWidthRef = useRef(screenWidth);
   const insets = useSafeAreaInsets();
+
+  useEffect(() => {
+    screenWidthRef.current = screenWidth;
+  }, [screenWidth]);
 
   // ============================================================================
   // STATE MANAGEMENT
@@ -282,8 +286,8 @@ function VideoPlayerComponent({
   const [isSeeking, setIsSeeking] = useState(false);
   const [seekPreviewTime, setSeekPreviewTime] = useState(0);
 
-  // 2026: Reduced motion preference (WCAG 2.2 AAA)
-  const [reducedMotionEnabled, setReducedMotionEnabled] = useState(false);
+  const reducedMotionEnabled = useReducedMotion();
+  const hasEnteredFullscreenRef = useRef(false);
 
   // Gesture tracking
   const gestureStartValue = useRef({ volume: 1, brightness: 0.5 });
@@ -424,21 +428,6 @@ function VideoPlayerComponent({
     };
   }, [player]);
 
-  // 2026: WCAG 2.2 AAA - Detect reduced motion preference
-  useEffect(() => {
-    const checkMotion = async () => {
-      const isReduceMotion = await AccessibilityInfo.isReduceMotionEnabled();
-      setReducedMotionEnabled(isReduceMotion);
-    };
-    checkMotion();
-    const listener = AccessibilityInfo.addEventListener('reduceMotionChanged', (enabled) => {
-      setReducedMotionEnabled(enabled);
-    });
-    return () => listener.remove();
-  }, []);
-
-  // Industry Standard: Pause video when app goes to background
-  // Following TikTok/YouTube/Instagram pattern - videos should pause when app is backgrounded
   useEffect(() => {
     const appStateRef = { current: AppState.currentState };
 
@@ -447,7 +436,6 @@ function VideoPlayerComponent({
       const isActive = nextAppState === 'active';
 
       if (wasActive && !isActive) {
-        // App going to background - pause video
         try {
           player?.pause();
           setPlaybackState(PlaybackState.Paused);
@@ -455,8 +443,6 @@ function VideoPlayerComponent({
           // Player may be released
         }
       }
-      // Note: We don't auto-resume on foreground - user should tap play
-      // This is the industry standard (TikTok/YouTube behavior)
 
       appStateRef.current = nextAppState;
     };
@@ -468,8 +454,6 @@ function VideoPlayerComponent({
     };
   }, [player]);
 
-  // Industry Standard: Pause video when screen loses focus (navigation away)
-  // Following YouTube/TikTok pattern - videos should pause when navigating to another screen
   useEffect(() => {
     if (!isFocused && isPlaying) {
       try {
@@ -479,18 +463,20 @@ function VideoPlayerComponent({
         // Player may be released
       }
     }
-    // Note: We don't auto-resume on focus return - user should tap play
   }, [isFocused, isPlaying, player]);
 
-  // Handle fullscreen orientation changes
   useEffect(() => {
+    if (isFullscreen) {
+      hasEnteredFullscreenRef.current = true;
+    } else if (!hasEnteredFullscreenRef.current) {
+      return;
+    }
+
     const updateOrientation = async () => {
       try {
         if (isFullscreen) {
-          // Lock to landscape when fullscreen
           await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.LANDSCAPE);
         } else {
-          // Return to portrait when exiting fullscreen
           await ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP);
         }
       } catch (error) {
@@ -500,45 +486,56 @@ function VideoPlayerComponent({
     updateOrientation();
   }, [isFullscreen]);
 
-  // ============================================================================
-  // CONTROL VISIBILITY HANDLERS
-  // ============================================================================
-
-  // Auto-hide controls
   const scheduleHideControls = useCallback(() => {
     if (hideControlsTimer.current) {
       clearTimeout(hideControlsTimer.current);
     }
     if (isPlaying && settingsMenu === SettingsMenu.None) {
       hideControlsTimer.current = setTimeout(() => {
-        Animated.timing(controlsOpacity, {
-          toValue: 0,
-          duration: ANIMATION.duration.slow,
-          useNativeDriver: true,
-        }).start(() => setControlsVisible(false));
+        if (reducedMotionEnabled) {
+          controlsOpacity.setValue(0);
+          setControlsVisible(false);
+        } else {
+          Animated.timing(controlsOpacity, {
+            toValue: 0,
+            duration: ANIMATION.duration.slow,
+            useNativeDriver: true,
+          }).start(() => setControlsVisible(false));
+        }
       }, CONTROLS_HIDE_DELAY);
     }
-  }, [isPlaying, controlsOpacity, settingsMenu]);
+  }, [isPlaying, controlsOpacity, settingsMenu, reducedMotionEnabled]);
 
-  // Show controls
   const showControls = useCallback(() => {
     setControlsVisible(true);
-    Animated.timing(controlsOpacity, {
-      toValue: 1,
-      duration: ANIMATION.duration.normal,
-      useNativeDriver: true,
-    }).start();
+    if (reducedMotionEnabled) {
+      controlsOpacity.setValue(1);
+    } else {
+      Animated.timing(controlsOpacity, {
+        toValue: 1,
+        duration: ANIMATION.duration.normal,
+        useNativeDriver: true,
+      }).start();
+    }
     scheduleHideControls();
-  }, [controlsOpacity, scheduleHideControls]);
+  }, [controlsOpacity, scheduleHideControls, reducedMotionEnabled]);
 
-  // Hide controls immediately
   const hideControls = useCallback(() => {
-    Animated.timing(controlsOpacity, {
-      toValue: 0,
-      duration: ANIMATION.duration.normal,
-      useNativeDriver: true,
-    }).start(() => setControlsVisible(false));
-  }, [controlsOpacity]);
+    if (hideControlsTimer.current) {
+      clearTimeout(hideControlsTimer.current);
+      hideControlsTimer.current = null;
+    }
+    if (reducedMotionEnabled) {
+      controlsOpacity.setValue(0);
+      setControlsVisible(false);
+    } else {
+      Animated.timing(controlsOpacity, {
+        toValue: 0,
+        duration: ANIMATION.duration.normal,
+        useNativeDriver: true,
+      }).start(() => setControlsVisible(false));
+    }
+  }, [controlsOpacity, reducedMotionEnabled]);
 
   // ============================================================================
   // DOUBLE-TAP SEEK HANDLER (YouTube-style)
@@ -566,20 +563,19 @@ function VideoPlayerComponent({
     });
     setDoubleTapSide(side);
 
-    // Animate seek indicator
     seekAnimationOpacity.setValue(1);
     Animated.sequence([
       Animated.delay(500),
       Animated.timing(seekAnimationOpacity, {
         toValue: 0,
-        duration: 300,
+        duration: reducedMotionEnabled ? 0 : 300,
         useNativeDriver: true,
       }),
     ]).start(() => {
       setDoubleTapSide(null);
       setSeekAmount(0);
     });
-  }, [player, duration, currentTime, doubleTapSide, seekAnimationOpacity]);
+  }, [player, duration, currentTime, doubleTapSide, seekAnimationOpacity, reducedMotionEnabled]);
 
   // ============================================================================
   // TAP HANDLER (Single tap = toggle controls, Double tap = seek)
@@ -588,18 +584,18 @@ function VideoPlayerComponent({
   const handleTap = useCallback((event: GestureResponderEvent) => {
     const { locationX } = event.nativeEvent;
     const now = Date.now();
-    const isLeftSide = locationX < SCREEN_WIDTH / 2;
+    const isLeftSide = locationX < screenWidthRef.current / 2;
+
+    if (tapTimeoutRef.current) {
+      clearTimeout(tapTimeoutRef.current);
+      tapTimeoutRef.current = null;
+    }
 
     if (now - lastTapRef.current < DOUBLE_TAP_DELAY) {
-      // Double tap detected
-      if (tapTimeoutRef.current) {
-        clearTimeout(tapTimeoutRef.current);
-        tapTimeoutRef.current = null;
-      }
       handleDoubleTapSeek(isLeftSide ? 'left' : 'right');
     } else {
-      // Potential single tap - wait to see if it becomes double tap
       tapTimeoutRef.current = setTimeout(() => {
+        tapTimeoutRef.current = null;
         if (controlsVisible) {
           hideControls();
         } else {
@@ -615,6 +611,12 @@ function VideoPlayerComponent({
   // GESTURE HANDLERS (Volume & Brightness)
   // ============================================================================
 
+  const resetGesture = useCallback(() => {
+    isGestureActive.current = false;
+    setShowVolumeIndicator(false);
+    setShowBrightnessIndicator(false);
+  }, []);
+
   const panResponder = useMemo(() => PanResponder.create({
     onStartShouldSetPanResponder: () => true,
     onMoveShouldSetPanResponder: (_, gestureState) => {
@@ -628,40 +630,32 @@ function VideoPlayerComponent({
         brightness,
       };
 
-      // Determine which side for volume/brightness
-      if (locationX > SCREEN_WIDTH / 2) {
+      if (locationX > screenWidthRef.current / 2) {
         setShowVolumeIndicator(true);
       } else {
         setShowBrightnessIndicator(true);
       }
     },
-    onPanResponderMove: async (event, gestureState) => {
+    onPanResponderMove: (event, gestureState) => {
       if (!isGestureActive.current) return;
 
       const { locationX } = event.nativeEvent;
       const deltaY = -gestureState.dy * GESTURE_SENSITIVITY;
 
-      if (locationX > SCREEN_WIDTH / 2) {
-        // Right side - Volume control
+      if (locationX > screenWidthRef.current / 2) {
         const newVolume = Math.max(0, Math.min(1, gestureStartValue.current.volume + deltaY));
         setVolume(newVolume);
         if (player) {
           player.volume = newVolume;
         }
       } else {
-        // Left side - Brightness control (visual indicator only - actual brightness requires expo-brightness)
         const newBrightness = Math.max(0, Math.min(1, gestureStartValue.current.brightness + deltaY));
         setBrightness(newBrightness);
-        // Note: To enable actual brightness control, install expo-brightness and uncomment:
-        // await Brightness.setBrightnessAsync(newBrightness);
       }
     },
-    onPanResponderRelease: () => {
-      isGestureActive.current = false;
-      setShowVolumeIndicator(false);
-      setShowBrightnessIndicator(false);
-    },
-  }), [volume, brightness, player]);
+    onPanResponderRelease: resetGesture,
+    onPanResponderTerminate: resetGesture,
+  }), [volume, brightness, player, resetGesture]);
 
   // ============================================================================
   // PLAYBACK CONTROLS
@@ -831,7 +825,7 @@ function VideoPlayerComponent({
           activeOpacity={1}
           onPress={() => setSettingsMenu(SettingsMenu.None)}
         />
-        <View style={[styles.settingsContainer, { backgroundColor: colors.card }]}>
+        <View style={[styles.settingsContainer, { backgroundColor: colors.card, maxHeight: screenHeight * 0.6 }]}>
           {settingsMenu === SettingsMenu.Main && (
             <>
               <Text style={[styles.settingsTitle, { color: colors.text }]}>Settings</Text>
@@ -895,7 +889,7 @@ function VideoPlayerComponent({
   return (
     <Modal
       visible={!!videoSource}
-      animationType="slide"
+      animationType={reducedMotionEnabled ? 'none' : 'slide'}
       presentationStyle="fullScreen"
       onRequestClose={handleClose}
       statusBarTranslucent
@@ -911,7 +905,7 @@ function VideoPlayerComponent({
             style={styles.videoTouchable}
           >
             <VideoView
-              style={styles.video}
+              style={{ width: screenWidth, height: screenHeight }}
               player={player}
               fullscreenOptions={{ enable: true }}
               allowsPictureInPicture
@@ -926,7 +920,12 @@ function VideoPlayerComponent({
               style={[
                 styles.doubleTapIndicator,
                 styles.doubleTapLeft,
-                { opacity: seekAnimationOpacity },
+                {
+                  width: screenWidth / 2,
+                  borderTopRightRadius: screenWidth / 2,
+                  borderBottomRightRadius: screenWidth / 2,
+                  opacity: seekAnimationOpacity,
+                },
               ]}
             >
               <View style={styles.doubleTapContent}>
@@ -942,7 +941,12 @@ function VideoPlayerComponent({
               style={[
                 styles.doubleTapIndicator,
                 styles.doubleTapRight,
-                { opacity: seekAnimationOpacity },
+                {
+                  width: screenWidth / 2,
+                  borderTopLeftRadius: screenWidth / 2,
+                  borderBottomLeftRadius: screenWidth / 2,
+                  opacity: seekAnimationOpacity,
+                },
               ]}
             >
               <View style={styles.doubleTapContent}>
@@ -1281,29 +1285,19 @@ const styles = StyleSheet.create({
     flex: 1,
     width: '100%',
   },
-  video: {
-    width: SCREEN_WIDTH,
-    height: SCREEN_HEIGHT,
-  },
-  // Double-tap seek indicators
   doubleTapIndicator: {
     position: 'absolute',
     top: 0,
     bottom: 0,
-    width: SCREEN_WIDTH / 2,
     justifyContent: 'center',
     alignItems: 'center',
   },
   doubleTapLeft: {
     left: 0,
-    borderTopRightRadius: SCREEN_WIDTH / 2,
-    borderBottomRightRadius: SCREEN_WIDTH / 2,
     backgroundColor: 'rgba(255, 255, 255, 0.2)',
   },
   doubleTapRight: {
     right: 0,
-    borderTopLeftRadius: SCREEN_WIDTH / 2,
-    borderBottomLeftRadius: SCREEN_WIDTH / 2,
     backgroundColor: 'rgba(255, 255, 255, 0.2)',
   },
   doubleTapContent: {
@@ -1505,7 +1499,6 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.lg,
     paddingBottom: SPACING['2xl'],
     paddingHorizontal: SPACING.lg,
-    maxHeight: SCREEN_HEIGHT * 0.6,
   },
   settingsTitle: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,

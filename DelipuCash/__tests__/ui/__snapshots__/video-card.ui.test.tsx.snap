@@ -201,11 +201,16 @@ exports[`VideoCard — snapshots matches the default-variant snapshot 1`] = `
               strokeWidth={2}
             />
             <Text
+              allowFontScaling={true}
+              maxFontSizeMultiplier={1.4}
               style={
                 {
                   "color": "#FFFFFF",
                   "fontFamily": "Roboto_500Medium",
                   "fontSize": 10,
+                  "fontVariant": [
+                    "tabular-nums",
+                  ],
                 }
               }
             >
@@ -222,6 +227,8 @@ exports[`VideoCard — snapshots matches the default-variant snapshot 1`] = `
         }
       >
         <Text
+          allowFontScaling={true}
+          maxFontSizeMultiplier={1.4}
           numberOfLines={2}
           style={
             [
@@ -264,11 +271,16 @@ exports[`VideoCard — snapshots matches the default-variant snapshot 1`] = `
               strokeWidth={1.5}
             />
             <Text
+              allowFontScaling={true}
+              maxFontSizeMultiplier={1.4}
               style={
                 [
                   {
                     "fontFamily": "Roboto_400Regular",
                     "fontSize": 12,
+                    "fontVariant": [
+                      "tabular-nums",
+                    ],
                   },
                   {
                     "color": "#9494A1",
@@ -294,11 +306,16 @@ exports[`VideoCard — snapshots matches the default-variant snapshot 1`] = `
               strokeWidth={1.5}
             />
             <Text
+              allowFontScaling={true}
+              maxFontSizeMultiplier={1.4}
               style={
                 [
                   {
                     "fontFamily": "Roboto_400Regular",
                     "fontSize": 12,
+                    "fontVariant": [
+                      "tabular-nums",
+                    ],
                   },
                   {
                     "color": "#9494A1",
@@ -324,11 +341,16 @@ exports[`VideoCard — snapshots matches the default-variant snapshot 1`] = `
               strokeWidth={1.5}
             />
             <Text
+              allowFontScaling={true}
+              maxFontSizeMultiplier={1.4}
               style={
                 [
                   {
                     "fontFamily": "Roboto_400Regular",
                     "fontSize": 12,
+                    "fontVariant": [
+                      "tabular-nums",
+                    ],
                   },
                   {
                     "color": "#9494A1",

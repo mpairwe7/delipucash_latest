@@ -1,13 +1,3 @@
-/**
- * SearchOverlay — YouTube-style full-screen search experience
- *
- * - Slides in from right (Reanimated native thread)
- * - Header: [Back arrow] [Pill TextInput] [Mic button]
- * - Arrow-up-left on each item fills input without submitting
- * - Recent searches, suggestions, trending sections
- * - ScrollView with keyboard handling
- */
-
 import React, { useCallback, useEffect, useRef, memo } from 'react';
 import {
   View,
@@ -19,15 +9,15 @@ import {
   TextInput,
   KeyboardAvoidingView,
   ScrollView,
-  Dimensions,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withTiming,
   Easing,
-  runOnJS,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ArrowLeft, X, Clock, TrendingUp, ArrowUpLeft, Search } from 'lucide-react-native';
@@ -38,10 +28,11 @@ import {
   TYPOGRAPHY,
   RADIUS,
   COMPONENT_SIZE,
+  getHitSlop,
   withAlpha,
 } from '@/utils/theme';
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
 // TYPES
@@ -94,7 +85,12 @@ const SearchItem = memo(({ item, onPress, onRemove, onFill, icon, showRemove }: 
     >
       <View style={styles.searchItemLeft}>
         {icon}
-        <Text style={[styles.searchItemText, { color: colors.text }]} numberOfLines={1}>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
+          style={[styles.searchItemText, { color: colors.text }]}
+          numberOfLines={1}
+        >
           {item}
         </Text>
       </View>
@@ -103,11 +99,12 @@ const SearchItem = memo(({ item, onPress, onRemove, onFill, icon, showRemove }: 
         {showRemove && onRemove && (
           <Pressable
             onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
               onRemove(item);
             }}
-            hitSlop={10}
+            hitSlop={getHitSlop(36, 36, 48)}
             style={styles.itemAction}
+            accessibilityRole="button"
             accessibilityLabel={`Remove ${item} from history`}
           >
             <X size={16} color={colors.textMuted} strokeWidth={1.5} />
@@ -116,11 +113,12 @@ const SearchItem = memo(({ item, onPress, onRemove, onFill, icon, showRemove }: 
         {onFill && (
           <Pressable
             onPress={() => {
-              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
               onFill(item);
             }}
-            hitSlop={10}
+            hitSlop={getHitSlop(36, 36, 48)}
             style={styles.itemAction}
+            accessibilityRole="button"
             accessibilityLabel={`Fill search with ${item}`}
           >
             <ArrowUpLeft size={18} color={colors.textMuted} strokeWidth={1.5} />
@@ -152,32 +150,58 @@ function SearchOverlayComponent({
   trendingSearches = [],
   resultsCount = null,
 }: SearchOverlayProps): React.ReactElement | null {
-  const { colors, isDark } = useTheme();
+  const { colors } = useTheme();
+  const { width: screenWidth } = useWindowDimensions();
+  const { isTablet, modalMaxWidth } = useResponsiveLayout();
+  const reduceMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
   const inputRef = useRef<TextInput>(null);
 
-  // Reanimated shared values for slide-from-right
-  const translateX = useSharedValue(SCREEN_WIDTH);
-  const opacity = useSharedValue(0);
+  const translateX = useSharedValue(visible ? 0 : screenWidth);
+  const opacity = useSharedValue(visible ? 1 : 0);
+  const prevVisibleRef = useRef(false);
+  const reduceMotionRef = useRef(reduceMotion);
 
-  // Animate open / close
+  useEffect(() => {
+    reduceMotionRef.current = reduceMotion;
+  }, [reduceMotion]);
+
   useEffect(() => {
     if (visible) {
-      translateX.value = withTiming(0, {
-        duration: 250,
-        easing: Easing.out(Easing.cubic),
-      });
-      opacity.value = withTiming(1, { duration: 200 });
-      // Focus input after animation settles
-      setTimeout(() => inputRef.current?.focus(), 280);
+      if (reduceMotion) {
+        translateX.value = 0;
+        opacity.value = 1;
+      } else {
+        translateX.value = withTiming(0, {
+          duration: 250,
+          easing: Easing.out(Easing.cubic),
+        });
+        opacity.value = withTiming(1, { duration: 200 });
+      }
     } else {
-      translateX.value = withTiming(SCREEN_WIDTH, {
-        duration: 200,
-        easing: Easing.in(Easing.cubic),
-      });
-      opacity.value = withTiming(0, { duration: 150 });
+      cancelAnimation(translateX);
+      cancelAnimation(opacity);
+      translateX.value = screenWidth;
+      opacity.value = 0;
     }
-  }, [visible, translateX, opacity]);
+
+    return () => {
+      cancelAnimation(translateX);
+      cancelAnimation(opacity);
+    };
+  }, [visible, screenWidth, reduceMotion, translateX, opacity]);
+
+  useEffect(() => {
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = visible;
+    if (!visible || wasVisible) return;
+
+    const focusTimer = setTimeout(
+      () => inputRef.current?.focus(),
+      reduceMotionRef.current ? 50 : 280,
+    );
+    return () => clearTimeout(focusTimer);
+  }, [visible]);
 
   // Animated styles
   const overlayStyle = useAnimatedStyle(() => ({
@@ -232,7 +256,10 @@ function SearchOverlayComponent({
   const showRecent = query.length === 0 && recentSearches.length > 0;
   const showTrending = query.length === 0 && trendingSearches.length > 0;
 
-  const pillBg = isDark ? '#272727' : '#F2F2F2';
+  const pillBg = colors.surfaceSubtle;
+  const tabletConstraint = isTablet
+    ? { maxWidth: modalMaxWidth, alignSelf: 'center' as const, width: '100%' as const }
+    : undefined;
 
   if (!visible) return null;
 
@@ -256,9 +283,7 @@ function SearchOverlayComponent({
             overlayStyle,
           ]}
         >
-          {/* ── Header: [Back] [Pill Input] [Mic] ── */}
-          <View style={[styles.header, { paddingTop: insets.top + SPACING.sm }]}>
-            {/* Back arrow */}
+          <View style={[styles.header, tabletConstraint, { paddingTop: insets.top + SPACING.sm }]}>
             <Pressable
               onPress={handleClose}
               style={styles.backButton}
@@ -269,13 +294,14 @@ function SearchOverlayComponent({
               <ArrowLeft size={24} color={colors.text} strokeWidth={2} />
             </Pressable>
 
-            {/* Search input pill */}
             <View style={[styles.searchPill, { backgroundColor: pillBg }]}>
               <TextInput
                 ref={inputRef}
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.body}
                 style={[styles.searchInput, { color: colors.text }]}
                 placeholder={placeholder}
-                placeholderTextColor={withAlpha(colors.text, 0.5)}
+                placeholderTextColor={colors.textMuted}
                 value={query}
                 onChangeText={onChangeQuery}
                 onSubmitEditing={handleSubmit}
@@ -288,10 +314,11 @@ function SearchOverlayComponent({
               {query.length > 0 && (
                 <Pressable
                   onPress={handleClear}
-                  hitSlop={8}
+                  hitSlop={getHitSlop(18, 18, 48)}
+                  accessibilityRole="button"
                   accessibilityLabel="Clear search"
                 >
-                  <X size={18} color={withAlpha(colors.text, 0.6)} strokeWidth={2} />
+                  <X size={18} color={colors.textSecondary} strokeWidth={2} />
                 </Pressable>
               )}
             </View>
@@ -309,10 +336,11 @@ function SearchOverlayComponent({
             )}
           </View>
 
-          {/* Live result count — visible while typing, not just after submit */}
           {query.trim().length > 0 && resultsCount != null && (
             <Text
-              style={[styles.liveCount, { color: colors.textMuted }]}
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[styles.liveCount, tabletConstraint, { color: colors.textMuted }]}
               accessibilityLiveRegion="polite"
             >
               {resultsCount === 0
@@ -321,12 +349,11 @@ function SearchOverlayComponent({
             </Text>
           )}
 
-          {/* ── Content ── */}
           <ScrollView
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
             showsVerticalScrollIndicator={false}
-            contentContainerStyle={styles.scrollContent}
+            contentContainerStyle={[styles.scrollContent, tabletConstraint]}
           >
             {/* Suggestions */}
             {showSuggestions && (
@@ -347,17 +374,19 @@ function SearchOverlayComponent({
             {showRecent && (
               <View style={styles.section}>
                 <View style={styles.sectionHeader}>
-                  <Text style={[styles.sectionTitle, { color: colors.textMuted }]}>
+                  <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.sectionTitle, { color: colors.textMuted }]}>
                     Recent searches
                   </Text>
                   <Pressable
                     onPress={() => {
-                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                       onClearHistory();
                     }}
+                    hitSlop={getHitSlop(56, 20, 48)}
+                    accessibilityRole="button"
                     accessibilityLabel="Clear all recent searches"
                   >
-                    <Text style={[styles.clearAllText, { color: colors.primary }]}>
+                    <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.button} style={[styles.clearAllText, { color: colors.primaryAccent }]}>
                       Clear all
                     </Text>
                   </Pressable>
@@ -379,7 +408,7 @@ function SearchOverlayComponent({
             {/* Trending Searches */}
             {showTrending && (
               <View style={styles.section}>
-                <Text style={[styles.sectionTitle, { color: colors.textMuted }, styles.sectionTitlePadded]}>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.sectionTitle, { color: colors.textMuted }, styles.sectionTitlePadded]}>
                   Trending searches
                 </Text>
                 {trendingSearches.map((item) => (
@@ -398,10 +427,10 @@ function SearchOverlayComponent({
             {!showSuggestions && !showRecent && !showTrending && query.length === 0 && (
               <View style={styles.emptyState}>
                 <Search size={36} color={withAlpha(colors.text, 0.2)} strokeWidth={1} />
-                <Text style={[styles.emptyTitle, { color: colors.text }]}>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.emptyTitle, { color: colors.text }]}>
                   Search {searchContext.toLowerCase()}
                 </Text>
-                <Text style={[styles.emptySubtitle, { color: colors.textMuted }]}>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.emptySubtitle, { color: colors.textMuted }]}>
                   Find {searchContext.toLowerCase()}, topics, and more
                 </Text>
               </View>
@@ -411,10 +440,10 @@ function SearchOverlayComponent({
             {query.length > 0 && suggestions.length === 0 && (
               <View style={styles.emptyState}>
                 <Search size={36} color={withAlpha(colors.text, 0.2)} strokeWidth={1} />
-                <Text style={[styles.emptyTitle, { color: colors.text }]}>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.emptyTitle, { color: colors.text }]}>
                   No suggestions found
                 </Text>
-                <Text style={[styles.emptySubtitle, { color: colors.textMuted }]}>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.emptySubtitle, { color: colors.textMuted }]}>
                   Press search to find results for {'\u201C'}{query}{'\u201D'}
                 </Text>
               </View>

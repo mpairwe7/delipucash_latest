@@ -18,9 +18,10 @@
 
 import React, { memo, useCallback, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, AccessibilityInfo } from 'react-native';
-import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
+import Animated, { FadeIn } from 'react-native-reanimated';
 import { SmartAd } from './AdComponent';
 import { triggerHaptic } from '@/utils/quiz-utils';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   BORDER_WIDTH,
   RADIUS,

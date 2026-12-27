@@ -57,10 +57,6 @@ import {
 } from '@/utils/theme';
 import { AccessibleText } from './AccessibleText';
 
-// Responsive breakpoints for future use
-// const { width: SCREEN_WIDTH } = Dimensions.get('window');
-// const isSmallScreen = SCREEN_WIDTH < 375;
-
 export type BadgeType =
   | 'streak'
   | 'earnings'

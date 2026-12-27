@@ -27,7 +27,6 @@ import {
   Text,
   Pressable,
   StyleSheet,
-  Dimensions,
 } from 'react-native';
 import { Flame, Search, Wallet } from 'lucide-react-native';
 import Svg, { Circle, G } from 'react-native-svg';
@@ -49,12 +48,8 @@ import {
 } from '@/utils/theme';
 import { NotificationBell } from '@/components/NotificationBell';
 import { triggerHaptic } from '@/utils/quiz-utils';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
-const isSmallScreen = SCREEN_WIDTH < 375;
-
-// Streak ring dimensions
-const RING_SIZE = isSmallScreen ? 44 : 52;
 const RING_STROKE = 3;
 
 export interface PersonalizedHeaderProps {
@@ -129,9 +124,11 @@ function StreakRing({
   onPress?: () => void;
 }): React.ReactElement {
   const { colors } = useTheme();
+  const { isSmallPhone } = useResponsiveLayout();
+  const ringSize = isSmallPhone ? 44 : 52;
   const progress = Math.min((current / goal) * 100, 100);
   
-  const radius = (RING_SIZE - RING_STROKE) / 2;
+  const radius = (ringSize - RING_STROKE) / 2;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference - (progress / 100) * circumference;
 
@@ -164,22 +161,20 @@ function StreakRing({
       accessibilityHint="Tap to view streak details"
       hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
     >
-      <Animated.View style={[styles.streakRingContainer, animatedStyle]}>
-        <Svg width={RING_SIZE} height={RING_SIZE}>
-          <G rotation="-90" origin={`${RING_SIZE / 2}, ${RING_SIZE / 2}`}>
-            {/* Background circle */}
+      <Animated.View style={[styles.streakRingContainer, { width: ringSize, height: ringSize }, animatedStyle]}>
+        <Svg width={ringSize} height={ringSize}>
+          <G rotation="-90" origin={`${ringSize / 2}, ${ringSize / 2}`}>
             <Circle
-              cx={RING_SIZE / 2}
-              cy={RING_SIZE / 2}
+              cx={ringSize / 2}
+              cy={ringSize / 2}
               r={radius}
               stroke={withAlpha(colors.border, 0.3)}
               strokeWidth={RING_STROKE}
               fill="transparent"
             />
-            {/* Progress circle */}
             <Circle
-              cx={RING_SIZE / 2}
-              cy={RING_SIZE / 2}
+              cx={ringSize / 2}
+              cy={ringSize / 2}
               r={radius}
               stroke={colors.warning}
               strokeWidth={RING_STROKE}
@@ -190,10 +185,9 @@ function StreakRing({
             />
           </G>
         </Svg>
-        {/* Center content */}
         <View style={styles.streakCenter}>
           <Flame
-            size={isSmallScreen ? 16 : 18}
+            size={isSmallPhone ? 16 : 18}
             color={colors.warning}
             fill={colors.warning}
           />
@@ -262,7 +256,8 @@ export function PersonalizedHeader({
   testID = 'personalized-header',
 }: PersonalizedHeaderProps): React.ReactElement {
   const { colors } = useTheme();
-  
+  const { isSmallPhone } = useResponsiveLayout();
+
   const greeting = useMemo(() => getGreeting(), []);
   const motivationalText = useMemo(
     () => getMotivationalText(currentStreak),
@@ -282,7 +277,13 @@ export function PersonalizedHeader({
       >
         <View style={styles.greetingRow}>
           <Text
-            style={[styles.greeting, { color: colors.textMuted }]}
+            style={[
+              styles.greeting,
+              {
+                color: colors.textMuted,
+                fontSize: isSmallPhone ? TYPOGRAPHY.fontSize.sm : TYPOGRAPHY.fontSize.base,
+              },
+            ]}
             allowFontScaling
             maxFontSizeMultiplier={1.3}
           >
@@ -303,7 +304,13 @@ export function PersonalizedHeader({
         
         <View style={styles.nameRow}>
           <Text
-            style={[styles.userName, { color: colors.text }]}
+            style={[
+              styles.userName,
+              {
+                color: colors.text,
+                fontSize: isSmallPhone ? TYPOGRAPHY.fontSize['2xl'] : TYPOGRAPHY.fontSize['3xl'],
+              },
+            ]}
             numberOfLines={1}
             allowFontScaling
             maxFontSizeMultiplier={1.2}
@@ -388,7 +395,6 @@ const styles = StyleSheet.create({
   },
   greeting: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize.sm : TYPOGRAPHY.fontSize.base,
   },
   levelBadge: {
     paddingHorizontal: SPACING.sm,
@@ -406,7 +412,6 @@ const styles = StyleSheet.create({
   },
   userName: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: isSmallScreen ? TYPOGRAPHY.fontSize['2xl'] : TYPOGRAPHY.fontSize['3xl'],
     maxWidth: '100%',
   },
   motivationalText: {
@@ -427,8 +432,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   streakRingContainer: {
-    width: RING_SIZE,
-    height: RING_SIZE,
     justifyContent: 'center',
     alignItems: 'center',
   },

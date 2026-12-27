@@ -11,7 +11,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Image,
-  Dimensions,
+  useWindowDimensions,
   Platform,
   ActivityIndicator,
   Linking,
@@ -30,8 +30,6 @@ import VideoAdComponent from './VideoAdComponent';
 // ============================================================================
 // CONSTANTS
 // ============================================================================
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 const COLORS = {
   primary: '#0FC2C0',
@@ -1216,6 +1214,7 @@ const CardAdComponent = ({
   onAdError,
   style,
 }: AdComponentProps) => {
+  const { width: screenWidth } = useWindowDimensions();
   // Call hooks unconditionally at the top
   const validAd = ad?.id && ad?.title ? ad : null;
   const { loading, error, handlePress, handleImageLoad, handleImageError } = useBaseAdComponent({
@@ -1234,7 +1233,7 @@ const CardAdComponent = ({
 
   return (
     <Animated.View 
-      style={[styles.cardAdContainer, style]}
+      style={[styles.cardAdContainer, { width: screenWidth * 0.7 }, style]}
       entering={FadeInDown.duration(400)}
     >
       <TouchableOpacity
@@ -1943,7 +1942,6 @@ const styles = StyleSheet.create({
 
   // Card Ad
   cardAdContainer: {
-    width: SCREEN_WIDTH * 0.7,
     backgroundColor: COLORS.background,
     borderRadius: 12,
     overflow: 'hidden',

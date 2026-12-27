@@ -49,6 +49,8 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import { PaymentMethodCard, type PaymentMethodType } from './PaymentMethodCard';
 import { MoMoProcessingStatus } from './MoMoProcessingStatus';
 import { useMoMoPaymentFlow, useMoMoPlans, type FeatureType } from '@/services/subscriptionPaymentHooks';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
 // TYPES
@@ -73,21 +75,24 @@ const UG_MTN_REGEX = /^256(77|78|76|39)\d{7}$/;
 const UG_AIRTEL_REGEX = /^256(70|75)\d{7}$/;
 const UG_LOCAL_9_DIGIT = /^7\d{8}$/;
 
-// RevenueCat package type → backend plan type mapping
 const PACKAGE_TO_PLAN: Record<string, string> = {
   DAILY: 'DAILY',
   WEEKLY: 'WEEKLY',
   MONTHLY: 'MONTHLY',
-  TWO_MONTH: 'MONTHLY', // fallback
+  TWO_MONTH: 'MONTHLY',
   THREE_MONTH: 'QUARTERLY',
   SIX_MONTH: 'HALF_YEARLY',
   ANNUAL: 'YEARLY',
   LIFETIME: 'LIFETIME',
 };
 
-// ============================================================================
-// COMPONENT
-// ============================================================================
+const STEPS: readonly Step[] = ['SELECT_METHOD', 'ENTER_PHONE', 'CONFIRM', 'PROCESSING'];
+const STEP_LABELS: readonly string[] = [
+  'Select payment method',
+  'Enter phone number',
+  'Confirm payment',
+  'Processing',
+];
 
 const maskPhone = (phone: string): string =>
   phone.length > 6 ? `${phone.slice(0, 4)}****${phone.slice(-3)}` : phone;
@@ -105,21 +110,21 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
 }) => {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
+  const { isTablet, sheetMaxWidth } = useResponsiveLayout();
   const momoFlow = useMoMoPaymentFlow(featureType);
+  const { reset: resetMoMoFlow } = momoFlow;
   const { data: momoPlans } = useMoMoPlans(featureType);
 
-  // State
   const [step, setStep] = useState<Step>('SELECT_METHOD');
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodType>('GOOGLE_PLAY');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [phoneError, setPhoneError] = useState<string | null>(null);
 
-  // Resolve MoMo plan type from the selected package
   const momoPlanType = useMemo(() => {
     return PACKAGE_TO_PLAN[selectedPlanType] ?? selectedPlanType;
   }, [selectedPlanType]);
 
-  // Resolve MoMo price from backend plans
   const momoPlan = useMemo(() => {
     return momoPlans?.find((p) => p.type === momoPlanType);
   }, [momoPlans, momoPlanType]);
@@ -127,25 +132,20 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
   const displayPrice = momoPlan?.price ?? planPrice;
   const displayCurrency = momoPlan?.currency ?? planCurrency;
 
-  // Reset state when sheet opens — and stop polling when sheet closes
   useEffect(() => {
     if (visible) {
       setStep('SELECT_METHOD');
       setSelectedMethod('GOOGLE_PLAY');
       setPhoneNumber('');
       setPhoneError(null);
-      momoFlow.reset();
-    } else {
-      // Sheet closed — stop any in-flight polling to avoid background network waste
-      momoFlow.reset();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- momoFlow.reset is stable via useCallback
-  }, [visible]);
+    resetMoMoFlow();
+  }, [visible, resetMoMoFlow]);
 
   // Watch MoMo flow status for completion — brief dwell so user sees success
   useEffect(() => {
     if (momoFlow.status === 'SUCCESSFUL') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       AccessibilityInfo.announceForAccessibility('Payment successful!');
       const timer = setTimeout(() => {
         onMoMoPurchaseComplete();
@@ -157,7 +157,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
   // ── Handlers ──
 
   const handleMethodSelect = useCallback((method: PaymentMethodType) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setSelectedMethod(method);
   }, []);
 
@@ -180,7 +180,6 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
 
   const handleContinueFromPhone = useCallback(() => {
     const cleanPhone = normalizePhoneNumber(phoneNumber);
-    // Uganda numbers: 10 digits local (0700...) or 12 digits with 256 prefix
     if (cleanPhone.length < 10 || cleanPhone.length > 13) {
       setPhoneError('Enter a valid phone number (e.g., 0700123456 or 256700123456)');
       return;
@@ -202,11 +201,10 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
   }, [phoneNumber, normalizePhoneNumber, selectedMethod, toUgMsisdn]);
 
   const handleConfirmPayment = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     const provider = selectedMethod === 'MTN_MOMO' ? 'MTN' : 'AIRTEL';
     const cleanPhone = normalizePhoneNumber(phoneNumber);
     const msisdn = toUgMsisdn(cleanPhone);
-    // Only advance to PROCESSING after initiation succeeds (via onSuccess in the flow hook)
     momoFlow.initiate({
       phoneNumber: msisdn,
       provider,
@@ -214,7 +212,6 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
     });
   }, [selectedMethod, phoneNumber, normalizePhoneNumber, toUgMsisdn, momoPlanType, momoFlow]);
 
-  // Advance to PROCESSING step only when paymentId is set (initiation succeeded)
   useEffect(() => {
     if (momoFlow.paymentId && step === 'CONFIRM') {
       setStep('PROCESSING');
@@ -239,32 +236,27 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
 
   const providerName = selectedMethod === 'MTN_MOMO' ? 'MTN Mobile Money' : 'Airtel Money';
 
-  // ── Accessibility announcement on step changes ──
-  const STEP_LABELS = ['Select payment method', 'Enter phone number', 'Confirm payment', 'Processing'];
-  const stepIndex = ['SELECT_METHOD', 'ENTER_PHONE', 'CONFIRM', 'PROCESSING'].indexOf(step);
+  const stepIndex = STEPS.indexOf(step);
 
   useEffect(() => {
     if (visible && stepIndex >= 0) {
-      AccessibilityInfo.announceForAccessibility(`Step ${stepIndex + 1} of 4: ${STEP_LABELS[stepIndex]}`);
+      AccessibilityInfo.announceForAccessibility(`Step ${stepIndex + 1} of ${STEPS.length}: ${STEP_LABELS[stepIndex]}`);
     }
-  }, [step, visible]);
+  }, [stepIndex, visible]);
 
-  // ── Step indicator ──
-  const totalSteps = 4;
-
-  // ── Render ──
+  const totalSteps = STEPS.length;
 
   return (
     <Modal
       visible={visible}
-      animationType="slide"
+      animationType={reduceMotion ? 'none' : 'slide'}
       transparent
       statusBarTranslucent
       navigationBarTranslucent
       onRequestClose={step === 'PROCESSING' ? undefined : onClose}
     >
       <Pressable
-        style={styles.overlay}
+        style={[styles.overlay, { backgroundColor: colors.backdrop }]}
         onPress={step === 'PROCESSING' ? undefined : onClose}
         disabled={step === 'PROCESSING'}
         accessibilityLabel={step === 'PROCESSING' ? 'Processing payment, please wait' : 'Close payment sheet'}
@@ -276,6 +268,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
           <Pressable
             style={[
               styles.sheet,
+              isTablet && { maxWidth: sheetMaxWidth, alignSelf: 'center', width: '100%' },
               {
                 backgroundColor: colors.background,
                 paddingBottom: insets.bottom + SPACING.base,
@@ -297,7 +290,12 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
                 </Pressable>
               )}
 
-              <Text style={[styles.headerTitle, { color: colors.text }]}>
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.heading}
+                accessibilityRole="header"
+                style={[styles.headerTitle, { color: colors.text }]}
+              >
                 {step === 'SELECT_METHOD' && 'Payment Method'}
                 {step === 'ENTER_PHONE' && 'Enter Phone Number'}
                 {step === 'CONFIRM' && 'Confirm Payment'}
@@ -322,7 +320,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
               style={styles.stepIndicator}
               accessible
               accessibilityRole="progressbar"
-              accessibilityLabel={`Step ${stepIndex + 1} of ${totalSteps}: ${['Select payment method', 'Enter phone number', 'Confirm payment', 'Processing'][stepIndex]}`}
+              accessibilityLabel={`Step ${stepIndex + 1} of ${totalSteps}: ${STEP_LABELS[stepIndex]}`}
               accessibilityValue={{ min: 0, max: totalSteps, now: stepIndex + 1 }}
             >
               {Array.from({ length: totalSteps }).map((_, i) => (
@@ -391,7 +389,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
                   {/* Security note */}
                   <View style={styles.securityNote}>
                     <Shield size={14} color={colors.success} />
-                    <Text style={[styles.securityText, { color: colors.textMuted }]}>
+                    <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.securityText, { color: colors.textMuted }]}>
                       All payments are secure and encrypted
                     </Text>
                   </View>
@@ -401,7 +399,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
               {/* ── STEP 2: ENTER PHONE ── */}
               {step === 'ENTER_PHONE' && (
                 <View style={styles.stepContent}>
-                  <Text style={[styles.stepDescription, { color: colors.textSecondary }]}>
+                  <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.stepDescription, { color: colors.textSecondary }]}>
                     Enter the {providerName} number to receive the payment prompt.
                   </Text>
 
@@ -415,7 +413,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
                     defaultCountryCode="+256"
                   />
 
-                  <Text style={[styles.securityText, { color: colors.textMuted, textAlign: 'center', marginTop: SPACING.xs }]}>
+                  <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.securityText, { color: colors.textMuted, textAlign: 'center', marginTop: SPACING.xs }]}>
                     Use your registered {providerName} number (e.g., 0700 123 456)
                   </Text>
 
@@ -435,27 +433,27 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
                   {/* Receipt card */}
                   <View style={[styles.receiptCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
                     <View style={styles.receiptRow}>
-                      <Text style={[styles.receiptLabel, { color: colors.textSecondary }]}>Plan</Text>
-                      <Text style={[styles.receiptValue, { color: colors.text }]}>
+                      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptLabel, { color: colors.textSecondary }]}>Plan</Text>
+                      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptValue, { color: colors.text }]}>
                         {momoPlan?.name ?? momoPlanType}
                       </Text>
                     </View>
                     <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
                     <View style={styles.receiptRow}>
-                      <Text style={[styles.receiptLabel, { color: colors.textSecondary }]}>Amount</Text>
-                      <Text style={[styles.receiptValue, { color: colors.text }]}>
+                      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptLabel, { color: colors.textSecondary }]}>Amount</Text>
+                      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptValue, styles.tabularValue, { color: colors.text }]}>
                         {displayPrice.toLocaleString()} {displayCurrency}
                       </Text>
                     </View>
                     <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
                     <View style={styles.receiptRow}>
-                      <Text style={[styles.receiptLabel, { color: colors.textSecondary }]}>Provider</Text>
-                      <Text style={[styles.receiptValue, { color: colors.text }]}>{providerName}</Text>
+                      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptLabel, { color: colors.textSecondary }]}>Provider</Text>
+                      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptValue, { color: colors.text }]}>{providerName}</Text>
                     </View>
                     <View style={[styles.receiptDivider, { backgroundColor: colors.border }]} />
                     <View style={styles.receiptRow}>
-                      <Text style={[styles.receiptLabel, { color: colors.textSecondary }]}>Phone</Text>
-                      <Text style={[styles.receiptValue, { color: colors.text }]}>{maskPhone(phoneNumber)}</Text>
+                      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptLabel, { color: colors.textSecondary }]}>Phone</Text>
+                      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptValue, styles.tabularValue, { color: colors.text }]}>{maskPhone(phoneNumber)}</Text>
                     </View>
                   </View>
 
@@ -471,7 +469,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
 
                   <View style={styles.securityNote}>
                     <Shield size={14} color={colors.success} />
-                    <Text style={[styles.securityText, { color: colors.textMuted }]}>
+                    <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.securityText, { color: colors.textMuted }]}>
                       You will receive a prompt on your phone to confirm
                     </Text>
                   </View>
@@ -512,7 +510,6 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'flex-end',
   },
   keyboardAvoid: {
@@ -599,6 +596,9 @@ const styles = StyleSheet.create({
   receiptValue: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
+  },
+  tabularValue: {
+    fontVariant: ['tabular-nums'],
   },
   receiptDivider: {
     height: 1,

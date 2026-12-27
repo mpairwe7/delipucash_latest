@@ -27,7 +27,7 @@ import React, { memo, useEffect, useState, useCallback, useRef } from 'react';
 import {
   View,
   StyleSheet,
-  Dimensions,
+  useWindowDimensions,
   Platform,
   Modal,
   TouchableOpacity,
@@ -54,8 +54,6 @@ import { useSmartAdPlacement, AdContextType } from '../../services/useSmartAdPla
 // ============================================================================
 // CONSTANTS
 // ============================================================================
-
-const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get('window');
 
 const COLORS = {
   overlay: 'rgba(0, 0, 0, 0.85)',
@@ -260,6 +258,7 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
   showCloseButton = true,
 }) => {
   const insets = useSafeAreaInsets();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const [canSkip, setCanSkip] = useState(false);
   const [countdown, setCountdown] = useState(skipAfterSeconds);
   const hasVideo = ad.videoUrl && ad.videoUrl.trim() !== '';
@@ -326,14 +325,17 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
                 showSkipButton={true}
                 skipAfterSeconds={skipAfterSeconds}
                 aspectRatio={9 / 16}
-                maxHeight={SCREEN_HEIGHT * 0.7}
+                maxHeight={screenHeight * 0.7}
                 variant="fullscreen"
               />
             ) : (
               <FeaturedAd
                 ad={ad}
                 onAdClick={onAdClick}
-                style={styles.interstitialFeaturedAd}
+                style={[
+                  styles.interstitialFeaturedAd,
+                  { width: screenWidth - 32, maxHeight: screenHeight * 0.7 },
+                ]}
               />
             )}
           </View>
@@ -478,6 +480,7 @@ const InFeedAdComponent: React.FC<InFeedAdProps> = memo(({
 }) => {
   // Limit stagger delay to prevent very long delays for deep items
   const delay = Math.min(index * 100, 500);
+  const { height: screenHeight } = useWindowDimensions();
   const impressionRecordedRef = useRef(false);
   const containerRef = useRef<View>(null);
 
@@ -508,7 +511,6 @@ const InFeedAdComponent: React.FC<InFeedAdProps> = memo(({
     if (containerRef.current) {
       containerRef.current.measureInWindow((_x, y, _w, h) => {
         if (y === undefined || h === undefined) return;
-        const screenHeight = Dimensions.get('window').height;
         const visibleTop = Math.max(0, y);
         const visibleBottom = Math.min(screenHeight, y + (h || height));
         const visibleHeight = Math.max(0, visibleBottom - visibleTop);
@@ -516,7 +518,7 @@ const InFeedAdComponent: React.FC<InFeedAdProps> = memo(({
         updateVisibility(Math.round(percent));
       });
     }
-  }, [updateVisibility]);
+  }, [updateVisibility, screenHeight]);
 
   return (
     <AnimatedLib.View
@@ -928,10 +930,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  interstitialFeaturedAd: {
-    width: SCREEN_WIDTH - 32,
-    maxHeight: SCREEN_HEIGHT * 0.7,
-  },
+  interstitialFeaturedAd: {},
   interstitialCloseButton: {
     position: 'absolute',
     right: 16,

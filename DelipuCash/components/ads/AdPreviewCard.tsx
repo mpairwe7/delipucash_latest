@@ -53,6 +53,8 @@ import {
 } from 'lucide-react-native';
 import {
   useTheme,
+  DARK_COLORS,
+  LIGHT_COLORS,
   SPACING,
   TYPOGRAPHY,
   RADIUS,
@@ -461,13 +463,14 @@ const AdPreviewCardComponent: React.FC<AdPreviewCardProps> = ({
   // Use preview theme colors
   const previewColors = useMemo(() => {
     const useDark = themeMode === 'dark' || (themeMode === 'system' && isDark);
+    const themeColors = useDark ? DARK_COLORS : LIGHT_COLORS;
     return {
-      background: useDark ? '#121212' : '#FFFFFF',
-      card: useDark ? '#1E1E1E' : '#FFFFFF',
-      text: useDark ? '#FFFFFF' : '#1A1A1A',
-      textSecondary: useDark ? '#A0A0A0' : '#666666',
+      background: themeColors.background,
+      card: themeColors.card,
+      text: themeColors.text,
+      textSecondary: themeColors.textSecondary,
       primary: colors.primary,
-      border: useDark ? '#333333' : '#E5E5E5',
+      border: themeColors.border,
     };
   }, [themeMode, isDark, colors.primary]);
 

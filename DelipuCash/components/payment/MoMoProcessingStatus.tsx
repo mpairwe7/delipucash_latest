@@ -11,6 +11,7 @@ import React, { useEffect, useState, memo } from 'react';
 import { View, Text, StyleSheet, AccessibilityInfo } from 'react-native';
 import * as Haptics from '@/utils/haptics';
 import Animated, {
+  cancelAnimation,
   useSharedValue,
   useAnimatedStyle,
   withRepeat,
@@ -27,6 +28,8 @@ import {
   RADIUS,
   withAlpha,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 
 interface MoMoProcessingStatusProps {
   provider: 'MTN' | 'AIRTEL';
@@ -49,7 +52,7 @@ const PROVIDER_COLORS = {
   AIRTEL: '#FF0000',
 };
 
-const TIMEOUT_SECONDS = 5 * 60; // 5 minutes
+const TIMEOUT_SECONDS = 5 * 60;
 
 export const MoMoProcessingStatus = memo<MoMoProcessingStatusProps>(({
   provider,
@@ -63,16 +66,20 @@ export const MoMoProcessingStatus = memo<MoMoProcessingStatusProps>(({
   onContinue,
   successMessage,
 }) => {
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
+  const reduceMotion = useReducedMotion();
   const providerColor = PROVIDER_COLORS[provider];
+  const isLightMtn = !isDark && provider === 'MTN';
+  const ringColor = isLightMtn ? colors.warning : providerColor;
+  const iconBgColor = isLightMtn ? providerColor : withAlpha(providerColor, 0.15);
+  const iconFgColor = isLightMtn ? '#09090B' : providerColor;
   const [secondsLeft, setSecondsLeft] = useState(TIMEOUT_SECONDS);
 
-  // Pulsing animation for pending state
   const pulseScale = useSharedValue(1);
   const pulseOpacity = useSharedValue(0.3);
 
   useEffect(() => {
-    if (status === 'PENDING') {
+    if (status === 'PENDING' && !reduceMotion) {
       pulseScale.value = withRepeat(
         withSequence(
           withTiming(1.3, { duration: 1000, easing: Easing.out(Easing.ease) }),
@@ -89,17 +96,25 @@ export const MoMoProcessingStatus = memo<MoMoProcessingStatusProps>(({
         -1,
         false,
       );
+    } else {
+      cancelAnimation(pulseScale);
+      cancelAnimation(pulseOpacity);
+      pulseScale.value = 1;
+      pulseOpacity.value = status === 'PENDING' ? 0.25 : 0;
     }
-  }, [status, pulseScale, pulseOpacity]);
 
-  // Countdown timer synced with hook's startedAt — derives remaining time
-  // from the same clock the hook uses for its 5-min setTimeout.
+    return () => {
+      cancelAnimation(pulseScale);
+      cancelAnimation(pulseOpacity);
+    };
+  }, [status, reduceMotion, pulseScale, pulseOpacity]);
+
   useEffect(() => {
     if (status !== 'PENDING') return;
 
+    const effectiveStart = startedAt ?? Date.now();
     const computeRemaining = () => {
-      if (!startedAt) return TIMEOUT_SECONDS;
-      const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+      const elapsed = Math.floor((Date.now() - effectiveStart) / 1000);
       return Math.max(0, TIMEOUT_SECONDS - elapsed);
     };
 
@@ -138,48 +153,44 @@ export const MoMoProcessingStatus = memo<MoMoProcessingStatusProps>(({
       ? `${phoneNumber.slice(0, 4)}****${phoneNumber.slice(-3)}`
       : phoneNumber;
 
-  // ── PENDING ──
   if (status === 'PENDING') {
     return (
       <View
         style={styles.container}
         accessible
-        accessibilityLiveRegion="polite"
         accessibilityLabel={`Waiting for payment confirmation. Expires in ${formatTime(secondsLeft)}`}
       >
-        {/* Animated phone icon */}
         <View style={styles.iconWrapper}>
           <Animated.View
             style={[
               styles.pulseRing,
-              { borderColor: providerColor },
+              { borderColor: ringColor },
               pulseStyle,
             ]}
           />
-          <View style={[styles.iconCircle, { backgroundColor: withAlpha(providerColor, 0.15) }]}>
-            <Smartphone size={32} color={providerColor} />
+          <View style={[styles.iconCircle, { backgroundColor: iconBgColor }]}>
+            <Smartphone size={32} color={iconFgColor} />
           </View>
         </View>
 
-        <Text style={[styles.title, { color: colors.text }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.title, { color: colors.text }]}>
           Check your phone
         </Text>
-        <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.subtitle, { color: colors.textSecondary }]}>
           A payment prompt has been sent to your {provider === 'MTN' ? 'MTN Mobile Money' : 'Airtel Money'} number ({maskedPhone}).
           Please enter your PIN to confirm.
         </Text>
 
-        {/* Timer */}
         <View style={[styles.timerContainer, { backgroundColor: withAlpha(colors.text, 0.05) }]}>
           <Clock size={14} color={colors.textMuted} />
-          <Text style={[styles.timerText, { color: colors.textMuted }]}>
+          <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.timerText, { color: colors.textMuted }]}>
             Expires in {formatTime(secondsLeft)}
           </Text>
         </View>
 
         {error && (
           <View style={[styles.errorBanner, { backgroundColor: withAlpha(colors.error, 0.08) }]}>
-            <Text style={[styles.errorText, { color: colors.error }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.errorText, { color: colors.error }]}>
               {error.message || 'A network error occurred. Retrying...'}
             </Text>
           </View>
@@ -196,7 +207,6 @@ export const MoMoProcessingStatus = memo<MoMoProcessingStatusProps>(({
     );
   }
 
-  // ── SUCCESS ──
   if (status === 'SUCCESSFUL') {
     return (
       <View
@@ -206,14 +216,14 @@ export const MoMoProcessingStatus = memo<MoMoProcessingStatusProps>(({
         accessibilityLiveRegion="assertive"
         accessibilityLabel={successMessage || 'Payment successful. Your subscription is now active.'}
       >
-        <View style={[styles.iconCircle, { backgroundColor: withAlpha(colors.success, 0.15) }]}>
+        <View style={[styles.iconCircle, styles.statusIconCircle, { backgroundColor: withAlpha(colors.success, 0.15) }]}>
           <CheckCircle size={40} color={colors.success} />
         </View>
 
-        <Text style={[styles.title, { color: colors.text }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.title, { color: colors.text }]}>
           Payment Successful
         </Text>
-        <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.subtitle, { color: colors.textSecondary }]}>
           {successMessage || 'Your subscription is now active. Enjoy full access to all premium features.'}
         </Text>
 
@@ -230,7 +240,6 @@ export const MoMoProcessingStatus = memo<MoMoProcessingStatusProps>(({
     );
   }
 
-  // ── FAILED / TIMEOUT ──
   return (
     <View
       style={styles.container}
@@ -239,14 +248,14 @@ export const MoMoProcessingStatus = memo<MoMoProcessingStatusProps>(({
       accessibilityLiveRegion="assertive"
       accessibilityLabel={status === 'TIMEOUT' ? 'Payment timed out. Please try again.' : 'Payment failed. Please try again or use a different payment method.'}
     >
-      <View style={[styles.iconCircle, { backgroundColor: withAlpha(colors.error, 0.15) }]}>
+      <View style={[styles.iconCircle, styles.statusIconCircle, { backgroundColor: withAlpha(colors.error, 0.15) }]}>
         <XCircle size={40} color={colors.error} />
       </View>
 
-      <Text style={[styles.title, { color: colors.text }]}>
+      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.title, { color: colors.text }]}>
         {status === 'TIMEOUT' ? 'Payment Timed Out' : 'Payment Failed'}
       </Text>
-      <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.subtitle, { color: colors.textSecondary }]}>
         {status === 'TIMEOUT'
           ? 'The payment confirmation was not received in time. Please try again.'
           : 'We could not process your payment. Please try again or use a different payment method.'}
@@ -301,6 +310,8 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.full,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  statusIconCircle: {
     marginBottom: SPACING.base,
   },
   title: {
@@ -329,6 +340,7 @@ const styles = StyleSheet.create({
   timerText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ['tabular-nums'],
   },
   errorBanner: {
     borderRadius: RADIUS.base,

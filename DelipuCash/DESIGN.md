@@ -6,9 +6,21 @@ Token-driven, WCAG 2.2 AA accessible, adaptive React Native design system aligne
 
 1. **Primitive tokens** (`PALETTE` in `utils/theme.ts`, mirrored in `tokens/design-tokens.json`) — raw neutral, brand, emerald, crimson, amber, and sky color ramps, spacing scale (4px base), radii, typography sizes, durations, and breakpoints.
 2. **Semantic tokens** (`DARK_COLORS`, `LIGHT_COLORS`, `TEXT_STYLES`, `ANIMATION.spring`) — purpose-driven surface, border, text, status, tab-bar, skeleton, and backdrop roles.
-3. **Component tokens & primitives** (`COMPONENT_SIZE`, `components/ui/*`, `components/PrimaryButton.tsx`, `components/FormInput.tsx`, `components/Checkbox.tsx`, `components/PhoneInput.tsx`).
+3. **Component tokens & primitives** (`COMPONENT_SIZE`, `SUBTLE_BADGE_TEXT` mirrored under `component.badge.subtleText`, `components/ui/*`, `components/PrimaryButton.tsx`, `components/FormInput.tsx`, `components/Checkbox.tsx`, `components/PhoneInput.tsx`).
 
-Legacy helpers (`constants/theme.ts`, `hooks/use-theme-color.ts`, `components/themed-text.tsx`, `components/themed-view.tsx`) now derive directly from `@/utils/theme`, eliminating split-brain color drift.
+All literal color values in `tokens/design-tokens.json` (including shadow colors and `component.badge.subtleText`) conform strictly to the **W3C DTCG v2025.10 Color Module** (`$schema`: `https://www.designtokens.org/schemas/2025.10/format.json`; `{ colorSpace: "srgb", components: [r, g, b], hex: "#RRGGBB" }`, with optional `alpha` when `< 1`).
+
+Legacy helpers (`constants/theme.ts`, `hooks/use-theme-color.ts`, `hooks/use-color-scheme.ts`, `hooks/use-color-scheme.web.ts`, `components/themed-text.tsx`, `components/themed-view.tsx`) now derive directly from `@/utils/theme`, eliminating split-brain color drift.
+
+## Enforced Static Invariants
+
+Automated regression tests in `__tests__/ui/design-system.tokens.test.ts` guarantee across `app/` and `components/`:
+- `0` imports of `useReducedMotion` from `react-native-reanimated` (all components use the singleton `@/utils/accessibility` store)
+- `0` imports from deprecated `@/utils/responsive`
+- `0` static `Dimensions.get(` calls (use `useWindowDimensions()` or `useResponsiveLayout()`)
+- `0` `useNativeDriver: false` animations
+- `0` `allowFontScaling={false}` overrides
+- `0` uncancellable `withRepeat` / `Animated.loop` loops without reduced-motion guards
 
 ## Theme Mode (`system | light | dark`)
 
@@ -19,7 +31,7 @@ Legacy helpers (`constants/theme.ts`, `hooks/use-theme-color.ts`, `components/th
 
 ## WCAG 2.2 AA Contrast Guarantees
 
-All 30 checked foreground/background and interactive border pairs pass WCAG 2.2 AA (`>= 4.5:1` normal text, `>= 3.0:1` UI boundaries). Enforced by `__tests__/ui/design-system.tokens.test.ts`.
+All foreground/background and interactive border pairs (including `surfaceSubtle` and `surfaceHighest`) pass WCAG 2.2 AA (`>= 4.5:1` normal text, `>= 3.0:1` UI boundaries). Enforced by `__tests__/ui/design-system.tokens.test.ts`.
 
 | Role pair | Dark mode | Light mode | Min |
 | --- | --- | --- | --- |
@@ -28,9 +40,9 @@ All 30 checked foreground/background and interactive border pairs pass WCAG 2.2 
 | `textMuted` / `card` | 5.90:1 | 5.81:1 | 4.5:1 |
 | `primaryText` / `primary` | 4.79:1 | 6.59:1 | 4.5:1 |
 | `primaryAccent` / `card` | 5.72:1 | 6.59:1 | 4.5:1 |
-| `success` / `card` | 7.76:1 | 5.35:1 | 4.5:1 |
-| `error` / `card` | 6.39:1 | 4.83:1 | 4.5:1 |
-| `warning` / `card` | 10.60:1 | 5.19:1 | 4.5:1 |
+| `success` / `card` | 7.76:1 | 8.13:1 | 4.5:1 |
+| `error` / `card` | 6.39:1 | 6.47:1 | 4.5:1 |
+| `warning` / `card` | 10.60:1 | 8.06:1 | 4.5:1 |
 | `info` / `card` | 6.96:1 | 6.70:1 | 4.5:1 |
 | `tabInactive` / `tabBackground` | 6.64:1 | 5.81:1 | 4.5:1 |
 | `borderStrong` / `card` | 3.04:1 | 4.46:1 | 3.0:1 |

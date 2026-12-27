@@ -11,7 +11,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Image,
-  Dimensions,
+  useWindowDimensions,
   Platform,
   ActivityIndicator,
   Pressable,
@@ -39,8 +39,6 @@ import { getBestThumbnailUrl } from '../../utils/thumbnail-utils';
 // ============================================================================
 // CONSTANTS
 // ============================================================================
-
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
 const COLORS = {
   primary: '#0FC2C0',
@@ -499,7 +497,8 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
 
   // ========== CALCULATIONS ==========
 
-  const calculatedHeight = Math.min(SCREEN_WIDTH / aspectRatio, maxHeight);
+  const { width: screenWidth } = useWindowDimensions();
+  const calculatedHeight = Math.min(screenWidth / aspectRatio, maxHeight);
 
   // Safety check - render null for invalid ad
   if (!isValidAd) {

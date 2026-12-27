@@ -15,9 +15,10 @@ import {
   Platform,
 } from 'react-native';
 import { Music, Sparkles, ImageIcon, Filter } from 'lucide-react-native';
-import { SPACING, TYPOGRAPHY, RADIUS, Z_INDEX, useTheme } from '@/utils/theme';
+import { SPACING, TYPOGRAPHY, RADIUS, Z_INDEX } from '@/utils/theme';
 import { RecordButton } from './RecordButton';
-import { getResponsiveSize, getResponsivePadding, formatDuration } from '@/utils/video-utils';
+import { formatDuration } from '@/utils/video-utils';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
 // TYPES
@@ -62,8 +63,9 @@ interface SideButtonProps {
 }
 
 const SideButton = memo<SideButtonProps>(({ icon, label, onPress, disabled }) => {
-  const buttonSize = getResponsiveSize(60, 70, 80);
-  const labelSize = getResponsiveSize(10, 12, 14);
+  const { responsiveValue } = useResponsiveLayout();
+  const buttonSize = responsiveValue(60, 70, 80);
+  const labelSize = responsiveValue(10, 12, 14);
 
   return (
     <TouchableOpacity
@@ -75,7 +77,7 @@ const SideButton = memo<SideButtonProps>(({ icon, label, onPress, disabled }) =>
       accessibilityRole="button"
     >
       {icon}
-      <Text style={[styles.sideButtonLabel, { fontSize: labelSize }]}>{label}</Text>
+      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.sideButtonLabel, { fontSize: labelSize }]}>{label}</Text>
     </TouchableOpacity>
   );
 });
@@ -100,9 +102,9 @@ export const BottomControls = memo<BottomControlsProps>(({
   maxDuration,
   hasVideoPremium,
 }) => {
-  useTheme(); // Theme context for potential future use
-  const iconSize = getResponsiveSize(20, 24, 28);
-  const padding = getResponsivePadding();
+  const { responsiveValue, contentPadding } = useResponsiveLayout();
+  const iconSize = responsiveValue(20, 24, 28);
+  const padding = contentPadding;
 
   if (!visible) return null;
 
@@ -112,12 +114,12 @@ export const BottomControls = memo<BottomControlsProps>(({
         // Uploading state
         <View style={styles.uploadingContainer}>
           <ActivityIndicator size="large" color="white" />
-          <Text style={styles.uploadingText}>
+          <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={styles.uploadingText}>
             {uploadProgress !== undefined 
               ? `Uploading... ${uploadProgress}%` 
               : 'Uploading your video...'}
           </Text>
-          <Text style={styles.uploadingSubtext}>
+          <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={styles.uploadingSubtext}>
             Please wait, this may take a moment
           </Text>
         </View>
@@ -171,7 +173,7 @@ export const BottomControls = memo<BottomControlsProps>(({
 
           {/* Recording hint */}
           {!isRecording && (
-            <Text style={styles.hint}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={styles.hint}>
               Tap to start recording (max {formatDuration(maxDuration || 300)})
               {!hasVideoPremium ? ' \u00B7 Upgrade for more' : ''}
             </Text>

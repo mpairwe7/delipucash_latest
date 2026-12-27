@@ -33,11 +33,12 @@ import {
   Platform,
 } from 'react-native';
 import Animated, {
-  useReducedMotion,
   FadeIn,
   FadeOut,
 } from 'react-native-reanimated';
 import * as Haptics from '@/utils/haptics';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { PurchasesPackage, PURCHASES_ERROR_CODE } from 'react-native-purchases';
 import {
   Crown,
@@ -51,6 +52,7 @@ import {
 } from 'lucide-react-native';
 
 import {
+  COMPONENT_SIZE,
   useTheme,
   SPACING,
   TYPOGRAPHY,
@@ -157,8 +159,6 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
   const [phoneNumber, setPhoneNumber] = useState('');
   const [phoneError, setPhoneError] = useState<string | null>(null);
 
-  // ── Hooks ──
-  // Always call both hooks to respect Rules of Hooks (no conditional calls)
   const surveyPremium = useSurveyPremium();
   const videoPremium = useVideoPremium();
   const premium = featureType === 'SURVEY' ? surveyPremium : videoPremium;
@@ -173,14 +173,11 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
   const lastUsedProvider = usePaymentFlowStore(selectLastUsedProvider);
   const setLastUsedDetails = usePaymentFlowStore((s) => s.setLastUsedDetails);
 
-  // Pre-fill phone from store (only when local state is empty)
   useEffect(() => {
-    if (lastUsedPhone && !phoneNumber) setPhoneNumber(lastUsedPhone);
-    if (lastUsedProvider && !selectedProvider) setSelectedProvider(lastUsedProvider);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally only run when store values change, not on local state edits
+    if (lastUsedPhone) setPhoneNumber((prev) => prev || lastUsedPhone);
+    if (lastUsedProvider) setSelectedProvider((prev) => prev ?? lastUsedProvider);
   }, [lastUsedPhone, lastUsedProvider]);
 
-  // Refs for accessibility focus
   const expandedRef = useRef<View>(null);
 
   // ── Handlers (defined before hooks that depend on them) ──
@@ -233,7 +230,7 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
 
   // ── Handlers ──
   const toggleExpand = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setIsExpanded((prev) => {
       if (prev) resetMoMoState();
       return !prev;
@@ -249,13 +246,11 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
       onSuccess: (result) => {
         setIsPurchasing(false);
         if (result.success) {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
           AccessibilityInfo.announceForAccessibility('Purchase successful!');
           setIsExpanded(false);
           onPurchaseComplete?.();
-        } else if (result.userCancelled) {
-          // Do nothing
-        } else {
+        } else if (!result.userCancelled) {
           const errorCode = (result as any).errorCode;
           if (errorCode === PURCHASES_ERROR_CODE.PAYMENT_PENDING_ERROR) {
             Alert.alert('Payment Pending', 'Your payment is being processed. You\'ll get access once it completes.');
@@ -307,11 +302,8 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
     const cleanPhone = normalizePhoneNumber(phoneNumber);
     const msisdn = toUgMsisdn(cleanPhone);
 
-    // Save details for next time
     setLastUsedDetails(cleanPhone, selectedProvider);
 
-    // Don't advance step here — useEffect above will advance to 'processing'
-    // when paymentId is set (initiation succeeded)
     momoFlow.initiate({
       phoneNumber: msisdn,
       provider: selectedProvider,
@@ -319,7 +311,6 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
     });
   }, [selectedMomoPlan, selectedProvider, phoneNumber, normalizePhoneNumber, toUgMsisdn, momoFlow, setLastUsedDetails]);
 
-  // Advance to processing step when paymentId is set (initiation succeeded)
   useEffect(() => {
     if (momoFlow.paymentId && momoStep === 'confirm') {
       setMoMoStep('processing');
@@ -329,7 +320,7 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
   // MoMo flow success
   useEffect(() => {
     if (momoFlow.status === 'SUCCESSFUL') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       AccessibilityInfo.announceForAccessibility('Payment successful!');
       const timer = setTimeout(() => {
         setIsExpanded(false);
@@ -394,7 +385,13 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
 
         {!premium.isPremium && (
           <View style={[styles.subscribePill, { backgroundColor: accent }]}>
-            <Text style={styles.subscribePillText}>Subscribe</Text>
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.button}
+              style={[styles.subscribePillText, { color: colors.primaryText }]}
+            >
+              Subscribe
+            </Text>
           </View>
         )}
 
@@ -490,7 +487,11 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
                 accessibilityLabel="Restore previous purchases"
                 style={styles.restoreBtn}
               >
-                <Text style={[styles.restoreText, { color: colors.primary }]}>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.button}
+                  style={[styles.restoreText, { color: colors.primaryAccent }]}
+                >
                   {isRestoring ? 'Restoring...' : 'Restore Purchases'}
                 </Text>
               </Pressable>
@@ -590,8 +591,18 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
                     placeholder="e.g. 0700 123 456"
                   />
                   <View style={styles.momoButtonRow}>
-                    <Pressable onPress={() => setMoMoStep('select_plan')} style={styles.backBtn}>
-                      <Text style={[styles.backBtnText, { color: colors.primary }]}>Back</Text>
+                    <Pressable
+                      onPress={() => setMoMoStep('select_plan')}
+                      accessibilityRole="button"
+                      style={styles.backBtn}
+                    >
+                      <Text
+                        allowFontScaling
+                        maxFontSizeMultiplier={FONT_SCALE.button}
+                        style={[styles.backBtnText, { color: colors.primaryAccent }]}
+                      >
+                        Back
+                      </Text>
                     </Pressable>
                     <View style={{ flex: 1 }}>
                       <PrimaryButton
@@ -606,16 +617,26 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
               {momoStep === 'confirm' && selectedPlanData && (
                 <>
                   {momoFlow.initiationError && (
-                    <Animated.View entering={FadeIn.duration(200)} style={[styles.errorBanner, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: withAlpha(colors.error, 0.3) }]}>
+                    <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(200)} style={[styles.errorBanner, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: withAlpha(colors.error, 0.3) }]}>
                       <AlertCircle size={16} color={colors.error} />
-                      <Text style={[styles.errorBannerText, { color: colors.error }]}>
+                      <Text
+                        allowFontScaling
+                        maxFontSizeMultiplier={FONT_SCALE.body}
+                        style={[styles.errorBannerText, { color: colors.error }]}
+                      >
                         {momoFlow.initiationError?.message ?? String(momoFlow.initiationError)}
                       </Text>
                     </Animated.View>
                   )}
 
                   <View style={[styles.receipt, { backgroundColor: withAlpha(colors.card, 0.8), borderColor: withAlpha(colors.border, 0.3) }]}>
-                    <Text style={[styles.receiptTitle, { color: colors.text }]}>Payment Summary</Text>
+                    <Text
+                      allowFontScaling
+                      maxFontSizeMultiplier={FONT_SCALE.label}
+                      style={[styles.receiptTitle, { color: colors.text }]}
+                    >
+                      Payment Summary
+                    </Text>
                     <ReceiptRow label="Plan" value={selectedPlanData.name} colors={colors} />
                     <ReceiptRow label="Amount" value={`UGX ${selectedPlanData.price.toLocaleString()}`} colors={colors} />
                     <ReceiptRow label="Provider" value={selectedProvider ?? ''} colors={colors} />
@@ -624,8 +645,18 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
                   </View>
 
                   <View style={styles.momoButtonRow}>
-                    <Pressable onPress={() => setMoMoStep('enter_phone')} style={styles.backBtn}>
-                      <Text style={[styles.backBtnText, { color: colors.primary }]}>Back</Text>
+                    <Pressable
+                      onPress={() => setMoMoStep('enter_phone')}
+                      accessibilityRole="button"
+                      style={styles.backBtn}
+                    >
+                      <Text
+                        allowFontScaling
+                        maxFontSizeMultiplier={FONT_SCALE.button}
+                        style={[styles.backBtnText, { color: colors.primaryAccent }]}
+                      >
+                        Back
+                      </Text>
                     </Pressable>
                     <View style={{ flex: 1 }}>
                       <PrimaryButton
@@ -661,9 +692,6 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
                     momoFlow.reset();
                     setMoMoStep('select_plan');
                   }}
-                  onContinue={() => {
-                    // handled by useEffect on momoFlow.status
-                  }}
                   onGooglePlayFallback={() => {
                     momoFlow.reset();
                     setMoMoStep('select_plan');
@@ -687,8 +715,8 @@ InlinePremiumSection.displayName = 'InlinePremiumSection';
 
 const ReceiptRow = React.memo(({ label, value, colors }: { label: string; value: string; colors: any }) => (
   <View style={styles.receiptRow}>
-    <Text style={[styles.receiptLabel, { color: colors.textMuted }]}>{label}</Text>
-    <Text style={[styles.receiptValue, { color: colors.text }]}>{value}</Text>
+    <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptLabel, { color: colors.textMuted }]}>{label}</Text>
+    <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.receiptValue, { color: colors.text }]}>{value}</Text>
   </View>
 ));
 
@@ -738,7 +766,6 @@ const styles = StyleSheet.create({
   subscribePillText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.xs,
-    color: '#FFFFFF',
   },
   billingWarning: {
     flexDirection: 'row',
@@ -783,7 +810,10 @@ const styles = StyleSheet.create({
   },
   restoreBtn: {
     alignSelf: 'center',
+    minHeight: COMPONENT_SIZE.touchTarget,
+    justifyContent: 'center',
     paddingVertical: SPACING.sm,
+    paddingHorizontal: SPACING.md,
     marginTop: SPACING.xs,
   },
   restoreText: {
@@ -841,6 +871,7 @@ const styles = StyleSheet.create({
   receiptValue: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ['tabular-nums'],
   },
   securityNote: {
     flexDirection: 'row',

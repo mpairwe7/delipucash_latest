@@ -23,10 +23,6 @@ import {
 import Animated, {
   FadeIn,
   FadeInDown,
-  useSharedValue,
-  useAnimatedStyle,
-  withRepeat,
-  withTiming,
 } from 'react-native-reanimated';
 import { StatusBar } from 'expo-status-bar';
 import { useRouter } from 'expo-router';
@@ -50,6 +46,7 @@ import {
   TutorialCard,
 } from '@/components/support';
 import { EmptyState } from '@/components/notifications';
+import { Skeleton } from '@/components/ui/Skeleton';
 import { useToast } from '@/components/ui/Toast';
 import {
   SPACING,
@@ -102,25 +99,8 @@ const TABS: { id: TabType; label: string; icon: React.ComponentType<any> }[] = [
 // Skeleton Components (matches transactions.tsx pattern)
 // ---------------------------------------------------------------------------
 
-const SkeletonPulse = memo<{ colors: ThemeColors; style?: object }>(
-  ({ colors, style }) => {
-    const opacity = useSharedValue(0.3);
-
-    React.useEffect(() => {
-      opacity.value = withRepeat(
-        withTiming(1, { duration: 800 }),
-        -1,
-        true,
-      );
-    }, [opacity]);
-
-    const animatedStyle = useAnimatedStyle(() => ({
-      opacity: opacity.value,
-      backgroundColor: colors.border,
-    }));
-
-    return <Animated.View style={[animatedStyle, style]} />;
-  },
+const SkeletonPulse = memo<{ colors?: ThemeColors; style?: object }>(
+  ({ style }) => <Skeleton style={style} />,
 );
 SkeletonPulse.displayName = 'SkeletonPulse';
 

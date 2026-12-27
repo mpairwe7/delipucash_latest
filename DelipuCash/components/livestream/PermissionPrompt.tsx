@@ -22,7 +22,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Video, Mic, Image as ImageIcon, Check, XCircle, AlertCircle, ExternalLink } from 'lucide-react-native';
 import { SPACING, TYPOGRAPHY, RADIUS, useTheme, withAlpha } from '@/utils/theme';
 import { PrimaryButton } from '@/components/PrimaryButton';
-import { getResponsiveSize } from '@/utils/video-utils';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 // ============================================================================
 // TYPES
@@ -74,22 +74,27 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
   description = 'We need permissions to access your camera, microphone, and media library to enable recording.',
 }) => {
   const { colors } = useTheme();
-  const iconSize = getResponsiveSize(50, 60, 70);
-  const titleSize = getResponsiveSize(20, 24, 28);
-  const descriptionSize = getResponsiveSize(14, 16, 18);
+  const { responsiveValue, modalMaxWidth } = useResponsiveLayout();
+  const iconSize = responsiveValue(50, 60, 70);
+  const titleSize = responsiveValue(20, 24, 28);
+  const descriptionSize = responsiveValue(14, 16, 18);
 
   if (type === 'loading') {
     return (
       <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
-        <View style={styles.container}>
+        <View style={[styles.container, { maxWidth: modalMaxWidth, alignSelf: 'center', width: '100%' }]}>
           <ActivityIndicator size="large" color={colors.primary} />
-          <Text style={[
-            styles.loadingText,
-            {
-              color: colors.textMuted,
-              fontSize: descriptionSize,
-            }
-          ]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={[
+              styles.loadingText,
+              {
+                color: colors.textMuted,
+                fontSize: descriptionSize,
+              },
+            ]}
+          >
             {loadingMessage}
           </Text>
         </View>
@@ -109,7 +114,7 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
 
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.background }]}>
-      <View style={styles.container}>
+      <View style={[styles.container, { maxWidth: modalMaxWidth, alignSelf: 'center', width: '100%' }]}>
         {/* Permission Icons */}
         <View style={styles.iconsContainer}>
           <View style={[styles.iconCircle, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
@@ -123,25 +128,31 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
           </View>
         </View>
 
-        {/* Title */}
-        <Text style={[
-          styles.title,
-          {
-            color: colors.text,
-            fontSize: titleSize,
-          }
-        ]}>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.heading}
+          style={[
+            styles.title,
+            {
+              color: colors.text,
+              fontSize: titleSize,
+            },
+          ]}
+        >
           {title}
         </Text>
 
-        {/* Description */}
-        <Text style={[
-          styles.description,
-          {
-            color: colors.textMuted,
-            fontSize: descriptionSize,
-          }
-        ]}>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
+          style={[
+            styles.description,
+            {
+              color: colors.textMuted,
+              fontSize: descriptionSize,
+            },
+          ]}
+        >
           {description}
         </Text>
 
@@ -181,10 +192,9 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
           />
         )}
 
-        {/* Open Settings fallback for permanently denied permissions */}
         {showSettingsButton && (
           <>
-            <Text style={[styles.settingsHint, { color: colors.textMuted }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.settingsHint, { color: colors.textMuted }]}>
               {someCanStillAsk
                 ? 'Some permissions were permanently denied and need to be enabled in settings.'
                 : 'Permissions were permanently denied. Please enable them in your device settings.'}
@@ -193,7 +203,7 @@ export const PermissionPrompt = memo<PermissionPromptProps>(({
               title="Open Settings"
               onPress={onOpenSettings!}
               variant="outline"
-              leftIcon={<ExternalLink size={18} color={colors.primary} />}
+              leftIcon={<ExternalLink size={18} color={colors.primaryAccent} />}
               style={showGrantButton ? { ...styles.button, ...styles.buttonSpacing } : styles.button}
             />
           </>
@@ -238,8 +248,8 @@ const PermissionItem = memo<PermissionItemProps>(({
       {icon}
     </View>
     <View style={styles.permissionText}>
-      <Text style={[styles.permissionLabel, { color: colors.text }]}>{label}</Text>
-      <Text style={[styles.permissionDesc, { color: colors.textMuted }]}>{description}</Text>
+      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.permissionLabel, { color: colors.text }]}>{label}</Text>
+      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.permissionDesc, { color: colors.textMuted }]}>{description}</Text>
     </View>
     {status && status.granted !== null && (
       <View

@@ -26,6 +26,7 @@ import {
 import * as Clipboard from "expo-clipboard";
 import * as Haptics from "expo-haptics";
 import Animated, {
+  cancelAnimation,
   FadeIn,
   FadeInDown,
   useSharedValue,
@@ -37,6 +38,7 @@ import Animated, {
   withDelay,
   ReduceMotion,
 } from "react-native-reanimated";
+import { useReducedMotion } from "@/utils/accessibility";
 import { StatusBar } from "expo-status-bar";
 import { useStatusBar } from "@/hooks/useStatusBar";
 import {
@@ -122,16 +124,24 @@ PaymentMethodCard.displayName = "PaymentMethodCard";
 
 // ── Animated success ring ───────────────────────────────────────────────────
 const SuccessPulseRing = memo<{ color: string }>(({ color }) => {
+  const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
   const opacity = useSharedValue(0.5);
 
   React.useEffect(() => {
+    if (reduceMotion) {
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
+      scale.value = 1;
+      opacity.value = 0.25;
+      return;
+    }
     scale.value = withRepeat(
       withSequence(
         withTiming(1.6, { duration: 1200, easing: Easing.out(Easing.ease) }),
         withTiming(1, { duration: 800, easing: Easing.in(Easing.ease) }),
       ),
-      3, // Repeat 3 times then stop
+      3,
       false,
     );
     opacity.value = withRepeat(
@@ -142,7 +152,11 @@ const SuccessPulseRing = memo<{ color: string }>(({ color }) => {
       3,
       false,
     );
-  }, [scale, opacity]);
+    return () => {
+      cancelAnimation(scale);
+      cancelAnimation(opacity);
+    };
+  }, [scale, opacity, reduceMotion]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],

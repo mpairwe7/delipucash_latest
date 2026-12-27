@@ -78,6 +78,7 @@ import {
   COMPONENT_SIZE,
 } from '@/utils/theme';
 import { AccessibleText } from './AccessibleText';
+import { useReducedMotion } from '@/utils/accessibility';
 
 export type OTPModalVariant = 'enable2FA' | 'disable2FA' | 'verification' | 'passwordReset';
 
@@ -159,10 +160,12 @@ export function OTPVerificationModal({
   const resendCooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSubmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const errorFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSubmittedRef = useRef(false);
   const [clipboardCode, setClipboardCode] = useState<string | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
 
+  const reduceMotion = useReducedMotion();
   // Animation values
   const shakeX = useSharedValue(0);
   const iconPulse = useSharedValue(1);
@@ -188,6 +191,10 @@ export function OTPVerificationModal({
         clearTimeout(autoSubmitTimerRef.current);
         autoSubmitTimerRef.current = null;
       }
+      if (errorFocusTimerRef.current) {
+        clearTimeout(errorFocusTimerRef.current);
+        errorFocusTimerRef.current = null;
+      }
       if (countdownRef.current) {
         clearInterval(countdownRef.current);
         countdownRef.current = null;
@@ -197,6 +204,7 @@ export function OTPVerificationModal({
         resendCooldownRef.current = null;
       }
       // Stop looping animations when modal closes
+      cancelAnimation(shakeX);
       cancelAnimation(iconPulse);
       cancelAnimation(cursorOpacity);
       cancelAnimation(spinnerRotation);
@@ -206,14 +214,50 @@ export function OTPVerificationModal({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
 
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current) {
+        clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+      if (autoSubmitTimerRef.current) {
+        clearTimeout(autoSubmitTimerRef.current);
+        autoSubmitTimerRef.current = null;
+      }
+      if (errorFocusTimerRef.current) {
+        clearTimeout(errorFocusTimerRef.current);
+        errorFocusTimerRef.current = null;
+      }
+      if (countdownRef.current) {
+        clearInterval(countdownRef.current);
+        countdownRef.current = null;
+      }
+      if (resendCooldownRef.current) {
+        clearInterval(resendCooldownRef.current);
+        resendCooldownRef.current = null;
+      }
+      cancelAnimation(shakeX);
+      cancelAnimation(iconPulse);
+      cancelAnimation(cursorOpacity);
+      cancelAnimation(spinnerRotation);
+      cancelAnimation(successScale);
+      cancelAnimation(successOpacity);
+    };
+  }, [shakeX, iconPulse, cursorOpacity, spinnerRotation, successScale, successOpacity]);
+
   // Clear code and reset auto-submit when error changes (new error = allow retry)
   useEffect(() => {
     if (error) {
       setCode('');
       autoSubmittedRef.current = false;
       triggerShake();
-      // Re-focus the hidden input so the user can immediately type again
-      setTimeout(() => hiddenInputRef.current?.focus(), 100);
+      if (errorFocusTimerRef.current) {
+        clearTimeout(errorFocusTimerRef.current);
+      }
+      errorFocusTimerRef.current = setTimeout(() => {
+        errorFocusTimerRef.current = null;
+        hiddenInputRef.current?.focus();
+      }, 100);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error]);
@@ -256,17 +300,30 @@ export function OTPVerificationModal({
     }
   }, [visible, expiresAt]);
 
-  // Focus hidden input when modal opens (after animation completes)
   useEffect(() => {
-    if (visible) {
-      // Delay focus until after modal entrance animation (300ms) — autoFocus
-      // alone is unreliable inside animated modals on both platforms.
-      focusTimerRef.current = setTimeout(() => {
-        hiddenInputRef.current?.focus();
-        focusTimerRef.current = null;
-      }, 300);
+    if (!visible) return;
+    focusTimerRef.current = setTimeout(() => {
+      hiddenInputRef.current?.focus();
+      focusTimerRef.current = null;
+    }, 300);
 
-      // Icon pulse animation
+    return () => {
+      if (focusTimerRef.current) {
+        clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+
+    if (reduceMotion) {
+      cancelAnimation(iconPulse);
+      cancelAnimation(cursorOpacity);
+      iconPulse.value = 1;
+      cursorOpacity.value = 1;
+    } else {
       iconPulse.value = withRepeat(
         withSequence(
           withTiming(1.1, { duration: 1000 }),
@@ -276,7 +333,6 @@ export function OTPVerificationModal({
         true
       );
 
-      // Cursor blink
       cursorOpacity.value = withRepeat(
         withSequence(
           withTiming(0, { duration: 500 }),
@@ -285,18 +341,13 @@ export function OTPVerificationModal({
         -1,
         true
       );
-
-      return () => {
-        if (focusTimerRef.current) {
-          clearTimeout(focusTimerRef.current);
-          focusTimerRef.current = null;
-        }
-        cancelAnimation(iconPulse);
-        cancelAnimation(cursorOpacity);
-      };
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
+
+    return () => {
+      cancelAnimation(iconPulse);
+      cancelAnimation(cursorOpacity);
+    };
+  }, [visible, reduceMotion, iconPulse, cursorOpacity]);
 
   const shakeAnimatedStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: shakeX.value }],
@@ -349,9 +400,8 @@ export function OTPVerificationModal({
     return () => subscription.remove();
   }, [visible, code]);
 
-  // Spinner rotation when verifying
   useEffect(() => {
-    if (isVerifying) {
+    if ((isVerifying || isResending) && !reduceMotion) {
       spinnerRotation.value = 0;
       spinnerRotation.value = withRepeat(
         withTiming(360, { duration: 800, easing: Easing.linear }),
@@ -362,16 +412,22 @@ export function OTPVerificationModal({
       cancelAnimation(spinnerRotation);
       spinnerRotation.value = 0;
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isVerifying]);
+    return () => {
+      cancelAnimation(spinnerRotation);
+    };
+  }, [isVerifying, isResending, reduceMotion, spinnerRotation]);
 
-  // Success animation
   useEffect(() => {
     if (verificationSucceeded) {
       setShowSuccess(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      successScale.value = withSpring(1, { damping: 12, stiffness: 180 });
-      successOpacity.value = withTiming(1, { duration: 300 });
+      if (reduceMotion) {
+        successScale.value = 1;
+        successOpacity.value = 1;
+      } else {
+        successScale.value = withSpring(1, { damping: 12, stiffness: 180 });
+        successOpacity.value = withTiming(1, { duration: 300 });
+      }
       const timer = setTimeout(() => {
         onVerificationSuccess?.();
       }, 1200);
@@ -382,10 +438,11 @@ export function OTPVerificationModal({
       successOpacity.value = 0;
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [verificationSucceeded]);
+  }, [verificationSucceeded, reduceMotion]);
 
   const triggerShake = useCallback(() => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    if (reduceMotion) return;
     shakeX.value = withSequence(
       withTiming(-10, { duration: 50 }),
       withTiming(10, { duration: 50 }),
@@ -393,8 +450,7 @@ export function OTPVerificationModal({
       withTiming(10, { duration: 50 }),
       withTiming(0, { duration: 50 })
     );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reduceMotion, shakeX]);
 
   // Handle code input change — auto-submit when full
   const handleCodeChange = useCallback((text: string) => {
@@ -491,7 +547,7 @@ export function OTPVerificationModal({
     switch (variant) {
       case 'enable2FA':
         return {
-          icon: icon ?? <Shield size={32} color={colors.primary} />,
+          icon: icon ?? <Shield size={32} color={colors.primaryAccent} />,
           iconBg: withAlpha(colors.primary, 0.1),
           defaultTitle: 'Verify Your Email',
           defaultSubtitle: `We've sent a 6-digit code to ${maskedEmail || 'your email'}. Enter it below to enable two-factor authentication.`,
@@ -512,14 +568,13 @@ export function OTPVerificationModal({
         };
       default:
         return {
-          icon: icon ?? <Shield size={32} color={colors.primary} />,
+          icon: icon ?? <Shield size={32} color={colors.primaryAccent} />,
           iconBg: withAlpha(colors.primary, 0.1),
           defaultTitle: 'Verification Required',
           defaultSubtitle: 'Enter the verification code to continue.',
         };
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [variant, maskedEmail, colors.primary, colors.warning, colors.info, icon]);
+  }, [variant, maskedEmail, colors.primary, colors.primaryAccent, colors.warning, colors.info, icon]);
 
   const isExpired = expiresAt ? Date.now() > expiresAt : false;
   const canVerify = code.length === codeLength && !isExpired && !isVerifying;
@@ -557,9 +612,6 @@ export function OTPVerificationModal({
         <Animated.View
           entering={FadeInUp.duration(300).springify().reduceMotion(ReduceMotion.System)}
           style={[styles.content, { backgroundColor: colors.card }]}
-          accessible
-          accessibilityRole="alert"
-          accessibilityLabel={title || config.defaultTitle}
         >
           {/* Close Button */}
           <TouchableOpacity
@@ -609,7 +661,7 @@ export function OTPVerificationModal({
             accessibilityRole="button"
             accessibilityLabel="Open email app to find verification code"
           >
-            <Mail size={14} color={colors.primary} />
+            <Mail size={14} color={colors.primaryAccent} />
             <AccessibleText variant="bodySmall" medium color="primary">
               Open Email App
             </AccessibleText>
@@ -631,7 +683,7 @@ export function OTPVerificationModal({
               <AccessibleText
                 variant="bodySmall"
                 medium
-                customColor={isExpired ? colors.error : colors.primary}
+                customColor={isExpired ? colors.error : colors.primaryAccent}
                 accessibilityLabel={
                   isExpired
                     ? 'Code expired. Please request a new one.'
@@ -728,7 +780,7 @@ export function OTPVerificationModal({
                 accessibilityRole="button"
                 accessibilityLabel={`Paste code ${clipboardCode}`}
               >
-                <ClipboardPaste size={14} color={colors.primary} />
+                <ClipboardPaste size={14} color={colors.primaryAccent} />
                 <AccessibleText variant="bodySmall" medium color="primary">
                   Paste {clipboardCode}
                 </AccessibleText>
@@ -777,9 +829,15 @@ export function OTPVerificationModal({
               accessibilityState={{ disabled: !canVerify }}
             >
               {isVerifying ? (
-                <Animated.View style={spinnerAnimatedStyle}>
-                  <RefreshCw size={18} color="#FFF" strokeWidth={2.5} />
-                </Animated.View>
+                reduceMotion ? (
+                  <AccessibleText variant="button" customColor="#FFF">
+                    Verifying...
+                  </AccessibleText>
+                ) : (
+                  <Animated.View style={spinnerAnimatedStyle}>
+                    <RefreshCw size={18} color="#FFF" strokeWidth={2.5} />
+                  </Animated.View>
+                )
               ) : (
                 <AccessibleText variant="button" customColor="#FFF">
                   Verify
@@ -803,9 +861,15 @@ export function OTPVerificationModal({
               accessibilityState={{ disabled: !canResend }}
             >
               {isResending ? (
-                <Animated.View style={spinnerAnimatedStyle}>
-                  <RefreshCw size={14} color={colors.primary} strokeWidth={2.5} />
-                </Animated.View>
+                reduceMotion ? (
+                  <AccessibleText variant="bodySmall" medium color="primary">
+                    Resending...
+                  </AccessibleText>
+                ) : (
+                  <Animated.View style={spinnerAnimatedStyle}>
+                    <RefreshCw size={14} color={colors.primaryAccent} strokeWidth={2.5} />
+                  </Animated.View>
+                )
               ) : resendCooldown > 0 ? (
                 <AccessibleText
                   variant="bodySmall"
@@ -817,7 +881,7 @@ export function OTPVerificationModal({
                 </AccessibleText>
               ) : (
                 <View style={styles.resendContent}>
-                  <RefreshCw size={14} color={colors.primary} />
+                  <RefreshCw size={14} color={colors.primaryAccent} />
                   <AccessibleText variant="bodySmall" medium color="primary">
                     Resend Code
                   </AccessibleText>
@@ -980,9 +1044,11 @@ const styles = StyleSheet.create({
   openEmailPill: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: SPACING.xs,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.xl,
     borderWidth: 1,
     marginBottom: SPACING.md,
@@ -990,9 +1056,11 @@ const styles = StyleSheet.create({
   pastePill: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: SPACING.xs,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.xl,
     alignSelf: 'center',
     marginBottom: SPACING.md,

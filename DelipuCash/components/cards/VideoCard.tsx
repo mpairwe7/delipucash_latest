@@ -1,17 +1,3 @@
-/**
- * VideoCard Component
- * Displays video thumbnail with engagement metrics
- * Features smooth animations and modern UI design
- *
- * @example
- * ```tsx
- * <VideoCard
- *   video={videoData}
- *   onPress={() => router.push(`/video/${video.id}`)}
- * />
- * ```
- */
-
 import React, { useCallback, useState, useEffect, memo } from "react";
 import {
   View,
@@ -39,6 +25,7 @@ import {
   MessageCircle,
 } from "lucide-react-native";
 import {
+  ANIMATION,
   useTheme,
   SPACING,
   TYPOGRAPHY,
@@ -46,35 +33,25 @@ import {
   SHADOWS,
   withAlpha,
 } from "@/utils/theme";
+import { useReducedMotion } from "@/utils/accessibility";
+import { FONT_SCALE } from "@/hooks/useResponsiveLayout";
 import { Video } from "@/types";
 import { getBestThumbnailUrl, getPlaceholderImage } from "@/utils/thumbnail-utils";
 import { triggerHaptic } from '@/utils/quiz-utils';
 
-// Create AnimatedPressable
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 export interface VideoCardProps {
-  /** Video data object */
   video: Video;
-  /** Press handler */
   onPress?: () => void;
-  /** Custom container style */
   style?: StyleProp<ViewStyle>;
-  /** Card variant: default, compact, or horizontal */
   variant?: "default" | "compact" | "horizontal";
-  /** Show bookmark status */
   showBookmark?: boolean;
   /** Animation delay for staggered entrance */
   index?: number;
-  /** Test ID for testing */
   testID?: string;
 }
 
-/**
- * Format view count for display
- * @param views - Raw view count
- * @returns Formatted string (e.g., "1.2K", "3.5M")
- */
 const formatViews = (views: number): string => {
   if (views >= 1000000) {
     return `${(views / 1000000).toFixed(1)}M`;
@@ -85,22 +62,10 @@ const formatViews = (views: number): string => {
   return views.toString();
 };
 
-/**
- * Format duration in seconds to mm:ss
- */
 const formatDuration = (seconds: number = 0): string => {
   const mins = Math.floor(seconds / 60);
   const secs = seconds % 60;
   return `${mins}:${secs.toString().padStart(2, "0")}`;
-};
-
-/**
- * Spring animation config for press feedback
- */
-const SPRING_CONFIG = {
-  damping: 15,
-  stiffness: 150,
-  mass: 0.5,
 };
 
 function VideoCardComponent({
@@ -113,62 +78,68 @@ function VideoCardComponent({
   testID,
 }: VideoCardProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
-  // Thumbnail state with fallback handling
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(video.thumbnail || null);
   const [isLoadingThumbnail, setIsLoadingThumbnail] = useState(false);
 
-  // Load best available thumbnail
   useEffect(() => {
+    let cancelled = false;
+
     const loadThumbnail = async () => {
-      // Use existing thumbnail if available
       if (video.thumbnail) {
-        setThumbnailUrl(video.thumbnail);
+        if (!cancelled) setThumbnailUrl(video.thumbnail);
         return;
       }
 
-      // Try to generate thumbnail from video URL
       if (video.videoUrl) {
-        setIsLoadingThumbnail(true);
+        if (!cancelled) setIsLoadingThumbnail(true);
         try {
           const generated = await getBestThumbnailUrl({
             thumbnailUrl: video.thumbnail,
             videoUrl: video.videoUrl,
           });
-          setThumbnailUrl(generated || getPlaceholderImage('video'));
+          if (!cancelled) setThumbnailUrl(generated || getPlaceholderImage('video'));
         } catch (error) {
           console.error('[VideoCard] Failed to generate thumbnail:', error);
-          setThumbnailUrl(getPlaceholderImage('video'));
+          if (!cancelled) setThumbnailUrl(getPlaceholderImage('video'));
         } finally {
-          setIsLoadingThumbnail(false);
+          if (!cancelled) setIsLoadingThumbnail(false);
         }
-      } else {
-        // Use placeholder if no video URL
+      } else if (!cancelled) {
         setThumbnailUrl(getPlaceholderImage('video'));
       }
     };
 
     loadThumbnail();
+    return () => {
+      cancelled = true;
+    };
   }, [video.thumbnail, video.videoUrl]);
 
-  // Animation values
   const scale = useSharedValue(1);
   const pressed = useSharedValue(0);
 
-  // Determine if video is live
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+      pressed.value = 0;
+    }
+  }, [reduceMotion, scale, pressed]);
+
   const isLive = video.videoUrl?.includes(".m3u8") || video.videoUrl?.includes("live");
 
-  // Press handlers
   const handlePressIn = useCallback(() => {
     triggerHaptic('light');
-    scale.value = withSpring(0.97, SPRING_CONFIG);
-    pressed.value = withSpring(1, SPRING_CONFIG);
-  }, [scale, pressed]);
+    if (reduceMotion) return;
+    scale.value = withSpring(0.97, ANIMATION.spring.snappy);
+    pressed.value = withSpring(1, ANIMATION.spring.snappy);
+  }, [scale, pressed, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, SPRING_CONFIG);
-    pressed.value = withSpring(0, SPRING_CONFIG);
-  }, [scale, pressed]);
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
+    pressed.value = reduceMotion ? 0 : withSpring(0, ANIMATION.spring.snappy);
+  }, [scale, pressed, reduceMotion]);
 
   // Animated styles
   const animatedCardStyle = useAnimatedStyle(() => ({
@@ -195,7 +166,7 @@ function VideoCardComponent({
   // Horizontal variant
   if (variant === "horizontal") {
     return (
-      <Animated.View entering={FadeIn.delay(index * 50).duration(300)}>
+      <Animated.View entering={reduceMotion ? undefined : FadeIn.delay(index * 50).duration(300)}>
         <AnimatedPressable
           onPress={onPress}
           onPressIn={handlePressIn}
@@ -240,6 +211,8 @@ function VideoCardComponent({
           {/* Info */}
           <View style={styles.horizontalInfo}>
             <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
               style={[styles.horizontalTitle, { color: colors.text }]}
               numberOfLines={2}
             >
@@ -248,13 +221,13 @@ function VideoCardComponent({
             <View style={styles.horizontalMeta}>
               <View style={styles.metaItem}>
                 <Eye size={12} color={colors.textMuted} strokeWidth={1.5} />
-                <Text style={[styles.metaText, { color: colors.textMuted }]}>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.metaText, { color: colors.textMuted }]}>
                   {formatViews(video.views)}
                 </Text>
               </View>
               <View style={styles.metaItem}>
                 <Heart size={12} color={colors.textMuted} strokeWidth={1.5} />
-                <Text style={[styles.metaText, { color: colors.textMuted }]}>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.metaText, { color: colors.textMuted }]}>
                   {formatViews(video.likes)}
                 </Text>
               </View>
@@ -267,7 +240,7 @@ function VideoCardComponent({
 
   // Default and compact variants
   return (
-    <Animated.View entering={FadeIn.delay(index * 50).duration(300)}>
+    <Animated.View entering={reduceMotion ? undefined : FadeIn.delay(index * 50).duration(300)}>
       <AnimatedPressable
         onPress={onPress}
         onPressIn={handlePressIn}
@@ -312,8 +285,7 @@ function VideoCardComponent({
               </View>
             )}
 
-            {/* Duration Badge */}
-            {!isLive && (
+            {!isLive && video.duration != null && video.duration > 0 && (
               <View
                 style={[
                   styles.durationBadge,
@@ -321,11 +293,10 @@ function VideoCardComponent({
                 ]}
               >
                 <Clock size={10} color="#FFFFFF" strokeWidth={2} />
-                <Text style={styles.durationText}>{formatDuration(180)}</Text>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={styles.durationText}>{formatDuration(video.duration)}</Text>
               </View>
             )}
 
-            {/* Bookmark Badge */}
             {showBookmark && video.isBookmarked && (
               <View
                 style={[
@@ -333,7 +304,7 @@ function VideoCardComponent({
                   { backgroundColor: withAlpha(colors.warning, 0.9) },
                 ]}
               >
-                <Bookmark size={14} color="#FFFFFF" fill="#FFFFFF" />
+                <Bookmark size={14} color={colors.onWarning} fill={colors.onWarning} />
               </View>
             )}
           </ImageBackground>
@@ -343,6 +314,8 @@ function VideoCardComponent({
         {/* Title & Meta */}
         <View style={styles.infoContainer}>
           <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.label}
             style={[
               styles.title,
               variant === "compact" && styles.titleCompact,
@@ -357,19 +330,19 @@ function VideoCardComponent({
           <View style={styles.metaRow}>
             <View style={styles.metaItem}>
               <Eye size={14} color={colors.textMuted} strokeWidth={1.5} />
-              <Text style={[styles.metaText, { color: colors.textMuted }]}>
+              <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.metaText, { color: colors.textMuted }]}>
                 {formatViews(video.views)}
               </Text>
             </View>
             <View style={styles.metaItem}>
               <Heart size={14} color={colors.error} strokeWidth={1.5} />
-              <Text style={[styles.metaText, { color: colors.textMuted }]}>
+              <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.metaText, { color: colors.textMuted }]}>
                 {formatViews(video.likes)}
               </Text>
             </View>
             <View style={styles.metaItem}>
               <MessageCircle size={14} color={colors.info} strokeWidth={1.5} />
-              <Text style={[styles.metaText, { color: colors.textMuted }]}>
+              <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.metaText, { color: colors.textMuted }]}>
                 {formatViews(video.commentsCount)}
               </Text>
             </View>
@@ -438,7 +411,7 @@ const styles = StyleSheet.create({
     left: SPACING.sm,
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#EF4444",
+    backgroundColor: "#DC2626",
     paddingHorizontal: SPACING.sm,
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.sm,
@@ -471,6 +444,7 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.xs,
     color: "#FFFFFF",
+    fontVariant: ["tabular-nums"],
   },
   bookmarkBadge: {
     position: "absolute",
@@ -504,6 +478,7 @@ const styles = StyleSheet.create({
   metaText: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ["tabular-nums"],
   },
   // Horizontal variant styles
   horizontalContainer: {

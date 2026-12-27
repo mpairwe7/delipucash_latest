@@ -54,10 +54,6 @@ import * as Haptics from "@/utils/haptics";
 import Animated, {
   FadeIn,
   FadeInDown,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
 } from "react-native-reanimated";
 import BottomSheet, {
   BottomSheetView,
@@ -68,6 +64,7 @@ import { formatDistanceToNow } from "date-fns";
 
 import { useStatusBar } from "@/hooks/useStatusBar";
 import { ThemeColors, withAlpha } from "@/utils/theme";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { usePushNotifications } from "@/utils/usePushNotifications";
 import {
   useFlatNotifications,
@@ -240,21 +237,8 @@ function formatTimeAgo(dateStr: string): string {
 // Skeleton Components
 // ---------------------------------------------------------------------------
 
-const SkeletonPulse = memo<{ colors: ThemeColors; style?: object }>(
-  ({ colors, style }) => {
-    const opacity = useSharedValue(0.3);
-
-    React.useEffect(() => {
-      opacity.value = withRepeat(withTiming(1, { duration: 800 }), -1, true);
-    }, [opacity]);
-
-    const animatedStyle = useAnimatedStyle(() => ({
-      opacity: opacity.value,
-      backgroundColor: colors.border,
-    }));
-
-    return <Animated.View style={[animatedStyle, style]} />;
-  },
+const SkeletonPulse = memo<{ colors?: ThemeColors; style?: object }>(
+  ({ style }) => <Skeleton style={style} />,
 );
 SkeletonPulse.displayName = "SkeletonPulse";
 

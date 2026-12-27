@@ -38,7 +38,7 @@ import {
   StyleSheet,
   Pressable,
   ActivityIndicator,
-  Dimensions,
+  useWindowDimensions,
   Linking,
 } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
@@ -102,7 +102,6 @@ import { recordView } from '@/services/viewTracker';
 // CONSTANTS
 // ============================================================================
 
-const { width: SCREEN_WIDTH } = Dimensions.get('window');
 const DOUBLE_TAP_DELAY = 300;
 const LONG_PRESS_DURATION = 500;
 const SEEK_AMOUNT = 10; // seconds
@@ -242,6 +241,7 @@ const SeekIndicator = memo(({
   side: 'left' | 'right'; 
   amount: number;
 }) => {
+  const { width: screenWidth } = useWindowDimensions();
   if (!visible) return null;
 
   // Use wrapper View for layout animation to avoid transform conflict
@@ -249,7 +249,9 @@ const SeekIndicator = memo(({
     <Animated.View
       style={[
         styles.seekIndicator,
-        side === 'left' ? styles.seekIndicatorLeft : styles.seekIndicatorRight,
+        side === 'left'
+          ? { left: screenWidth * 0.15 }
+          : { right: screenWidth * 0.15 },
       ]}
       entering={FadeIn.duration(150)}
       exiting={FadeOut.duration(200)}
@@ -301,6 +303,12 @@ const VideoProgressBar = memo(({
   onScrubEnd?: () => void;
 }) => {
   const { colors } = useTheme();
+  const { width: screenWidth } = useWindowDimensions();
+  const screenWidthSV = useSharedValue(Math.max(1, screenWidth));
+
+  useEffect(() => {
+    screenWidthSV.value = Math.max(1, screenWidth);
+  }, [screenWidth, screenWidthSV]);
 
   // Shared values for smooth UI-thread animations
   const scrubProgress = useSharedValue(0);
@@ -379,7 +387,7 @@ const VideoProgressBar = memo(({
           fineScrubLevel.value = 0;
           beginTranslationX.value = 0;
 
-          const pct = Math.max(0, Math.min(100, (e.x / SCREEN_WIDTH) * 100));
+          const pct = Math.max(0, Math.min(100, (e.x / screenWidthSV.value) * 100));
           beginPct.value = pct;
           scrubProgress.value = pct;
 
@@ -422,7 +430,7 @@ const VideoProgressBar = memo(({
 
           // Apply sensitivity-scaled delta from last rebase point
           const delta = e.translationX - beginTranslationX.value;
-          const scaledDelta = (delta / SCREEN_WIDTH) * 100 * sensitivity;
+          const scaledDelta = (delta / screenWidthSV.value) * 100 * sensitivity;
           const pct = Math.max(0, Math.min(100, beginPct.value + scaledDelta));
           scrubProgress.value = pct;
           runOnJS(updateDisplayTime)(pct);
@@ -455,7 +463,7 @@ const VideoProgressBar = memo(({
         }),
     [duration, beginScrub, completeScrub, cleanupScrub, updateDisplayTime, updateScrubSpeed,
      isScrubbing, scrubProgress, barHeight, thumbScale, tooltipOpacity, glowOpacity,
-     wasActivated, beginPct, beginTranslationX, initialTouchY, fineScrubLevel]
+     wasActivated, beginPct, beginTranslationX, initialTouchY, fineScrubLevel, screenWidthSV]
   );
 
   // Animated styles
@@ -572,6 +580,7 @@ function VideoFeedItemComponent({
   testID,
 }: VideoFeedItemProps): React.ReactElement {
   const { colors } = useTheme();
+  const { width: screenWidth } = useWindowDimensions();
 
   // Use stable action refs from store - avoids subscribing to state changes
   // Actions are stable functions that never change, so getState() is safe
@@ -626,6 +635,7 @@ function VideoFeedItemComponent({
   // Guards play/pause when a UI button (mute, like, etc.) was tapped inside the gesture area
   const buttonTappedRef = useRef(false);
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const thumbnailFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accumulatedSeekRef = useRef(0);
   const isMountedRef = useRef(true);
   // Playback recovery refs
@@ -723,6 +733,10 @@ function VideoFeedItemComponent({
     const timeouts = pendingTimeoutsRef.current;
     return () => {
       isMountedRef.current = false;
+      if (thumbnailFadeTimerRef.current) {
+        clearTimeout(thumbnailFadeTimerRef.current);
+        thumbnailFadeTimerRef.current = null;
+      }
       timeouts.forEach((id) => clearTimeout(id));
       timeouts.clear();
     };
@@ -772,7 +786,6 @@ function VideoFeedItemComponent({
   // EFFECTS
   // ============================================================================
 
-  // Load thumbnail
   useEffect(() => {
     const loadThumbnail = async () => {
       if (!video.thumbnail && video.videoUrl) {
@@ -780,7 +793,9 @@ function VideoFeedItemComponent({
           thumbnailUrl: video.thumbnail,
           videoUrl: video.videoUrl,
         });
-        setThumbnailUrl(generated || getPlaceholderImage('video'));
+        if (isMountedRef.current) {
+          setThumbnailUrl(generated || getPlaceholderImage('video'));
+        }
       }
     };
     loadThumbnail();
@@ -820,15 +835,22 @@ function VideoFeedItemComponent({
           setPlayerStatus('playing');
         }
 
-        // Fade out thumbnail after short delay
-        setTimeout(() => {
-          if (isMountedRef.current) {
+        if (thumbnailFadeTimerRef.current) {
+          clearTimeout(thumbnailFadeTimerRef.current);
+        }
+        thumbnailFadeTimerRef.current = setTimeout(() => {
+          thumbnailFadeTimerRef.current = null;
+          if (isMountedRef.current && isActiveRef.current) {
             thumbnailOpacity.value = withTiming(0, { duration: 300 });
             setShowThumbnail(false);
           }
         }, 200);
       }
     } else {
+      if (thumbnailFadeTimerRef.current) {
+        clearTimeout(thumbnailFadeTimerRef.current);
+        thumbnailFadeTimerRef.current = null;
+      }
       // Telemetry: track skip (if < 3s watched) and dwell time
       const t = telemetryRef.current;
       if (t.viewportEnterTime > 0) {
@@ -1246,7 +1268,7 @@ function VideoFeedItemComponent({
     const timeSinceLastTap = now - lastTapRef.current;
 
     if (timeSinceLastTap < DOUBLE_TAP_DELAY) {
-      const screenThird = SCREEN_WIDTH / 3;
+      const screenThird = screenWidth / 3;
 
       if (x < screenThird) {
         handleDoubleTapSeek('left');
@@ -1258,7 +1280,7 @@ function VideoFeedItemComponent({
     }
 
     lastTapRef.current = now;
-  }, [handleDoubleTapSeek, handleDoubleTapLike]);
+  }, [handleDoubleTapSeek, handleDoubleTapLike, screenWidth]);
 
   const handleTapEnd = useCallback(() => {
     scheduleTimeout(() => {
@@ -1304,7 +1326,10 @@ function VideoFeedItemComponent({
     [handleLongPress, scale]
   );
 
-  const composedGesture = Gesture.Exclusive(longPressGesture, tapGesture);
+  const composedGesture = useMemo(
+    () => Gesture.Exclusive(longPressGesture, tapGesture),
+    [longPressGesture, tapGesture],
+  );
 
   // ============================================================================
   // ANIMATED STYLES
@@ -1348,7 +1373,7 @@ function VideoFeedItemComponent({
       <GestureDetector gesture={composedGesture}>
         <Animated.View
           testID={testID}
-          style={[styles.container, { height: itemHeight }, containerStyle]}
+          style={[styles.container, { width: screenWidth, height: itemHeight }, containerStyle]}
           accessible
           accessibilityRole="button"
           accessibilityLabel={`Video ${index + 1}: ${video.title || 'Untitled'}. ${formatViews(video.views || 0)} views. ${isLiked ? 'Liked' : 'Not liked'}. Double tap center to like, tap to play or pause.`}
@@ -1692,7 +1717,6 @@ function VideoFeedItemComponent({
 
 const styles = StyleSheet.create({
   container: {
-    width: SCREEN_WIDTH,
     backgroundColor: '#000000',
     position: 'relative',
   },
@@ -1769,7 +1793,7 @@ const styles = StyleSheet.create({
     left: SPACING.md,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#EF4444',
+    backgroundColor: '#DC2626',
     paddingHorizontal: SPACING.sm,
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.sm,
@@ -2075,12 +2099,6 @@ const styles = StyleSheet.create({
     marginTop: -30,
     zIndex: 50,
   },
-  seekIndicatorLeft: {
-    left: SCREEN_WIDTH * 0.15,
-  },
-  seekIndicatorRight: {
-    right: SCREEN_WIDTH * 0.15,
-  },
   seekBubble: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -2119,6 +2137,13 @@ function arePropsEqual(
 ): boolean {
   return (
     prevProps.video.id === nextProps.video.id &&
+    prevProps.video.videoUrl === nextProps.video.videoUrl &&
+    prevProps.video.thumbnail === nextProps.video.thumbnail &&
+    prevProps.video.duration === nextProps.video.duration &&
+    prevProps.video.views === nextProps.video.views &&
+    prevProps.video.title === nextProps.video.title &&
+    prevProps.video.isLive === nextProps.video.isLive &&
+    prevProps.video.isSponsored === nextProps.video.isSponsored &&
     prevProps.video.likes === nextProps.video.likes &&
     prevProps.video.commentsCount === nextProps.video.commentsCount &&
     prevProps.video.user?.avatar === nextProps.video.user?.avatar &&

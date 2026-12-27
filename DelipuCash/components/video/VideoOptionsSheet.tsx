@@ -18,7 +18,6 @@ import {
   Text,
   StyleSheet,
   Pressable,
-  Dimensions,
 } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -64,7 +63,6 @@ export interface VideoOptionsSheetProps {
 // CONSTANTS
 // ============================================================================
 
-const { height: SCREEN_HEIGHT } = Dimensions.get('window');
 const SHEET_HEIGHT = 340;
 
 // ============================================================================
