@@ -35,8 +35,10 @@ export default function VerifyLoginScreen(): React.ReactElement {
   const { colors, statusBarStyle } = useTheme();
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
-  const verifyMutation = useVerifyMagicLinkMutation();
+  const { mutate: verifyMagicLink } = useVerifyMagicLinkMutation();
   const hasAttempted = useRef(false);
+  const isMountedRef = useRef(true);
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
   const [errorMessage, setErrorMessage] = useState('');
 
@@ -68,6 +70,17 @@ export default function VerifyLoginScreen(): React.ReactElement {
     };
   }, [reduceMotion, spinnerRotation]);
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (navTimerRef.current) {
+        clearTimeout(navTimerRef.current);
+        navTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Verify on mount
   useEffect(() => {
     if (hasAttempted.current) return;
@@ -79,17 +92,22 @@ export default function VerifyLoginScreen(): React.ReactElement {
       return;
     }
 
-    verifyMutation.mutate(
+    verifyMagicLink(
       { email: decodeURIComponent(email), token: decodeURIComponent(token) },
       {
         onSuccess: async () => {
+          if (!isMountedRef.current) return;
           setStatus('success');
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           successScale.value = withSpring(1, { damping: 12, stiffness: 180 });
 
           // Navigate after brief success animation
           const hasOnboarded = await AsyncStorage.getItem('hasCompletedOnboarding');
-          setTimeout(() => {
+          if (!isMountedRef.current) return;
+          if (navTimerRef.current) clearTimeout(navTimerRef.current);
+          navTimerRef.current = setTimeout(() => {
+            navTimerRef.current = null;
+            if (!isMountedRef.current) return;
             if (!hasOnboarded) {
               AsyncStorage.setItem('hasCompletedOnboarding', 'true');
               router.replace('/welcome');
@@ -99,14 +117,14 @@ export default function VerifyLoginScreen(): React.ReactElement {
           }, 1200);
         },
         onError: (err) => {
+          if (!isMountedRef.current) return;
           setStatus('error');
           setErrorMessage(err.message || 'Link expired or invalid. Please try again.');
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
         },
       }
     );
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, email]);
+  }, [token, email, verifyMagicLink, successScale]);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background, paddingTop: insets.top }]}>

@@ -12,7 +12,7 @@
  * @module app/video-subscription
  */
 
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -36,6 +36,16 @@ import { useVideoPremium } from '@/services/purchasesHooks';
 export default function VideoSubscriptionScreen() {
   const { colors, isDark } = useTheme();
   const premiumRef = useRef<InlinePremiumSectionRef>(null);
+  const navBackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (navBackTimerRef.current) {
+        clearTimeout(navBackTimerRef.current);
+        navBackTimerRef.current = null;
+      }
+    };
+  }, []);
   const { isPremium, source, remainingDays } = useVideoPremium();
 
   return (
@@ -97,8 +107,11 @@ export default function VideoSubscriptionScreen() {
           ]}
           onPurchaseComplete={() => {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            // Navigate back after a brief delay to show success state
-            setTimeout(() => router.back(), 1200);
+            if (navBackTimerRef.current) clearTimeout(navBackTimerRef.current);
+            navBackTimerRef.current = setTimeout(() => {
+              navBackTimerRef.current = null;
+              router.back();
+            }, 1200);
           }}
         />
       </ScrollView>

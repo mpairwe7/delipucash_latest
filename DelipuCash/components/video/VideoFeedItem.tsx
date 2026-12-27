@@ -607,17 +607,11 @@ function VideoFeedItemComponent({
   // ============================================================================
 
   const [isPlaying, setIsPlaying] = useState(false);
-  // showThumbnail tracks logical state while thumbnailOpacity handles animation
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [showThumbnail, setShowThumbnail] = useState(true);
   const [showControls, setShowControls] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [duration, setDuration] = useState(video.duration || 0);
   const [currentTime, setCurrentTime] = useState(0);
-  // bufferProgress - tracked for future buffer indicator implementation
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [bufferProgress, _setBufferProgress] = useState(0);
   const [thumbnailUrl, setThumbnailUrl] = useState(video.thumbnail);
   
   // Heart burst state
@@ -662,7 +656,6 @@ function VideoFeedItemComponent({
   // Animation values
   const scale = useSharedValue(1);
   const thumbnailOpacity = useSharedValue(1);
-  const controlsOpacity = useSharedValue(0);
   const likeScale = useSharedValue(1);
   const bookmarkScale = useSharedValue(1);
   const playButtonScale = useSharedValue(1);
@@ -856,7 +849,6 @@ function VideoFeedItemComponent({
           thumbnailFadeTimerRef.current = null;
           if (isMountedRef.current && isActiveRef.current) {
             thumbnailOpacity.value = withTiming(0, { duration: 300 });
-            setShowThumbnail(false);
           }
         }, 200);
       }
@@ -885,7 +877,6 @@ function VideoFeedItemComponent({
 
       // Show thumbnail again
       thumbnailOpacity.value = withTiming(1, { duration: 200 });
-      setShowThumbnail(true);
     }
   }, [isActive, player, videoSource, video.id, thumbnailOpacity, setPlayerStatus, safePlayerCall, isDataSaver]);
 
@@ -1122,7 +1113,6 @@ function VideoFeedItemComponent({
     if (showControls && isPlaying) {
       controlsTimeoutRef.current = setTimeout(() => {
         setShowControls(false);
-        controlsOpacity.value = withTiming(0, { duration: 200 });
       }, CONTROLS_HIDE_DELAY);
     }
     return () => {
@@ -1130,7 +1120,7 @@ function VideoFeedItemComponent({
         clearTimeout(controlsTimeoutRef.current);
       }
     };
-  }, [showControls, isPlaying, controlsOpacity]);
+  }, [showControls, isPlaying]);
 
   // ============================================================================
   // HANDLERS
@@ -1191,8 +1181,7 @@ function VideoFeedItemComponent({
 
     // Show controls
     setShowControls(true);
-    controlsOpacity.value = withTiming(1, { duration: 200 });
-  }, [player, isPlaying, playButtonScale, controlsOpacity, safePlayerCall]);
+  }, [player, isPlaying, playButtonScale, safePlayerCall]);
 
   const handleDoubleTapLike = useCallback((x: number, y: number) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
@@ -1356,12 +1345,6 @@ function VideoFeedItemComponent({
 
   const thumbnailStyle = useAnimatedStyle(() => ({
     opacity: thumbnailOpacity.value,
-  }));
-
-  // Controls overlay animation (available for future overlay implementation)
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const controlsStyle = useAnimatedStyle(() => ({
-    opacity: controlsOpacity.value,
   }));
 
   const likeButtonStyle = useAnimatedStyle(() => ({
@@ -1705,7 +1688,7 @@ function VideoFeedItemComponent({
           {/* Interactive Progress Bar + Duration */}
           <VideoProgressBar
             progress={progress}
-            bufferProgress={bufferProgress}
+            bufferProgress={0}
             duration={duration}
             currentTime={currentTime}
             isVisible={isActive}

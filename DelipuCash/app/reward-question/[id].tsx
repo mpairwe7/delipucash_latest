@@ -201,7 +201,22 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
   const [textAnswer, setTextAnswer] = useState('');
   const [isOptimisticLocked, setIsOptimisticLocked] = useState(false);
   const submitGuardRef = useRef(false);
+  const submitGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { showToast } = useToast();
+
+  useEffect(() => {
+    return () => {
+      if (submitGuardTimerRef.current) {
+        clearTimeout(submitGuardTimerRef.current);
+        submitGuardTimerRef.current = null;
+      }
+      if (transitionTimerRef.current) {
+        clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // M10: Grouped state to reduce cascading re-renders
   const [quickRedeem, setQuickRedeem] = useState<{ provider?: 'MTN' | 'AIRTEL'; phone?: string; type?: 'CASH' | 'AIRTIME' }>({});
@@ -434,11 +449,9 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     }));
   }, [question?.options, isTextInput]);
 
-  const spotsLeft = useMemo(() => {
-    if (!question) return 0;
-    return Math.max(question.maxWinners - question.winnersCount, 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [question?.maxWinners, question?.winnersCount]);
+  const spotsLeft = question
+    ? Math.max(question.maxWinners - question.winnersCount, 0)
+    : 0;
 
   const isClosed = useMemo(
     () =>
@@ -508,6 +521,14 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     endSession,
   ]);
 
+  const scheduleTransitionToNext = useCallback(() => {
+    if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current);
+    transitionTimerRef.current = setTimeout(() => {
+      transitionTimerRef.current = null;
+      handleTransitionToNext();
+    }, 300);
+  }, [handleTransitionToNext]);
+
   const handleSelectOption = useCallback(
     (optionKey: string) => {
       if (isClosed || hasAlreadyAttempted) return;
@@ -569,7 +590,11 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     // Prevent double-tap submissions
     if (submitGuardRef.current || isOptimisticLocked) return;
     submitGuardRef.current = true;
-    setTimeout(() => { submitGuardRef.current = false; }, 2000);
+    if (submitGuardTimerRef.current) clearTimeout(submitGuardTimerRef.current);
+    submitGuardTimerRef.current = setTimeout(() => {
+      submitGuardTimerRef.current = null;
+      submitGuardRef.current = false;
+    }, 2000);
     setIsOptimisticLocked(true);
 
     triggerHaptic("medium");
@@ -636,8 +661,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
                   unansweredQuestions.length > 0
                     ? "Next Question"
                     : "View Summary",
-                onAction: () =>
-                  setTimeout(() => handleTransitionToNext(), 300),
+                onAction: scheduleTransitionToNext,
               });
             } else {
               showToast({
@@ -647,8 +671,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
                   unansweredQuestions.length > 0
                     ? "Next Question"
                     : "View Summary",
-                onAction: () =>
-                  setTimeout(() => handleTransitionToNext(), 300),
+                onAction: scheduleTransitionToNext,
               });
             }
           } else if (payload.isExpired || payload.isCompleted) {
@@ -661,8 +684,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
                 unansweredQuestions.length > 0
                   ? "Try Another"
                   : "View Summary",
-              onAction: () =>
-                setTimeout(() => handleTransitionToNext(), 300),
+              onAction: scheduleTransitionToNext,
             });
           } else {
             triggerHaptic("error");
@@ -673,8 +695,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
                 unansweredQuestions.length > 0
                   ? "Next Question"
                   : "View Summary",
-              onAction: () =>
-                setTimeout(() => handleTransitionToNext(), 300),
+              onAction: scheduleTransitionToNext,
             });
           }
         },
@@ -741,6 +762,7 @@ export default function RewardQuestionAnswerScreen(): React.ReactElement {
     updateSessionSummary,
     unansweredQuestions,
     handleTransitionToNext,
+    scheduleTransitionToNext,
     showToast,
     user,
     recordAdQuestionAnswered,

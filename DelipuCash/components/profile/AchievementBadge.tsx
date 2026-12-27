@@ -152,8 +152,7 @@ export function AchievementBadge({
       // Shine effect
       shine.value = withTiming(1, { duration: 1000 });
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isUnlocked, animate]);
+  }, [isUnlocked, animate, scale, shine]);
 
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],

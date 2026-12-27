@@ -305,30 +305,29 @@ export const ConversationalBuilder: React.FC<ConversationalBuilderProps> = ({
       addQuestion: s.addQuestion,
       removeQuestion: s.removeQuestion,
       updateQuestion: s.updateQuestion,
-      loadQuestions: s.loadQuestions,
-      setSurveyTitle: s.setSurveyTitle,
       checkBadges: s.checkBadges,
     })),
   );
 
+  const hasLoadedInitialRef = useRef(false);
   // Load initial questions into store on mount (if provided and store is empty/default)
   useEffect(() => {
+    if (hasLoadedInitialRef.current) return;
     if (initialQuestions && initialQuestions.length > 0) {
+      hasLoadedInitialRef.current = true;
       const currentQuestions = useSurveyBuilderStore.getState().questions;
       // Only load if the store has the default single empty question
       if (currentQuestions.length === 1 && !currentQuestions[0].text) {
-        storeActions.loadQuestions(initialQuestions);
+        useSurveyBuilderStore.getState().loadQuestions(initialQuestions);
       }
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [initialQuestions]);
 
   // Sync title to store
   useEffect(() => {
     if (surveyTitle) {
-      storeActions.setSurveyTitle(surveyTitle);
+      useSurveyBuilderStore.getState().setSurveyTitle(surveyTitle);
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [surveyTitle]);
 
   const [currentIndex, setCurrentIndex] = useState(0);

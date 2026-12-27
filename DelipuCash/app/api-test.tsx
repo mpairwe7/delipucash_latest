@@ -2,7 +2,7 @@
  * API Test Screen
  * 
  * @description A development screen to test API connectivity and authentication.
- * Remove this screen before production deployment.
+ * Development-only screen; redirects to home when __DEV__ is false.
  */
 
 import React, { useState, useCallback, useMemo } from "react";
@@ -19,7 +19,7 @@ import {
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useTheme } from "@/utils/theme";
-import { router } from "expo-router";
+import { Redirect, router } from "expo-router";
 import { ArrowLeft, CheckCircle, XCircle, RefreshCw } from "lucide-react-native";
 import { runAllTests, testLogin, testSignup } from "@/services/apiConnectionTest";
 
@@ -33,6 +33,13 @@ interface TestResult {
 }
 
 export default function ApiTestScreen() {
+  if (!__DEV__) {
+    return <Redirect href="/(tabs)/home-redesigned" />;
+  }
+  return <ApiTestScreenContent />;
+}
+
+function ApiTestScreenContent() {
   const { colors, statusBarStyle } = useTheme();
   const [isLoading, setIsLoading] = useState(false);
   const [results, setResults] = useState<TestResult[]>([]);

@@ -404,7 +404,8 @@ export const VideoComments = memo<VideoCommentsProps>(({
     }).start();
 
     if (visible && autoFocus) {
-      setTimeout(() => inputRef.current?.focus(), 300);
+      const focusTimer = setTimeout(() => inputRef.current?.focus(), 300);
+      return () => clearTimeout(focusTimer);
     }
   }, [visible, autoFocus, slideAnim]);
 

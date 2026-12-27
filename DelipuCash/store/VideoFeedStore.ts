@@ -219,6 +219,8 @@ export interface VideoFeedActions {
   reset: () => void;
 }
 
+let _doubleTapResetTimer: ReturnType<typeof setTimeout> | null = null;
+
 // ============================================================================
 // INITIAL STATE
 // ============================================================================
@@ -545,8 +547,13 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
       }));
 
       // Auto-reset after animation
+      if (_doubleTapResetTimer) {
+        clearTimeout(_doubleTapResetTimer);
+        _doubleTapResetTimer = null;
+      }
       if (side !== null) {
-        setTimeout(() => {
+        _doubleTapResetTimer = setTimeout(() => {
+          _doubleTapResetTimer = null;
           set((state) => ({
             gesture: {
               ...state.gesture,
@@ -970,6 +977,10 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
     },
 
     reset: () => {
+      if (_doubleTapResetTimer) {
+        clearTimeout(_doubleTapResetTimer);
+        _doubleTapResetTimer = null;
+      }
       set(initialState);
     },
   })),

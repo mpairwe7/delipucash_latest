@@ -220,9 +220,19 @@ function VerticalVideoFeedComponent({
 
   const prevItemHeightRef = useRef(itemHeight);
   const activeVideoIndexRef = useRef(activeVideoIndex);
+  const scrollRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     activeVideoIndexRef.current = activeVideoIndex;
   }, [activeVideoIndex]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRetryTimerRef.current) {
+        clearTimeout(scrollRetryTimerRef.current);
+        scrollRetryTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (prevItemHeightRef.current === itemHeight) return;
@@ -375,19 +385,6 @@ function VerticalVideoFeedComponent({
     [onExpandPlayer]
   );
 
-  // Scroll to specific index (exposed for programmatic navigation)
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const scrollToIndex = useCallback(
-    (index: number, animated = true) => {
-      flatListRef.current?.scrollToIndex({
-        index,
-        animated,
-        viewPosition: 0,
-      });
-    },
-    []
-  );
-
   // ============================================================================
   // RENDER FUNCTIONS
   // ============================================================================
@@ -491,7 +488,11 @@ function VerticalVideoFeedComponent({
   // Stable scroll-to-index failure handler (extracted from inline closure)
   const handleScrollToIndexFailed = useCallback(
     (info: { index: number }) => {
-      setTimeout(() => {
+      if (scrollRetryTimerRef.current) {
+        clearTimeout(scrollRetryTimerRef.current);
+      }
+      scrollRetryTimerRef.current = setTimeout(() => {
+        scrollRetryTimerRef.current = null;
         flatListRef.current?.scrollToIndex({
           index: info.index,
           animated: false,

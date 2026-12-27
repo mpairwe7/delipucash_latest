@@ -335,7 +335,7 @@ const simulateApiResponse = <T>(data: T, delay: number = 500): Promise<T> => {
  * Fetch all FAQ items
  */
 export const fetchFAQs = async (category?: FAQCategory): Promise<FAQItem[]> => {
-  console.log('[SupportAPI] Fetching FAQs', category ? `for category: ${category}` : '');
+  if (__DEV__) console.log('[SupportAPI] Fetching FAQs', category ? `for category: ${category}` : '');
   
   await simulateNetworkDelay(300);
   
@@ -350,7 +350,7 @@ export const fetchFAQs = async (category?: FAQCategory): Promise<FAQItem[]> => {
  * Search FAQs by query
  */
 export const searchFAQs = async (query: string): Promise<FAQItem[]> => {
-  console.log('[SupportAPI] Searching FAQs for:', query);
+  if (__DEV__) console.log('[SupportAPI] Searching FAQs for:', query);
   
   await simulateNetworkDelay(200);
   
@@ -369,7 +369,7 @@ export const rateFAQ = async (
   faqId: string, 
   helpful: boolean
 ): Promise<{ success: boolean; message: string }> => {
-  console.log('[SupportAPI] Rating FAQ:', faqId, helpful ? 'helpful' : 'not helpful');
+  if (__DEV__) console.log('[SupportAPI] Rating FAQ:', faqId, helpful ? 'helpful' : 'not helpful');
   
   await simulateNetworkDelay(200);
   
@@ -383,7 +383,7 @@ export const rateFAQ = async (
  * Fetch contact methods
  */
 export const fetchContactMethods = async (): Promise<ContactMethod[]> => {
-  console.log('[SupportAPI] Fetching contact methods');
+  if (__DEV__) console.log('[SupportAPI] Fetching contact methods');
   return simulateApiResponse(MOCK_CONTACT_METHODS, 200);
 };
 
@@ -391,7 +391,7 @@ export const fetchContactMethods = async (): Promise<ContactMethod[]> => {
  * Fetch quick actions
  */
 export const fetchQuickActions = async (): Promise<QuickAction[]> => {
-  console.log('[SupportAPI] Fetching quick actions');
+  if (__DEV__) console.log('[SupportAPI] Fetching quick actions');
   return simulateApiResponse(MOCK_QUICK_ACTIONS, 200);
 };
 
@@ -399,7 +399,7 @@ export const fetchQuickActions = async (): Promise<QuickAction[]> => {
  * Fetch tutorials
  */
 export const fetchTutorials = async (category?: string): Promise<Tutorial[]> => {
-  console.log('[SupportAPI] Fetching tutorials', category ? `for category: ${category}` : '');
+  if (__DEV__) console.log('[SupportAPI] Fetching tutorials', category ? `for category: ${category}` : '');
   
   await simulateNetworkDelay(300);
   
@@ -416,7 +416,7 @@ export const fetchTutorials = async (category?: string): Promise<Tutorial[]> => 
 export const submitSupportTicket = async (
   data: Omit<SupportTicket, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'responses'>
 ): Promise<SupportTicket> => {
-  console.log('[SupportAPI] Submitting support ticket:', data.subject);
+  if (__DEV__) console.log('[SupportAPI] Submitting support ticket:', data.subject);
   
   await simulateNetworkDelay(800);
   
@@ -438,7 +438,7 @@ export const submitSupportTicket = async (
 export const submitFeedback = async (
   feedback: FeedbackSubmission
 ): Promise<{ success: boolean; message: string; ticketId?: string }> => {
-  console.log('[SupportAPI] Submitting feedback:', feedback.category, feedback.rating);
+  if (__DEV__) console.log('[SupportAPI] Submitting feedback:', feedback.category, feedback.rating);
   
   await simulateNetworkDelay(600);
   
@@ -453,7 +453,7 @@ export const submitFeedback = async (
  * Get FAQ categories with counts
  */
 export const getFAQCategories = async (): Promise<{ category: FAQCategory; count: number }[]> => {
-  console.log('[SupportAPI] Fetching FAQ categories');
+  if (__DEV__) console.log('[SupportAPI] Fetching FAQ categories');
   
   await simulateNetworkDelay(200);
   

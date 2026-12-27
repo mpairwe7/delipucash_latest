@@ -102,6 +102,7 @@ interface VideoAdComponentProps {
   onAdError?: (error: string) => void;
   onVideoComplete?: (ad: Ad) => void;
   onVideoProgress?: (progress: number, currentTime: number, duration: number) => void;
+  onFullscreen?: (ad: Ad) => void;
   autoPlay?: boolean;
   muted?: boolean;
   loop?: boolean;
@@ -172,6 +173,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
   onAdError,
   onVideoComplete,
   onVideoProgress,
+  onFullscreen,
   autoPlay = false,
   muted: initialMuted = true,
   loop = false,
@@ -432,10 +434,8 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
   }, [isMuted, videoPlayer]);
 
   const handleFullscreen = useCallback(() => {
-    // This would trigger fullscreen mode
-    // Implementation depends on navigation/modal system
-    if (__DEV__) console.log('Fullscreen requested');
-  }, []);
+    onFullscreen?.(ad);
+  }, [onFullscreen, ad]);
 
   const handleReplay = useCallback(() => {
     if (videoPlayer) {
@@ -705,11 +705,13 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
                   );
                 })()}
 
-                <ControlButton
-                  icon="expand"
-                  onPress={handleFullscreen}
-                  accessibilityLabel="Fullscreen"
-                />
+                {onFullscreen && (
+                  <ControlButton
+                    icon="expand"
+                    onPress={handleFullscreen}
+                    accessibilityLabel="Fullscreen"
+                  />
+                )}
               </View>
             </View>
           </LinearGradient>

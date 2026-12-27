@@ -202,10 +202,6 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
   const isTorchOn = torchEnabled;
   const zoomLevel = zoom;
 
-  // Orientation state for landscape recording support
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [isLandscape, setIsLandscape] = useState(false);
-
   // Navigate to subscription screen for upgrade
   const handleUpgrade = useCallback(() => {
     onUpgradeRequired?.();
@@ -231,17 +227,7 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     // Allow landscape orientation when screen is visible
     ScreenOrientation.unlockAsync().catch(() => { });
 
-    // Listen for orientation changes
-    const subscription = ScreenOrientation.addOrientationChangeListener((event) => {
-      const { orientation } = event.orientationInfo;
-      setIsLandscape(
-        orientation === ScreenOrientation.Orientation.LANDSCAPE_LEFT ||
-        orientation === ScreenOrientation.Orientation.LANDSCAPE_RIGHT
-      );
-    });
-
     return () => {
-      ScreenOrientation.removeOrientationChangeListener(subscription);
       // Reset to portrait when closing
       ScreenOrientation.lockAsync(ScreenOrientation.OrientationLock.PORTRAIT_UP).catch(() => { });
     };

@@ -142,13 +142,11 @@ function SettingItemRow({
   const handlePressIn = useCallback(() => {
     if (item.disabled || item.type === 'toggle' || item.type === 'info') return;
     scale.value = withSpring(0.98, { damping: 15, stiffness: 400 });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.type, item.disabled]);
+  }, [item.type, item.disabled, scale]);
 
   const handlePressOut = useCallback(() => {
     scale.value = withSpring(1, { damping: 15, stiffness: 400 });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [scale]);
 
   const handlePress = useCallback(() => {
     if (item.disabled) return;

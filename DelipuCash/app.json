@@ -76,6 +76,11 @@
               "scheme": "https",
               "host": "delipucash-latest.vercel.app",
               "pathPrefix": "/invite"
+            },
+            {
+              "scheme": "https",
+              "host": "delipucash-latest.vercel.app",
+              "pathPrefix": "/survey"
             }
           ],
           "category": [

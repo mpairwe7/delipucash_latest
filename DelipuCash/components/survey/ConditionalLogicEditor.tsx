@@ -13,7 +13,7 @@
  * - Accessible: roles, labels, focus management
  */
 
-import React, { useState, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -80,6 +80,16 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
   const scrollViewRef = useRef<ScrollView>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Local editing state
   const [rules, setRules] = useState<ConditionalRule[]>(config?.rules || []);
@@ -115,7 +125,9 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
       },
     ]);
     // Scroll to the newly added rule after render
-    setTimeout(() => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
       scrollViewRef.current?.scrollToEnd({ animated: true });
     }, 100);
   }, [availableSources]);

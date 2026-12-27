@@ -1135,6 +1135,43 @@ export const notificationsApi = {
 // ===========================================
 // Rewards API
 // ===========================================
+
+/** Pagination shape shared by regular/instant reward endpoints */
+export interface RewardQuestionPagination {
+  page: number;
+  limit: number;
+  totalCount: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
+/** A single user attempt record returned by the listing endpoints */
+export interface UserAttemptRecord {
+  rewardQuestionId: string;
+  selectedAnswer: string;
+  isCorrect: boolean;
+  attemptedAt: string;
+}
+
+/** GET /api/reward-questions/regular — response.data shape */
+export interface RegularRewardQuestionsPayload {
+  rewardQuestions: RewardQuestion[];
+  userAttempts?: UserAttemptRecord[];
+  pagination: RewardQuestionPagination;
+}
+
+/** GET /api/reward-questions/instant — response.data shape */
+export interface InstantRewardQuestionsPayload {
+  instantRewardQuestions: RewardQuestion[];
+  userAttempts?: UserAttemptRecord[];
+  pagination: RewardQuestionPagination;
+}
+
+/** GET /api/reward-questions/:id — response.data shape */
+export interface RewardQuestionByIdPayload {
+  rewardQuestion: RewardQuestion | null;
+}
+
 export const rewardsApi = {
   /**
    * Get user rewards
@@ -1146,29 +1183,29 @@ export const rewardsApi = {
   /**
    * Get reward questions
    */
-  async getQuestions(): Promise<ApiResponse<RewardQuestion[]>> {
-    return fetchJson<RewardQuestion[]>(API_ROUTES.rewards.questions);
+  async getQuestions(): Promise<ApiResponse<{ rewardQuestions: RewardQuestion[] }>> {
+    return fetchJson<{ rewardQuestions: RewardQuestion[] }>(API_ROUTES.rewards.questions);
   },
 
   /**
    * Get regular (non-instant) reward questions (server-side filtered, paginated)
    */
-  async getRegularQuestions(page = 1, limit = 20): Promise<ApiResponse<{ rewardQuestions: RewardQuestion[]; pagination: { page: number; limit: number; totalCount: number; totalPages: number; hasMore: boolean } }>> {
-    return fetchJson(`${API_ROUTES.rewards.regularQuestions}?page=${page}&limit=${limit}`);
+  async getRegularQuestions(page = 1, limit = 20): Promise<ApiResponse<RegularRewardQuestionsPayload>> {
+    return fetchJson<RegularRewardQuestionsPayload>(`${API_ROUTES.rewards.regularQuestions}?page=${page}&limit=${limit}`);
   },
 
   /**
    * Get instant reward questions (server-side filtered, paginated)
    */
-  async getInstantQuestions(page = 1, limit = 20): Promise<ApiResponse<{ instantRewardQuestions: RewardQuestion[]; pagination: { page: number; limit: number; totalCount: number; totalPages: number; hasMore: boolean } }>> {
-    return fetchJson(`${API_ROUTES.rewards.instantQuestions}?page=${page}&limit=${limit}`);
+  async getInstantQuestions(page = 1, limit = 20): Promise<ApiResponse<InstantRewardQuestionsPayload>> {
+    return fetchJson<InstantRewardQuestionsPayload>(`${API_ROUTES.rewards.instantQuestions}?page=${page}&limit=${limit}`);
   },
 
   /**
    * Get reward question by ID
    */
-  async getQuestionById(questionId: string): Promise<ApiResponse<RewardQuestion | null>> {
-    return fetchJson<RewardQuestion>(API_ROUTES.rewards.question(questionId));
+  async getQuestionById(questionId: string): Promise<ApiResponse<RewardQuestionByIdPayload>> {
+    return fetchJson<RewardQuestionByIdPayload>(API_ROUTES.rewards.question(questionId));
   },
 
   /**

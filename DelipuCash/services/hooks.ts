@@ -23,7 +23,12 @@ import {
 } from "@/types";
 import { useCallback } from "react";
 import { keepPreviousData, useMutation, UseMutationResult, useQuery, useQueryClient, UseQueryResult, useSuspenseQuery } from "@tanstack/react-query";
-import apis from "./api";
+import apis, {
+  type InstantRewardQuestionsPayload,
+  type RegularRewardQuestionsPayload,
+  type RewardQuestionByIdPayload,
+  type UserAttemptRecord,
+} from "./api";
 import {
   videoApi,
   VideoPremiumLimits,
@@ -72,44 +77,7 @@ export const queryKeys = {
 };
 
 // ===========================================
-// Reward API Response Shapes
-// ===========================================
-
-/** Pagination shape shared by regular/instant reward endpoints */
-interface RewardQuestionPagination {
-  page: number;
-  limit: number;
-  totalCount: number;
-  totalPages: number;
-  hasMore: boolean;
-}
-
-/** A single user attempt record returned by the listing endpoints */
-export interface UserAttemptRecord {
-  rewardQuestionId: string;
-  selectedAnswer: string;
-  isCorrect: boolean;
-  attemptedAt: string;
-}
-
-/** GET /api/reward-questions/regular — response.data shape */
-interface RegularRewardQuestionsPayload {
-  rewardQuestions: RewardQuestion[];
-  userAttempts?: UserAttemptRecord[];
-  pagination: RewardQuestionPagination;
-}
-
-/** GET /api/reward-questions/instant — response.data shape */
-interface InstantRewardQuestionsPayload {
-  instantRewardQuestions: RewardQuestion[];
-  userAttempts?: UserAttemptRecord[];
-  pagination: RewardQuestionPagination;
-}
-
-/** GET /api/reward-questions/:id — actual JSON shape (API layer generic mismatches) */
-interface RewardQuestionByIdPayload {
-  rewardQuestion: RewardQuestion;
-}
+export type { UserAttemptRecord };
 
 // ===========================================
 // User Hooks
@@ -1556,7 +1524,7 @@ export function useRewardQuestions(enabled = true): UseQueryResult<RewardQuestio
     queryFn: async () => {
       const response = await apis.rewards.getQuestions();
       if (!response.success) throw new Error(response.error);
-      return response.data as unknown as { rewardQuestions: RewardQuestion[] };
+      return response.data;
     },
     staleTime: 1000 * 60 * 2,
     enabled: enabled && isAuthReady,
@@ -1576,7 +1544,7 @@ export function useRegularRewardQuestions(page = 1, limit = 20): UseQueryResult<
     queryFn: async () => {
       const response = await apis.rewards.getRegularQuestions(page, limit);
       if (!response.success) throw new Error(response.error);
-      return response.data as unknown as RegularRewardQuestionsPayload;
+      return response.data;
     },
     staleTime: 1000 * 60 * 2,
     enabled: isAuthReady,
@@ -1596,7 +1564,7 @@ export function useRegularRewardQuestionAttempts(page = 1, limit = 20): UseQuery
     queryFn: async () => {
       const response = await apis.rewards.getRegularQuestions(page, limit);
       if (!response.success) throw new Error(response.error);
-      return response.data as unknown as RegularRewardQuestionsPayload;
+      return response.data;
     },
     staleTime: 1000 * 60 * 2,
     enabled: isAuthReady,
@@ -1616,7 +1584,7 @@ export function useInstantRewardQuestions(page = 1, limit = 20): UseQueryResult<
     queryFn: async () => {
       const response = await apis.rewards.getInstantQuestions(page, limit);
       if (!response.success) throw new Error(response.error);
-      return response.data as unknown as InstantRewardQuestionsPayload;
+      return response.data;
     },
     staleTime: 1000 * 60 * 2,
     enabled: isAuthReady,
@@ -1636,7 +1604,7 @@ export function useInstantRewardQuestionAttempts(page = 1, limit = 20): UseQuery
     queryFn: async () => {
       const response = await apis.rewards.getInstantQuestions(page, limit);
       if (!response.success) throw new Error(response.error);
-      return response.data as unknown as InstantRewardQuestionsPayload;
+      return response.data;
     },
     staleTime: 1000 * 60 * 2,
     enabled: isAuthReady,
@@ -1655,8 +1623,7 @@ export function useRewardQuestion(questionId: string): UseQueryResult<RewardQues
     queryFn: async () => {
       const response = await apis.rewards.getQuestionById(questionId);
       if (!response.success) throw new Error(response.error);
-      // API layer types this as RewardQuestion|null but backend wraps in { rewardQuestion: {...} }
-      return response.data as unknown as RewardQuestionByIdPayload;
+      return response.data;
     },
     enabled: Boolean(questionId) && isAuthReady,
     staleTime: 1000 * 60,

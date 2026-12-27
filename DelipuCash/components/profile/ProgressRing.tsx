@@ -112,8 +112,7 @@ export function ProgressRing({
         easing: Easing.bezier(0.4, 0, 0.2, 1),
       });
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [progress, useSpringAnimation, animationDuration]);
+  }, [progress, useSpringAnimation, animationDuration, animatedProgress]);
 
   // Animated stroke dashoffset
   const animatedProps = useAnimatedProps(() => {

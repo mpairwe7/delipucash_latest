@@ -342,9 +342,28 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
 
   // Scroll ref — used to scroll phone input into view when keyboard opens
   const scrollRef = useRef<ScrollView>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+      if (navTimerRef.current) {
+        clearTimeout(navTimerRef.current);
+        navTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Reset on open — if quick-redeem props provided, skip to SELECT_AMOUNT with pre-fills
   useEffect(() => {
+    if (!visible && scrollTimerRef.current) {
+      clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = null;
+    }
     if (visible) {
       setError(null);
       setTransactionRef(null);
@@ -721,9 +740,11 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
             if (detected) setSelectedProvider(detected);
           }}
           onFocus={() => {
+            if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
             // Delay scroll until keyboard animation begins so the
             // KAV has resized and the ScrollView knows its new bounds
-            setTimeout(() => {
+            scrollTimerRef.current = setTimeout(() => {
+              scrollTimerRef.current = null;
               scrollRef.current?.scrollToEnd({ animated: true });
             }, 300);
           }}
@@ -947,8 +968,10 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
             title="View Transactions"
             onPress={() => {
               handleClose();
+              if (navTimerRef.current) clearTimeout(navTimerRef.current);
               // Small delay to let the modal fully dismiss before navigating
-              setTimeout(() => {
+              navTimerRef.current = setTimeout(() => {
+                navTimerRef.current = null;
                 router.push('/(tabs)/transactions' as Href);
               }, 300);
             }}

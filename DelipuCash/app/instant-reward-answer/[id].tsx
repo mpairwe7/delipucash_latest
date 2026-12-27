@@ -191,7 +191,22 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
   const overlayEarnedPoints = overlay.earnedPoints;
   const setShowResultOverlay = useCallback((show: boolean) => setOverlay(prev => ({ ...prev, show })), []);
   const submitGuardRef = useRef(false);
+  const submitGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { showToast } = useToast();
+
+  useEffect(() => {
+    return () => {
+      if (submitGuardTimerRef.current) {
+        clearTimeout(submitGuardTimerRef.current);
+        submitGuardTimerRef.current = null;
+      }
+      if (transitionTimerRef.current) {
+        clearTimeout(transitionTimerRef.current);
+        transitionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Reanimated transition values (native thread)
   const transitionOpacity = useSharedValue(1);
@@ -573,6 +588,14 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     }
   }, [unansweredQuestions, transitionOpacity, transitionTranslateX, executeTransition, endSession]);
 
+  const scheduleTransitionToNext = useCallback(() => {
+    if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current);
+    transitionTimerRef.current = setTimeout(() => {
+      transitionTimerRef.current = null;
+      handleTransitionToNext();
+    }, 300);
+  }, [handleTransitionToNext]);
+
   const handleSelectOption = useCallback((optionKey: string) => {
     if (isClosed || hasAlreadyAttempted) return;
     triggerHaptic('selection');
@@ -586,12 +609,22 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     // Debounce guard: prevent double-tap rapid submissions (HQ Trivia / Swagbucks pattern)
     if (submitGuardRef.current) return;
     submitGuardRef.current = true;
-    // Release guard after 2s (safety net — also released on success/error)
-    setTimeout(() => { submitGuardRef.current = false; }, 2000);
+    if (submitGuardTimerRef.current) clearTimeout(submitGuardTimerRef.current);
+    submitGuardTimerRef.current = setTimeout(() => {
+      submitGuardTimerRef.current = null;
+      submitGuardRef.current = false;
+    }, 2000);
 
     const answer = isTextInput ? textAnswer.trim() : (selectedOption || "");
 
-    if (!question) { submitGuardRef.current = false; return; }
+    if (!question) {
+      if (submitGuardTimerRef.current) {
+        clearTimeout(submitGuardTimerRef.current);
+        submitGuardTimerRef.current = null;
+      }
+      submitGuardRef.current = false;
+      return;
+    }
 
     // Auth validation — checks Zustand auth state (synchronous, no race with profile fetch).
     // The server resolves userEmail from the JWT, so we only need auth presence here.
@@ -721,14 +754,14 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
                 message: `Correct! +${formatCurrency(earnedAmount)} earned!${paymentMessage}`,
                 type: 'success',
                 action: unansweredQuestions.length > 0 ? 'Next Question' : 'View Summary',
-                onAction: () => setTimeout(() => handleTransitionToNext(), 300),
+                onAction: scheduleTransitionToNext,
               });
             } else {
               showToast({
                 message: `Correct! +${formatCurrency(earnedAmount)} earned!`,
                 type: 'success',
                 action: unansweredQuestions.length > 0 ? 'Next Question' : 'View Summary',
-                onAction: () => setTimeout(() => handleTransitionToNext(), 300),
+                onAction: scheduleTransitionToNext,
               });
             }
           } else if (payload.isExpired || payload.isCompleted) {
@@ -737,7 +770,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
               message: payload.message || 'Rewards are no longer available.',
               type: 'warning',
               action: unansweredQuestions.length > 0 ? 'Try Another' : 'View Summary',
-              onAction: () => setTimeout(() => handleTransitionToNext(), 300),
+              onAction: scheduleTransitionToNext,
             });
           } else {
             triggerHaptic('error');
@@ -745,7 +778,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
               message: payload.message || 'That was not correct.',
               type: 'error',
               action: unansweredQuestions.length > 0 ? 'Next Question' : 'View Summary',
-              onAction: () => setTimeout(() => handleTransitionToNext(), 300),
+              onAction: scheduleTransitionToNext,
             });
           }
         },
@@ -794,7 +827,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
         },
       }
     );
-  }, [question, selectedOption, textAnswer, isTextInput, isAuthenticated, userPhone, hasAlreadyAttempted, rewardAmount, submitAnswer, markQuestionAttempted, confirmReward, updateSessionSummary, unansweredQuestions, handleTransitionToNext, showToast, addPendingSubmission, hasPendingSubmission, isOnline, user, recordAdQuestionAnswered]);
+  }, [question, selectedOption, textAnswer, isTextInput, isAuthenticated, userPhone, hasAlreadyAttempted, rewardAmount, submitAnswer, markQuestionAttempted, confirmReward, updateSessionSummary, unansweredQuestions, handleTransitionToNext, scheduleTransitionToNext, showToast, addPendingSubmission, hasPendingSubmission, isOnline, user, recordAdQuestionAnswered]);
 
   // Handle redemption via unified useRedeem hook
   // The hook manages idempotency keys, optimistic updates, cache invalidation, and burst polling

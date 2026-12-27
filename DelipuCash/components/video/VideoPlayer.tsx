@@ -254,8 +254,6 @@ function VideoPlayerComponent({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [progress, setProgress] = useState(0);
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [bufferedProgress, setBufferedProgress] = useState(0);
 
   // Playback speed
   const [playbackSpeed, setPlaybackSpeed] = useState(initialSpeed);
@@ -1204,7 +1202,6 @@ function VideoPlayerComponent({
                     showThumb
                     trackColor={withAlpha(colors.text, 0.3)}
                     fillColor={colors.primary}
-                    bufferedProgress={bufferedProgress}
                     bufferedColor={withAlpha(colors.text, 0.5)}
                     accessibilityLabel={`Video progress: ${Math.round(progress * 100)}%`}
                   />

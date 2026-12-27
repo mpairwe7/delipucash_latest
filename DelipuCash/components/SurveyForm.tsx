@@ -155,8 +155,7 @@ const SurveyForm: React.FC<SurveyFormProps> = ({ onSuccess, onCancel, startWithI
       duration: 500,
       useNativeDriver: true,
     }).start();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [fadeAnim]);
 
   // Auto-open import wizard when the Import tab is active
   useEffect(() => {

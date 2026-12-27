@@ -161,6 +161,11 @@ export function OTPVerificationModal({
   const autoSubmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const errorFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSubmittedRef = useRef(false);
+  const triggerShakeRef = useRef<() => void>(() => {});
+  const onVerificationSuccessRef = useRef(onVerificationSuccess);
+  useEffect(() => {
+    onVerificationSuccessRef.current = onVerificationSuccess;
+  }, [onVerificationSuccess]);
   const [clipboardCode, setClipboardCode] = useState<string | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
 
@@ -172,6 +177,22 @@ export function OTPVerificationModal({
   const spinnerRotation = useSharedValue(0);
   const successScale = useSharedValue(0);
   const successOpacity = useSharedValue(0);
+
+  const triggerShake = useCallback(() => {
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    if (reduceMotion) return;
+    shakeX.value = withSequence(
+      withTiming(-10, { duration: 50 }),
+      withTiming(10, { duration: 50 }),
+      withTiming(-10, { duration: 50 }),
+      withTiming(10, { duration: 50 }),
+      withTiming(0, { duration: 50 })
+    );
+  }, [reduceMotion, shakeX]);
+
+  useEffect(() => {
+    triggerShakeRef.current = triggerShake;
+  }, [triggerShake]);
 
   // Clear code on close + cancel pending timers/animations
   useEffect(() => {
@@ -211,8 +232,7 @@ export function OTPVerificationModal({
       cancelAnimation(successScale);
       cancelAnimation(successOpacity);
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible]);
+  }, [visible, shakeX, iconPulse, cursorOpacity, spinnerRotation, successScale, successOpacity]);
 
   useEffect(() => {
     return () => {
@@ -251,7 +271,7 @@ export function OTPVerificationModal({
     if (error) {
       setCode('');
       autoSubmittedRef.current = false;
-      triggerShake();
+      triggerShakeRef.current();
       if (errorFocusTimerRef.current) {
         clearTimeout(errorFocusTimerRef.current);
       }
@@ -260,7 +280,6 @@ export function OTPVerificationModal({
         hiddenInputRef.current?.focus();
       }, 100);
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error]);
 
   // Countdown timer — set initial value synchronously to avoid a 1-second
@@ -430,7 +449,7 @@ export function OTPVerificationModal({
         successOpacity.value = withTiming(1, { duration: 300 });
       }
       const timer = setTimeout(() => {
-        onVerificationSuccess?.();
+        onVerificationSuccessRef.current?.();
       }, 1200);
       return () => clearTimeout(timer);
     } else {
@@ -438,20 +457,7 @@ export function OTPVerificationModal({
       successScale.value = 0;
       successOpacity.value = 0;
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [verificationSucceeded, reduceMotion]);
-
-  const triggerShake = useCallback(() => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-    if (reduceMotion) return;
-    shakeX.value = withSequence(
-      withTiming(-10, { duration: 50 }),
-      withTiming(10, { duration: 50 }),
-      withTiming(-10, { duration: 50 }),
-      withTiming(10, { duration: 50 }),
-      withTiming(0, { duration: 50 })
-    );
-  }, [reduceMotion, shakeX]);
+  }, [verificationSucceeded, reduceMotion, successScale, successOpacity]);
 
   // Handle code input change — auto-submit when full
   const handleCodeChange = useCallback((text: string) => {

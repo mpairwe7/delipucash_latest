@@ -10,7 +10,7 @@
  * - Semi-transparent overlay design (TikTok/YouTube Live style)
  */
 
-import React, { memo, useCallback, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -68,7 +68,17 @@ export const LiveChat = memo<LiveChatProps>(({
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const flatListRef = useRef<FlatList<ChatMessage>>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sendChat = useSendLivestreamChat();
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Subscribe to SSE chat events for this session
   useSSEEvent<LivestreamChatPayload>('livestream.chat', useCallback((data) => {
@@ -89,7 +99,9 @@ export const LiveChat = memo<LiveChatProps>(({
     });
 
     // Auto-scroll to bottom
-    setTimeout(() => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
       flatListRef.current?.scrollToEnd({ animated: true });
     }, 50);
   }, [sessionId]));

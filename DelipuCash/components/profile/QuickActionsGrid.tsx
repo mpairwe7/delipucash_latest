@@ -213,14 +213,12 @@ function QuickActionCard({
     if (item.disabled) return;
     scale.value = withSpring(0.95, SPRING_CONFIG);
     pressed.value = withSpring(1, SPRING_CONFIG);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item.disabled]);
+  }, [item.disabled, scale, pressed]);
 
   const handlePressOut = useCallback(() => {
     scale.value = withSpring(1, SPRING_CONFIG);
     pressed.value = withSpring(0, SPRING_CONFIG);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [scale, pressed]);
 
   const handlePress = useCallback(() => {
     if (item.disabled) return;

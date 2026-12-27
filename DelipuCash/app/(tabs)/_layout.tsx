@@ -160,12 +160,6 @@ export default function TabLayout(): React.ReactElement {
           href: null,
         }}
       />
-      <Tabs.Screen
-        name="explore"
-        options={{
-          href: null,
-        }}
-      />
     </Tabs>
   );
 }

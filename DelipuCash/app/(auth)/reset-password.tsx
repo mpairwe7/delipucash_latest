@@ -151,7 +151,7 @@ export default function ResetPasswordScreen(): React.ReactElement {
   const { colors, statusBarStyle } = useTheme();
   const params = useLocalSearchParams<{ token?: string; email?: string }>();
 
-  const validateTokenMutation = useValidateResetTokenMutation();
+  const { mutateAsync: validateResetToken } = useValidateResetTokenMutation();
   const resetPasswordMutation = useResetPasswordMutation();
 
   const confirmPasswordRef = useRef<TextInput>(null);
@@ -184,7 +184,7 @@ export default function ResetPasswordScreen(): React.ReactElement {
       return;
     }
 
-    validateTokenMutation.mutateAsync({ token, email })
+    validateResetToken({ token, email })
       .then((data) => {
         if (isMounted.current) setTokenValid(data.valid === true);
       })
@@ -194,8 +194,7 @@ export default function ResetPasswordScreen(): React.ReactElement {
       .finally(() => {
         if (isMounted.current) setValidatingToken(false);
       });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, email]);
+  }, [token, email, validateResetToken]);
 
   const handleChange = useCallback(
     (field: "password" | "confirmPassword") => (value: string): void => {

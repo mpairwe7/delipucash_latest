@@ -377,23 +377,24 @@ export const useAdImpressionTracking = (
   placement: AdPlacement,
   isVisible: boolean = true
 ) => {
-  const trackImpression = useTrackAdImpression();
+  const { mutate: trackImpressionMutate } = useTrackAdImpression();
   const impressionStartRef = useRef<number | null>(null);
   const hasTrackedRef = useRef(false);
-  const adIdRef = useRef(ad?.id);
+  const adId = ad?.id;
+  const adIdRef = useRef(adId);
 
   // Update ref when ad changes
   useEffect(() => {
-    adIdRef.current = ad?.id;
-  }, [ad?.id]);
+    adIdRef.current = adId;
+  }, [adId]);
 
   useEffect(() => {
-    if (!ad || !isVisible) {
+    if (!adId || !isVisible) {
       // Reset when ad changes or becomes invisible
       if (impressionStartRef.current && adIdRef.current) {
         const duration = Date.now() - impressionStartRef.current;
         if (duration >= 1000 && !hasTrackedRef.current) {
-          trackImpression.mutate({
+          trackImpressionMutate({
             adId: adIdRef.current,
             timestamp: new Date().toISOString(),
             placement,
@@ -415,7 +416,7 @@ export const useAdImpressionTracking = (
       if (impressionStartRef.current && !hasTrackedRef.current && adIdRef.current) {
         const duration = Date.now() - impressionStartRef.current;
         if (duration >= 1000) {
-          trackImpression.mutate({
+          trackImpressionMutate({
             adId: adIdRef.current,
             timestamp: new Date().toISOString(),
             placement,
@@ -423,11 +424,12 @@ export const useAdImpressionTracking = (
             wasVisible: true,
             viewportPercentage: 100,
           });
+          hasTrackedRef.current = true;
         }
+        impressionStartRef.current = null;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ad?.id, isVisible, placement]);
+  }, [adId, isVisible, placement, trackImpressionMutate]);
 };
 
 /**

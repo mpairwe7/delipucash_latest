@@ -179,6 +179,16 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
   }, [lastUsedPhone, lastUsedProvider]);
 
   const expandedRef = useRef<View>(null);
+  const expandFocusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (expandFocusTimerRef.current) {
+        clearTimeout(expandFocusTimerRef.current);
+        expandFocusTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // ── Handlers (defined before hooks that depend on them) ──
   const resetMoMoState = useCallback(() => {
@@ -206,12 +216,18 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
   useImperativeHandle(ref, () => ({
     expand: () => {
       setIsExpanded(true);
-      setTimeout(() => {
+      if (expandFocusTimerRef.current) clearTimeout(expandFocusTimerRef.current);
+      expandFocusTimerRef.current = setTimeout(() => {
+        expandFocusTimerRef.current = null;
         const node = findNodeHandle(expandedRef.current);
         if (node) AccessibilityInfo.setAccessibilityFocus(node);
       }, 300);
     },
     collapse: () => {
+      if (expandFocusTimerRef.current) {
+        clearTimeout(expandFocusTimerRef.current);
+        expandFocusTimerRef.current = null;
+      }
       setIsExpanded(false);
       resetMoMoState();
     },

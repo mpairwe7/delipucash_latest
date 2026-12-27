@@ -214,16 +214,20 @@ function InlineVideoPlayerComponent({
     }
   }, [isVisible, isPlaying, player]);
   
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
   // Auto-play when visible (muted)
   useEffect(() => {
-    if (autoPlay && isVisible && !isPlaying && player) {
+    if (autoPlay && isVisible && !isPlayingRef.current && player) {
       setShowThumbnail(false);
       player.play();
       setIsPlaying(true);
       playButtonOpacity.value = withTiming(0, { duration: 200 });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoPlay, isVisible]);
+  }, [autoPlay, isVisible, player, playButtonOpacity]);
   
   // Player status subscription
   useEffect(() => {

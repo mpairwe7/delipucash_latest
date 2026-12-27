@@ -9,7 +9,7 @@
  * taps; destructive button styling matches platform convention.
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -61,6 +61,16 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
 
   const deleteMutation = useDeleteAccountMutation();
   const sendOtpMutation = useSend2FACodeMutation();
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (navTimerRef.current) {
+        clearTimeout(navTimerRef.current);
+        navTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Reset state whenever the sheet is closed so a re-open starts fresh.
   useEffect(() => {
@@ -98,7 +108,11 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
           });
           onClose();
           // Auth has been cleared by the mutation; route back to the welcome screen.
-          setTimeout(() => router.replace('/'), 200);
+          if (navTimerRef.current) clearTimeout(navTimerRef.current);
+          navTimerRef.current = setTimeout(() => {
+            navTimerRef.current = null;
+            router.replace('/');
+          }, 200);
         },
         onError: (err) => {
           showToast({ message: err.message || 'Could not delete account', type: 'error' });

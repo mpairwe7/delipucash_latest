@@ -45,9 +45,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     this.setState((prev) => ({ errorCount: prev.errorCount + 1 }));
     this.props.onError?.(error, errorInfo);
 
-    AccessibilityInfo.announceForAccessibility(
-      `An error occurred${this.props.screenName ? ` in ${this.props.screenName}` : ''}. Please try again.`,
-    );
+    const usesCustomFallback =
+      typeof this.props.fallback === 'function'
+        ? Boolean(error)
+        : Boolean(this.props.fallback);
+    if (Platform.OS === 'ios' || usesCustomFallback) {
+      AccessibilityInfo.announceForAccessibility(
+        `An error occurred${this.props.screenName ? ` in ${this.props.screenName}` : ''}. Please try again.`,
+      );
+    }
 
     if (__DEV__) {
       console.error('[ErrorBoundary]', this.props.screenName || 'Unknown', error, errorInfo);

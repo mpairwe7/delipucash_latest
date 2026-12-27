@@ -946,12 +946,16 @@ export default function NotificationsScreen(): React.ReactElement {
   );
 
   // Close detail sheet when filter changes (notification may not exist in new results)
+  const prevFilterRef = useRef(selectedFilter);
   useEffect(() => {
-    if (selectedNotifId) {
-      closeDetail();
-      bottomSheetRef.current?.close();
+    if (prevFilterRef.current !== selectedFilter) {
+      prevFilterRef.current = selectedFilter;
+      if (selectedNotifId) {
+        closeDetail();
+        bottomSheetRef.current?.close();
+      }
     }
-  }, [selectedFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedFilter, selectedNotifId, closeDetail]);
 
   // Find selected notification for detail sheet
   const selectedNotification: Notification | undefined = useMemo(() => {
