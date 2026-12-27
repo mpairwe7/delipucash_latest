@@ -829,7 +829,8 @@ export function usePrefetchQuestions() {
           };
         },
         initialPageParam: 1,
-        getNextPageParam: (lastPage) =>
+        pages: 1,
+        getNextPageParam: (lastPage: QuestionsFeedResult) =>
           lastPage.pagination.hasMore ? lastPage.pagination.page + 1 : undefined,
         staleTime: 1000 * 60 * 2,
       });
