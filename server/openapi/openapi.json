@@ -614,20 +614,19 @@
         },
         "required": [
           "helpful"
-        ],
-        "additionalProperties": false
+        ]
       },
       "SupportTicketCreateRequest": {
         "type": "object",
         "properties": {
           "subject": {
             "type": "string",
-            "minLength": 3,
+            "minLength": 1,
             "maxLength": 200
           },
           "description": {
             "type": "string",
-            "minLength": 10,
+            "minLength": 1,
             "maxLength": 4000
           },
           "category": {
@@ -655,10 +654,8 @@
         "required": [
           "subject",
           "description",
-          "category",
-          "priority"
-        ],
-        "additionalProperties": false
+          "category"
+        ]
       },
       "SupportFeedbackCreateRequest": {
         "type": "object",
@@ -670,7 +667,7 @@
           },
           "comment": {
             "type": "string",
-            "minLength": 3,
+            "minLength": 1,
             "maxLength": 2000
           },
           "category": {
@@ -687,8 +684,7 @@
           "rating",
           "comment",
           "category"
-        ],
-        "additionalProperties": false
+        ]
       }
     }
   },
@@ -1750,6 +1746,17 @@
           "Support"
         ],
         "summary": "Increment helpful/notHelpful rating counter for a curated FAQ",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Curated FAQ identifier"
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -1886,6 +1893,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Support storage initializing"
           }
         }
       },

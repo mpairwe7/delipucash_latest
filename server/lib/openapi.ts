@@ -12,8 +12,11 @@ import {
   supportTicketCreateSchema,
 } from './validation.ts';
 
-function toSchema(schema: z.ZodType): Record<string, unknown> {
-  const json = z.toJSONSchema(schema, { unrepresentable: 'any' }) as Record<string, unknown>;
+function toSchema(
+  schema: z.ZodType,
+  io: 'input' | 'output' = 'output',
+): Record<string, unknown> {
+  const json = z.toJSONSchema(schema, { io, unrepresentable: 'any' }) as Record<string, unknown>;
   const { $schema: _ignored, ...rest } = json;
   return rest;
 }
@@ -173,9 +176,9 @@ export function buildOpenApiDocument() {
     VideoCreateRequest: toSchema(videoCreateSchema),
     AdCreateRequest: toSchema(adCreateSchema),
     R2PresignUploadRequest: toSchema(r2PresignUploadSchema),
-    SupportFaqRateRequest: toSchema(supportFaqRateSchema),
-    SupportTicketCreateRequest: toSchema(supportTicketCreateSchema),
-    SupportFeedbackCreateRequest: toSchema(supportFeedbackCreateSchema),
+    SupportFaqRateRequest: toSchema(supportFaqRateSchema, 'input'),
+    SupportTicketCreateRequest: toSchema(supportTicketCreateSchema, 'input'),
+    SupportFeedbackCreateRequest: toSchema(supportFeedbackCreateSchema, 'input'),
   };
 
   return {
@@ -500,6 +503,15 @@ export function buildOpenApiDocument() {
         post: {
           tags: ['Support'],
           summary: 'Increment helpful/notHelpful rating counter for a curated FAQ',
+          parameters: [
+            {
+              name: 'id',
+              in: 'path',
+              required: true,
+              schema: { type: 'string' },
+              description: 'Curated FAQ identifier',
+            },
+          ],
           requestBody: { required: true, ...jsonRef('SupportFaqRateRequest') },
           responses: { '200': { description: 'Updated rating totals' }, '400': errResponses['400'], '401': errResponses['401'], '403': errResponses['403'], '503': { description: 'Support storage initializing' } },
         },
@@ -537,7 +549,7 @@ export function buildOpenApiDocument() {
           tags: ['Support'],
           summary: 'List caller support tickets (latest 50)',
           security: [{ bearerAuth: [] }],
-          responses: { '200': { description: 'Caller tickets list' }, '401': errResponses['401'] },
+          responses: { '200': { description: 'Caller tickets list' }, '401': errResponses['401'], '503': { description: 'Support storage initializing' } },
         },
         post: {
           tags: ['Support'],

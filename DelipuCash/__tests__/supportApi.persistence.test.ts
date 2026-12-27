@@ -417,4 +417,87 @@ describe('services/supportApi persistence and API-first fallback', () => {
       spy.mockRestore();
     }
   });
+
+  it('skips remaining queued entries owned by u1 if account switches to u2 mid-flush', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+
+    await submitSupportTicket({
+      userId: 'u1',
+      subject: 'First u1 ticket',
+      description: 'Submitted before switch',
+      category: 'payments',
+      priority: 'high',
+    });
+    await submitFeedback({
+      rating: 4,
+      category: 'bug',
+      comment: 'Second u1 entry must stay queued',
+      userId: 'u1',
+    });
+
+    const baseAuth = useAuthStore.getState();
+    let activeUser = { token: 'jwt-u1', user: { id: 'u1' } };
+    jest.spyOn(useAuthStore, 'getState').mockImplementation(() => ({
+      ...baseAuth,
+      isReady: true,
+      auth: activeUser as NonNullable<ReturnType<typeof useAuthStore.getState>['auth']>,
+    }));
+
+    const flushFetch = jest.fn().mockImplementationOnce(async () => {
+      activeUser = { token: 'jwt-u2', user: { id: 'u2' } };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, data: { id: 'srv-ticket-1' } }),
+      };
+    });
+    global.fetch = flushFetch as unknown as typeof fetch;
+
+    const result = await flushPendingSupportSubmissions();
+    expect(result).toEqual({ synced: 1, dropped: 0, remaining: 1 });
+    expect(flushFetch).toHaveBeenCalledTimes(1);
+    expect((flushFetch.mock.calls[0][1].headers as Headers).get('Authorization')).toBe('Bearer jwt-u1');
+
+    const surviving = await getPendingSupportSubmissions();
+    expect(surviving).toHaveLength(1);
+    expect(surviving[0].kind).toBe('feedback');
+    expect(surviving[0].payload.userId).toBe('u1');
+  });
+
+  it('aborts and queues locally when response.json() hangs past timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let aborted = false;
+      global.fetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true;
+        });
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => new Promise(() => {}),
+        });
+      }) as unknown as typeof fetch;
+
+      const pendingFeedback = submitFeedback({
+        rating: 5,
+        category: 'app',
+        comment: 'Stalled body response',
+        userId: 'u1',
+      });
+
+      await jest.advanceTimersByTimeAsync(8000);
+      const result = await pendingFeedback;
+
+      expect(aborted).toBe(true);
+      expect(result.synced).toBe(false);
+      expect(await getPendingSupportSubmissions()).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

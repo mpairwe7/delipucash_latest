@@ -478,12 +478,19 @@ test('POST/GET /api/support/tickets enforces auth derivation, idempotency, isola
   });
   assert.equal(badHeaderRes.status, 400);
 
-  const shortRes = await fetch(`${baseUrl}/api/support/tickets`, {
+  const emptyRes = await fetch(`${baseUrl}/api/support/tickets`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ subject: 'Hi', description: 'Short', category: 'general' }),
+    body: JSON.stringify({ subject: '  ', description: 'Valid body', category: 'general' }),
   });
-  assert.equal(shortRes.status, 400);
+  assert.equal(emptyRes.status, 400);
+
+  const shortCompatRes = await fetch(`${baseUrl}/api/support/tickets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ subject: 'UI', description: 'Crash', category: 'general' }),
+  });
+  assert.equal(shortCompatRes.status, 201);
 
   const unauthList = await fetch(`${baseUrl}/api/support/tickets`);
   assert.equal(unauthList.status, 401);

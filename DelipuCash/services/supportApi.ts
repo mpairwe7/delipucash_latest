@@ -368,6 +368,15 @@ type SupportRequestResult<T> =
   | { kind: 'unavailable' }
   | { kind: 'rejected'; status: number; message: string };
 
+type TimedAttemptResult<T> =
+  | SupportRequestResult<T>
+  | { kind: 'unauthorized' };
+
+interface SupportRequestOptions {
+  timeoutMs?: number;
+  expectedUserId?: string;
+}
+
 function unwrapApiData<T>(payload: unknown): T {
   if (
     payload &&
@@ -380,14 +389,27 @@ function unwrapApiData<T>(payload: unknown): T {
   return payload as T;
 }
 
-async function performSupportFetch(
+function raceWithTimeout<T>(promise: Promise<T>, timeoutPromise: Promise<never>): Promise<T> {
+  promise.catch(() => {});
+  return Promise.race([promise, timeoutPromise]);
+}
+
+async function executeTimedSupportAttempt<T>(
   path: string,
   init: RequestInit,
   token: string | null | undefined,
   timeoutMs: number,
-): Promise<Response> {
+  allowRefreshSignal: boolean,
+): Promise<TimedAttemptResult<T>> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('Support request timed out'));
+    }, timeoutMs);
+  });
+
   try {
     const headers = new Headers(init.headers);
     if (!headers.has('Accept')) headers.set('Accept', 'application/json');
@@ -396,32 +418,22 @@ async function performSupportFetch(
     }
     if (token) headers.set('Authorization', `Bearer ${token}`);
 
-    return await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      headers,
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-}
+    const response = await raceWithTimeout(
+      fetch(`${API_BASE_URL}${path}`, {
+        ...init,
+        headers,
+        signal: controller.signal,
+      }),
+      timeoutPromise,
+    );
 
-async function trySupportRequest<T>(
-  path: string,
-  init: RequestInit = {},
-  timeoutMs: number = SUPPORT_REQUEST_TIMEOUT_MS,
-): Promise<SupportRequestResult<T>> {
-  if (typeof fetch !== 'function') return { kind: 'unavailable' };
-
-  try {
-    const token = useAuthStore.getState().auth?.token;
-    let response = await performSupportFetch(path, init, token, timeoutMs);
-
-    if (response.status === 401 && token && isTokenExpiredResponse(response.status)) {
-      const refreshedAuth = await silentRefresh();
-      if (refreshedAuth?.token) {
-        response = await performSupportFetch(path, init, refreshedAuth.token, timeoutMs);
-      }
+    if (
+      allowRefreshSignal &&
+      response.status === 401 &&
+      token &&
+      isTokenExpiredResponse(response.status)
+    ) {
+      return { kind: 'unauthorized' };
     }
 
     if (response.status === 404 || response.status === 501 || response.status >= 500) {
@@ -431,7 +443,10 @@ async function trySupportRequest<T>(
     if (!response.ok) {
       let message = `Request failed (${response.status})`;
       try {
-        const errBody = (await response.json()) as { message?: string; error?: string };
+        const errBody = (await raceWithTimeout(response.json(), timeoutPromise)) as {
+          message?: string;
+          error?: string;
+        };
         if (typeof errBody?.message === 'string' && errBody.message.trim()) {
           message = errBody.message;
         } else if (typeof errBody?.error === 'string' && errBody.error.trim()) {
@@ -445,7 +460,7 @@ async function trySupportRequest<T>(
 
     let json: unknown;
     try {
-      json = await response.json();
+      json = await raceWithTimeout(response.json(), timeoutPromise);
     } catch {
       return { kind: 'unavailable' };
     }
@@ -453,7 +468,59 @@ async function trySupportRequest<T>(
     return { kind: 'ok', data: unwrapApiData<T>(json) };
   } catch {
     return { kind: 'unavailable' };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+async function trySupportRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  options: SupportRequestOptions = {},
+): Promise<SupportRequestResult<T>> {
+  if (typeof fetch !== 'function') return { kind: 'unavailable' };
+
+  const timeoutMs = options.timeoutMs ?? SUPPORT_REQUEST_TIMEOUT_MS;
+  const expectedUserId = options.expectedUserId;
+  const authSnapshot = useAuthStore.getState().auth;
+  if (expectedUserId && authSnapshot?.user?.id !== expectedUserId) {
+    return { kind: 'unavailable' };
+  }
+
+  const firstAttempt = await executeTimedSupportAttempt<T>(
+    path,
+    init,
+    authSnapshot?.token,
+    timeoutMs,
+    true,
+  );
+  if (firstAttempt.kind !== 'unauthorized') {
+    return firstAttempt;
+  }
+
+  const refreshedAuth = await silentRefresh();
+  const liveUserId = useAuthStore.getState().auth?.user?.id;
+  if (
+    expectedUserId &&
+    (liveUserId !== expectedUserId ||
+      (refreshedAuth?.user?.id && refreshedAuth.user.id !== expectedUserId))
+  ) {
+    return { kind: 'unavailable' };
+  }
+  if (!refreshedAuth?.token) {
+    return { kind: 'rejected', status: 401, message: 'Request failed (401)' };
+  }
+
+  const retryAttempt = await executeTimedSupportAttempt<T>(
+    path,
+    init,
+    refreshedAuth.token,
+    timeoutMs,
+    false,
+  );
+  return retryAttempt.kind === 'unauthorized'
+    ? { kind: 'rejected', status: 401, message: 'Request failed (401)' }
+    : retryAttempt;
 }
 
 function isValidFaqRatingDelta(value: unknown): value is FaqRatingDelta {
@@ -585,16 +652,19 @@ async function runSupportFlush(): Promise<SupportFlushResult> {
     return { synced: 0, dropped: 0, remaining: 0 };
   }
 
-  const currentUserId = authState.auth?.user?.id;
   const syncedIds = new Set<string>();
   const droppedIds = new Set<string>();
 
   for (const entry of snapshot) {
+    const liveUserId = useAuthStore.getState().auth?.user?.id;
     const ownerId = entry.payload.userId;
     const isOwned = Boolean(ownerId && ownerId !== 'anonymous');
-    if (isOwned && ownerId !== currentUserId) {
+    if (isOwned && ownerId !== liveUserId) {
       continue;
     }
+    const requestOptions: SupportRequestOptions = {
+      expectedUserId: isOwned ? ownerId : undefined,
+    };
 
     if (entry.kind === 'ticket') {
       const { userId, subject, description, category, priority } = entry.payload;
@@ -605,6 +675,7 @@ async function runSupportFlush(): Promise<SupportFlushResult> {
           headers: { 'X-Idempotency-Key': entry.id },
           body: JSON.stringify({ userId, subject, description, category, priority }),
         },
+        requestOptions,
       );
       if (remote.kind === 'ok' && remote.data?.id) {
         syncedIds.add(entry.id);
@@ -624,6 +695,7 @@ async function runSupportFlush(): Promise<SupportFlushResult> {
           headers: { 'X-Idempotency-Key': entry.id },
           body: JSON.stringify(entry.payload),
         },
+        requestOptions,
       );
       if (remote.kind === 'ok' && remote.data?.success === true) {
         syncedIds.add(entry.id);
@@ -821,11 +893,17 @@ export const submitSupportTicket = async (
   if (__DEV__) console.log('[SupportAPI] Submitting support ticket:', data.subject);
 
   const localId = makeLocalId('ticket');
-  const remote = await trySupportRequest<SupportTicket>('/api/support/tickets', {
-    method: 'POST',
-    headers: { 'X-Idempotency-Key': localId },
-    body: JSON.stringify(data),
-  });
+  const expectedUserId =
+    data.userId && data.userId !== 'anonymous' ? data.userId : undefined;
+  const remote = await trySupportRequest<SupportTicket>(
+    '/api/support/tickets',
+    {
+      method: 'POST',
+      headers: { 'X-Idempotency-Key': localId },
+      body: JSON.stringify(data),
+    },
+    { expectedUserId },
+  );
   if (remote.kind === 'rejected') {
     throw new Error(remote.message);
   }
@@ -862,6 +940,8 @@ export const submitFeedback = async (
   if (__DEV__) console.log('[SupportAPI] Submitting feedback:', feedback.category, feedback.rating);
 
   const ticketId = makeLocalId('feedback');
+  const expectedUserId =
+    feedback.userId && feedback.userId !== 'anonymous' ? feedback.userId : undefined;
   const remote = await trySupportRequest<{ success: boolean; message: string; ticketId?: string }>(
     '/api/support/feedback',
     {
@@ -869,6 +949,7 @@ export const submitFeedback = async (
       headers: { 'X-Idempotency-Key': ticketId },
       body: JSON.stringify(feedback),
     },
+    { expectedUserId },
   );
   if (remote.kind === 'rejected') {
     throw new Error(remote.message);

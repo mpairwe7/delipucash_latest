@@ -62,15 +62,15 @@ export const supportFaqRateSchema = z.object({
 });
 
 export const supportTicketCreateSchema = z.object({
-  subject: z.string().trim().min(3, 'Subject must be at least 3 characters').max(200),
-  description: z.string().trim().min(10, 'Description must be at least 10 characters').max(4000),
+  subject: z.string().trim().min(1, 'Subject is required').max(200),
+  description: z.string().trim().min(1, 'Description is required').max(4000),
   category: faqCategorySchema,
   priority: z.enum(['low', 'medium', 'high', 'urgent']).default('medium'),
 });
 
 export const supportFeedbackCreateSchema = z.object({
   rating: z.number().int().min(1).max(5),
-  comment: z.string().trim().min(3, 'Comment must be at least 3 characters').max(2000),
+  comment: z.string().trim().min(1, 'Comment is required').max(2000),
   category: z.enum(['app', 'support', 'feature', 'bug']),
 });
 
