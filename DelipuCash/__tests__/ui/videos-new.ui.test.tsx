@@ -6,7 +6,7 @@
  * hooks; its playback/scroll/gesture behaviour can't run in jsdom. So this is a deliberate SMOKE
  * test: the heavy children + all data hooks are stubbed, and we assert the header chrome renders —
  * the three feed tabs and that switching a tab updates the feed store. (Per-item interactions live
- * in component-level tests / Maestro, not here.)
+ * in component-level tests, not here.)
  */
 import React from 'react';
 import { renderWithProviders, screen, fireEvent } from '@/test-utils';

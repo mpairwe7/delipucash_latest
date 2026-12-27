@@ -103,7 +103,6 @@ const OptionItem = memo(function OptionItem({
 
   return (
     <Pressable
-      // Stable testID for E2E (Maestro taps `option-<n>`).
       testID={`option-${index}`}
       style={[
         styles.option,

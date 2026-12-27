@@ -36,12 +36,6 @@ bun run test:visual           # build Storybook + pixel-diff stories vs baseline
 bun run test:visual:update    # (re)generate the committed visual baselines
 ```
 
-Maestro e2e smoke (non-gating, needs emulator + dev build):
-
-```bash
-maestro test .maestro/questions-smoke.yaml
-```
-
 ## How it works
 
 - **`jest.setup.ts`** (`setupFilesAfterEnv`) — global native-module mocks (reanimated,
@@ -141,7 +135,7 @@ Observed while building the suite; the tests now lock each so they can't silentl
   `VerticalVideoFeed` (expo-video player per item) plus ~15 data hooks. Playback, autoplay-on-scroll,
   and gesture interactions can't run in jsdom, so the test stubs the heavy children + all hooks and
   asserts only the durable chrome: the three feed tabs render and switching one updates the feed
-  store. Per-item behaviour belongs in component tests / the Maestro flow, not here.
+  store. Per-item behaviour belongs in component tests, not here.
 - **`video/[id].tsx`** (the deep-link target) is fully state-tested (loading / not-found / loaded)
   with the heavy `VideoPlayer` stubbed to a marker.
 - **Visual layer.** `VideoCard` is static once it has a thumbnail (it only animates on press), so
