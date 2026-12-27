@@ -1,17 +1,3 @@
-/**
- * AuthErrorMessage Component
- * Shared error message banner for auth screens.
- * Extracted to eliminate duplication across login, signup,
- * forgot-password, and reset-password screens.
- *
- * @example
- * ```tsx
- * {generalError ? (
- *   <AuthErrorMessage message={generalError} />
- * ) : null}
- * ```
- */
-
 import React, { memo, useEffect } from "react";
 import { View, Text, StyleSheet, Platform } from "react-native";
 import * as Haptics from "@/utils/haptics";
@@ -21,23 +7,29 @@ import {
   TYPOGRAPHY,
   RADIUS,
   BORDER_WIDTH,
+  withAlpha,
 } from "@/utils/theme";
+import { FONT_SCALE } from "@/hooks/useResponsiveLayout";
+import { announce } from "@/utils/accessibility";
+import { SUBTLE_BADGE_TEXT } from "./Badge";
 
 export interface AuthErrorMessageProps {
-  /** Error message text */
   message: string;
-  /** Whether to show an icon (e.g. for reset-password) */
   icon?: React.ReactNode;
 }
 
 export const AuthErrorMessage = memo<AuthErrorMessageProps>(
   ({ message, icon }) => {
-    const { colors } = useTheme();
+    const { colors, isDark } = useTheme();
+    const textColor = isDark ? SUBTLE_BADGE_TEXT.dark.error : colors.error;
 
-    // Trigger haptic feedback when error appears (2026 tactile feedback standard)
     useEffect(() => {
-      if (message && Platform.OS !== "web") {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      if (!message) return;
+      if (Platform.OS !== "web") {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      }
+      if (Platform.OS === "ios") {
+        announce(message);
       }
     }, [message]);
 
@@ -47,19 +39,22 @@ export const AuthErrorMessage = memo<AuthErrorMessageProps>(
           styles.container,
           icon ? styles.containerWithIcon : undefined,
           {
-            backgroundColor: `${colors.error}15`,
-            borderColor: `${colors.error}30`,
+            backgroundColor: colors.errorSubtle,
+            borderColor: withAlpha(colors.error, 0.3),
           },
         ]}
+        accessible
         accessibilityRole="alert"
         accessibilityLiveRegion="assertive"
       >
         {icon && icon}
         <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
           style={[
             styles.text,
             icon ? styles.textWithIcon : undefined,
-            { color: colors.error },
+            { color: textColor },
           ]}
         >
           {message}

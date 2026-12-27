@@ -198,7 +198,7 @@ export function ensureMinTouchTarget(
 export function getRelativeLuminance(rgb: [number, number, number]): number {
   const [r, g, b] = rgb.map((c) => {
     const sRGB = c / 255;
-    return sRGB <= 0.03928
+    return sRGB <= 0.04045
       ? sRGB / 12.92
       : Math.pow((sRGB + 0.055) / 1.055, 2.4);
   });

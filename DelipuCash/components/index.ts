@@ -112,6 +112,9 @@ export type { BadgeProps, BadgeTone, BadgeVariant, BadgeSize } from './ui/Badge'
 export { Divider } from './ui/Divider';
 export type { DividerProps } from './ui/Divider';
 
+export { AuthErrorMessage } from './ui/AuthErrorMessage';
+export type { AuthErrorMessageProps } from './ui/AuthErrorMessage';
+
 // Video Components
 export {
   VideoPlayer,

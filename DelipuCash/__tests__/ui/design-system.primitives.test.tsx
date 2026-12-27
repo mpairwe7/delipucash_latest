@@ -1,5 +1,7 @@
 import React from 'react';
 import { Dimensions, Keyboard, Platform, Text, View } from 'react-native';
+import { Circle, Polyline } from 'react-native-svg';
+import * as Haptics from '@/utils/haptics';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import * as Reanimated from 'react-native-reanimated';
 import { PrimaryButton } from '@/components/PrimaryButton';
@@ -13,7 +15,7 @@ import { ToastProvider, useToast } from '@/components/ui/Toast';
 import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton';
 import { Surface } from '@/components/ui/Surface';
 import { Typography } from '@/components/ui/Typography';
-import { Badge } from '@/components/ui/Badge';
+import { SUBTLE_BADGE_TEXT, Badge } from '@/components/ui/Badge';
 import { Divider } from '@/components/ui/Divider';
 import { ThemedText } from '@/components/themed-text';
 import { PaymentTabSwitcher } from '@/components/payment/PaymentTabSwitcher';
@@ -23,7 +25,23 @@ import { SearchOverlay } from '@/components/cards/SearchOverlay';
 import { LeaderboardCard } from '@/components/cards/LeaderboardCard';
 import { VideoFeedSkeleton } from '@/components/video/VideoFeedSkeleton';
 import { RecordingTimer } from '@/components/livestream/RecordingTimer';
-import { StreakCounter } from '@/components/feed/GamificationComponents';
+import {
+  StreakCounter,
+  PointsDisplay,
+  DailyProgress,
+  LeaderboardSnippet,
+  RewardProgress,
+} from '@/components/feed/GamificationComponents';
+import { AuthErrorMessage } from '@/components/ui/AuthErrorMessage';
+import {
+  BarChart,
+  PieChart,
+  RatingDisplay,
+  BooleanChart,
+  MiniLineChart,
+  StatCard as SurveyStatCard,
+  WordCloud,
+} from '@/components/ui/SurveyCharts';
 import { OTPVerificationModal } from '@/components/profile/OTPVerificationModal';
 import { VideoCard } from '@/components/cards/VideoCard';
 import { makeVideo } from '@/__tests__/fixtures/video.factory';
@@ -735,5 +753,207 @@ describe('Design System Primitives', () => {
     cancelSpy.mockClear();
     unmount();
     expect(cancelSpy).toHaveBeenCalled();
+  });
+
+  it('PointsDisplay skips spring animation, handles level=0 and sessionPoints reset, and enforces 48dp target', () => {
+    const rmSpy = jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(true);
+    const springSpy = jest.spyOn(Reanimated, 'withSpring');
+    const cancelSpy = jest.spyOn(Reanimated, 'cancelAnimation');
+
+    const { getByLabelText, getByRole, queryByText, rerender, unmount } = renderWithProviders(
+      <PointsDisplay points={1250} sessionPoints={50} level={0} onPress={jest.fn()} />,
+    );
+    expect(getByLabelText('1250 points')).toBeOnTheScreen();
+    expect(queryByText('Lv.0')).toBeNull();
+    expect(queryByText('0')).toBeNull();
+    expect(getByRole('button', { name: '1250 points' }).props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ minHeight: 48, minWidth: 48 })]),
+    );
+    expect(springSpy).not.toHaveBeenCalled();
+    expect(cancelSpy).toHaveBeenCalled();
+
+    rmSpy.mockReturnValue(false);
+    rerender(<PointsDisplay points={1300} sessionPoints={60} level={4} onPress={jest.fn()} />);
+    expect(getByLabelText('1300 points, level 4')).toBeOnTheScreen();
+    expect(springSpy).toHaveBeenCalled();
+
+    springSpy.mockClear();
+    rerender(<PointsDisplay points={1300} sessionPoints={0} level={4} onPress={jest.fn()} />);
+    expect(springSpy).not.toHaveBeenCalled();
+
+    cancelSpy.mockClear();
+    unmount();
+    expect(cancelSpy).toHaveBeenCalled();
+  });
+
+  it('DailyProgress handles target=0 safely with finite strokeDashoffset and no false complete state', () => {
+    const { getByLabelText, getByText, UNSAFE_getAllByType } = renderWithProviders(
+      <DailyProgress current={0} target={0} label="Quizzes" />,
+    );
+    expect(getByLabelText('Daily Quizzes progress: 0 of 0')).toBeOnTheScreen();
+    expect(getByText('/0')).toBeOnTheScreen();
+    const circles = UNSAFE_getAllByType(Circle);
+    expect(circles.length).toBeGreaterThanOrEqual(2);
+    expect(Number.isFinite(circles[1].props.strokeDashoffset)).toBe(true);
+  });
+
+  it('LeaderboardSnippet omits entering animation when reduceMotion is true', () => {
+    const rmSpy = jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(true);
+    const delaySpy = jest.spyOn(Reanimated.SlideInRight, 'delay');
+    const users = [
+      { id: '1', name: 'Ada Lovelace', points: 1500, rank: 1 },
+      { id: '2', name: 'Grace Hopper', points: 1200, rank: 2 },
+      { id: '3', name: 'Alan Turing', points: 900, rank: 3 },
+    ];
+    const { getByText, rerender } = renderWithProviders(
+      <LeaderboardSnippet users={users} currentUserRank={7} />,
+    );
+    expect(getByText('Ada Lovelace')).toBeOnTheScreen();
+    expect(getByText('Your rank: #7')).toBeOnTheScreen();
+    expect(delaySpy).not.toHaveBeenCalled();
+
+    rmSpy.mockReturnValue(false);
+    rerender(<LeaderboardSnippet users={users} currentUserRank={4} />);
+    expect(delaySpy).toHaveBeenCalled();
+  });
+
+  it('RewardProgress uses onSuccess text in dark/light, disables non-redeemable CTA, and handles nextTier.points=0', () => {
+    jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(true);
+    const springSpy = jest.spyOn(Reanimated, 'withSpring');
+    const onRedeem = jest.fn();
+
+    const { getByText, getByRole, rerender } = renderWithProviders(
+      <RewardProgress
+        currentPoints={1000}
+        nextTier={{ points: 1000, cashValue: 5000, label: 'Mobile Money' }}
+        canRedeem={false}
+        onRedeem={onRedeem}
+      />,
+    );
+    expect(springSpy).not.toHaveBeenCalled();
+    const disabledBtn = getByRole('button', { name: 'Redeem reward' });
+    expect(disabledBtn.props.accessibilityState).toMatchObject({ disabled: true });
+    expect(getByText('Redeem Now!').props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ color: DARK_COLORS.onSuccess })]),
+    );
+
+    rerender(
+      <RewardProgress
+        currentPoints={1000}
+        nextTier={{ points: 1000, cashValue: 5000, label: 'Mobile Money' }}
+        canRedeem
+        onRedeem={onRedeem}
+      />,
+    );
+    fireEvent.press(getByRole('button', { name: 'Redeem reward' }));
+    expect(onRedeem).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      useThemeStore.setState({ isDark: false, themeMode: 'light' });
+    });
+    rerender(
+      <RewardProgress
+        currentPoints={1000}
+        nextTier={{ points: 1000, cashValue: 5000, label: 'Mobile Money' }}
+        canRedeem
+        onRedeem={onRedeem}
+      />,
+    );
+    expect(getByText('Redeem Now!').props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ color: LIGHT_COLORS.onSuccess })]),
+    );
+
+    rerender(
+      <RewardProgress
+        currentPoints={100}
+        nextTier={{ points: 0, cashValue: 5000, label: 'Mobile Money' }}
+      />,
+    );
+    expect(getByText('0%')).toBeOnTheScreen();
+    act(() => {
+      useThemeStore.setState({ isDark: true, themeMode: 'dark' });
+    });
+  });
+
+  it('AuthErrorMessage renders AA text in dark/light, supports icon, announces on iOS, and swallows rejected haptics', () => {
+    jest.spyOn(Haptics, 'notificationAsync').mockRejectedValueOnce(new Error('unsupported'));
+    const announceSpy = jest.spyOn(accessibility, 'announce').mockImplementation(() => {});
+    const origOS = Platform.OS;
+    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
+    try {
+      const { getByRole, getByText, rerender } = renderWithProviders(
+        <AuthErrorMessage message="Invalid credentials" icon={<Text>!</Text>} />,
+      );
+      const banner = getByRole('alert');
+      expect(banner.props.accessible).toBe(true);
+      expect(banner.props.accessibilityLiveRegion).toBe('assertive');
+      expect(banner.props.style).toEqual(
+        expect.arrayContaining([expect.objectContaining({ backgroundColor: DARK_COLORS.errorSubtle })]),
+      );
+      expect(getByText('Invalid credentials').props.style).toEqual(
+        expect.arrayContaining([expect.objectContaining({ color: SUBTLE_BADGE_TEXT.dark.error })]),
+      );
+      expect(announceSpy).toHaveBeenCalledWith('Invalid credentials');
+
+      act(() => {
+        useThemeStore.setState({ isDark: false, themeMode: 'light' });
+      });
+      rerender(<AuthErrorMessage message="Try again" />);
+      expect(getByText('Try again').props.style).toEqual(
+        expect.arrayContaining([expect.objectContaining({ color: LIGHT_COLORS.error })]),
+      );
+      expect(announceSpy).toHaveBeenCalledWith('Try again');
+      act(() => {
+        useThemeStore.setState({ isDark: true, themeMode: 'dark' });
+      });
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: origOS, configurable: true });
+    }
+  });
+
+  it('SurveyCharts renders proportional SVG PieChart arcs, MiniLineChart polyline, and all chart variants safely', () => {
+    const data = [
+      { label: 'Free', value: 60 },
+      { label: 'Pro', value: 30 },
+      { label: 'Team', value: 10 },
+    ];
+    const { getByText, getAllByText, UNSAFE_getAllByType } = renderWithProviders(
+      <View>
+        <BarChart data={data} title="Responses" showPercentages horizontal />
+        <BarChart data={[]} />
+        <PieChart data={data} title="Breakdown" centerText="100" />
+        <MiniLineChart data={data} />
+        <RatingDisplay average={4.2} distribution={[2, 3, 8, 24, 39]} total={76} />
+        <BooleanChart yesCount={68} noCount={32} />
+        <SurveyStatCard label="Total" value={100} trend="up" trendValue="+12%" />
+        <WordCloud words={[{ text: 'fast', count: 10 }]} />
+      </View>,
+    );
+    expect(getByText('Responses')).toBeOnTheScreen();
+    expect(getByText('No data available')).toBeOnTheScreen();
+    expect(getByText('Breakdown')).toBeOnTheScreen();
+    expect(getAllByText('100')).toHaveLength(2);
+    expect(getByText('↑ +12%')).toBeOnTheScreen();
+    expect(getByText('fast')).toBeOnTheScreen();
+
+    const circles = UNSAFE_getAllByType(Circle);
+    expect(circles).toHaveLength(4);
+    expect(circles[1].props.strokeDasharray).toBeTruthy();
+    expect(circles[2].props.transform).toContain('rotate(126');
+
+    const polylines = UNSAFE_getAllByType(Polyline);
+    expect(polylines).toHaveLength(1);
+    expect(polylines[0].props.stroke).toBe(DARK_COLORS.primaryAccent);
+    expect(polylines[0].props.points).toMatch(/^\d+\.\d+,\d+\.\d+ /);
+
+    const zeroPie = renderWithProviders(
+      <PieChart data={[{ label: 'Zero', value: 0 }]} />,
+    );
+    expect(zeroPie.UNSAFE_getAllByType(Circle)).toHaveLength(1);
+
+    const shortLine = renderWithProviders(
+      <MiniLineChart data={[{ label: 'Only', value: 10 }]} />,
+    );
+    expect(shortLine.UNSAFE_queryAllByType(Polyline)).toHaveLength(0);
   });
 });

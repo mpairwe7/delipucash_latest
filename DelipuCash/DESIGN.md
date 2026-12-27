@@ -26,6 +26,11 @@ Automated regression tests in `__tests__/ui/design-system.tokens.test.ts` guaran
 - `0` imports from deprecated `@/constants/theme`
 - `0` `withRepeat(` files missing `cancelAnimation` or `useReducedMotion` (file-level check on comment-stripped source)
 
+Additionally, three custom AST ESLint rules in `eslint-rules/design-system.js` (wired into `eslint.config.js` for `app/`, `components/`, `hooks/`, `services/`, `store/`, and `utils/`, with `utils/accessibility.ts` exempt from `no-raw-accessibility-listener`) enforce per-call-site invariants as errors:
+- `design-system/no-unguarded-with-repeat` — tracks `react-native-reanimated` imports/requires (including aliases and namespace destructuring) and requires every `withRepeat()` to sit directly inside `useEffect`/`useLayoutEffect`, be gated by an enclosing or earlier early-return reduced-motion check (rejecting inverted guards), and return a trailing cleanup calling `cancelAnimation(target)` on the same shared value (unwrapping TypeScript assertions).
+- `design-system/modal-reduced-motion-animation` — tracks `Modal` imports/requires (plus `<RN.Modal>`) and local `const` string literals, forbids hardcoded `"slide"`/`"fade"` (including TS assertions), and requires dynamic conditionals/logicals using `"slide"`/`"fade"` to yield non-animated values when reduced motion is enabled.
+- `design-system/no-raw-accessibility-listener` — tracks `AccessibilityInfo` imports/requires (including aliases, `RN.AccessibilityInfo`, TS assertions, and destructured `addEventListener`) and forbids raw `isReduceMotionEnabled` / `isScreenReaderEnabled` access and `addEventListener('reduceMotionChanged' | 'screenReaderChanged')`.
+
 ## Theme Mode (`system | light | dark`)
 
 `useThemeStore` persists `themeMode` and `isDark` via AsyncStorage and listens once to `Appearance.addChangeListener` to auto-sync when `themeMode === 'system'`.
@@ -95,3 +100,5 @@ Use `getSurfaceElevation(level, isDark, colors)` or `<Surface elevation={0 | 1 |
 - `Typography` (`components/ui/Typography.tsx`) — semantic text + tabular numerals
 - `Badge` (`components/ui/Badge.tsx`) — WCAG AA subtle/solid status pills
 - `Divider` (`components/ui/Divider.tsx`) — hairline horizontal/vertical separator
+- `AuthErrorMessage` (`components/ui/AuthErrorMessage.tsx`) — accessible alert banner using `errorSubtle`, haptic feedback, and dynamic type
+- `SurveyCharts` (`components/ui/SurveyCharts.tsx`) — `BarChart`, `PieChart`, `RatingDisplay`, `BooleanChart`, `MiniLineChart`, `StatCard`, and `WordCloud` with WCAG-checked accent palettes and `tabular-nums`

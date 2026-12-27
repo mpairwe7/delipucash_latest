@@ -12,9 +12,8 @@ import {
 
 /**
  * Visual-regression stories for the SurveyCharts presentational components — the survey
- * owner-responses analytics layer (app/survey-responses/[id].tsx). These charts are pure
- * View/Text (no SVG, no animation), so with fixed data they produce deterministic pixel
- * baselines — the survey analog of the committed question presentational baselines.
+ * owner-responses analytics layer (app/survey-responses/[id].tsx). These charts use fixed
+ * data and deterministic layout/SVG arcs (no animation) for repeatable pixel baselines.
  */
 const meta: Meta = {
   title: 'Survey/Charts',

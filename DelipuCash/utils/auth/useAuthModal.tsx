@@ -2,6 +2,7 @@ import React, { useMemo } from "react";
 import { Modal, View, StyleSheet } from "react-native";
 import { AuthWebView } from "./AuthWebView";
 import { useAuthStore, useAuthModal, AuthMode } from "./store";
+import { useReducedMotion } from "@/utils/accessibility";
 
 /**
  * Props for the AuthModal component
@@ -47,6 +48,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ testID }) => {
   const isOpen = useAuthModal(s => s.isOpen);
   const mode = useAuthModal(s => s.mode);
   const auth = useAuthStore(s => s.auth);
+  const reduceMotion = useReducedMotion();
 
   // Use canonical API URL as fallback when PROXY/BASE not set
   const proxyURL = process.env.EXPO_PUBLIC_PROXY_BASE_URL;
@@ -61,7 +63,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ testID }) => {
     <Modal
       visible={isOpen && !auth}
       transparent={true}
-      animationType="slide"
+      animationType={reduceMotion ? "none" : "slide"}
       testID={testID}
     >
       <View style={styles.container}>

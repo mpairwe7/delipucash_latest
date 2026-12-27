@@ -1,14 +1,10 @@
-/**
- * Survey Charts - Chart Components for Survey Response Visualization
- * Lightweight, RN-friendly chart components for survey analytics
- */
-
 import React from 'react';
 import {
   View,
   Text,
   StyleSheet,
 } from 'react-native';
+import Svg, { Circle, Polyline } from 'react-native-svg';
 import {
   SPACING,
   TYPOGRAPHY,
@@ -17,7 +13,7 @@ import {
   withAlpha,
   type ThemeColors,
 } from '@/utils/theme';
-import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 export const CHART_ACCENTS_DARK = ['#C084FC', '#2DD4BF', '#FB923C', '#38BDF8', '#F472B6'] as const;
 export const CHART_ACCENTS_LIGHT = ['#7E22CE', '#0F766E', '#C2410C', '#0369A1', '#BE185D'] as const;
@@ -32,10 +28,6 @@ function getChartSeriesColors(colors: ThemeColors, isDark: boolean): string[] {
     ...(isDark ? CHART_ACCENTS_DARK : CHART_ACCENTS_LIGHT),
   ];
 }
-
-// ============================================================================
-// BAR CHART
-// ============================================================================
 
 export interface BarChartData {
   label: string;
@@ -67,8 +59,8 @@ export const BarChart: React.FC<BarChartProps> = ({
 
   if (!data || data.length === 0) {
     return (
-      <View style={[styles.emptyChart, { height }]}>
-        <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+      <View style={[styles.emptyChart, { minHeight: height }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.emptyText, { color: colors.textMuted }]}>
           No data available
         </Text>
       </View>
@@ -76,8 +68,9 @@ export const BarChart: React.FC<BarChartProps> = ({
   }
 
   const displayData = data.slice(0, maxBars);
-  const maxValue = Math.max(...displayData.map((d) => d.value), 1);
-  const total = displayData.reduce((sum, d) => sum + d.value, 0);
+  const safeValues = displayData.map((d) => Math.max(0, d.value));
+  const maxValue = Math.max(...safeValues, 1);
+  const total = safeValues.reduce((sum, val) => sum + val, 0);
 
   const defaultColors = getChartSeriesColors(colors, isDark);
 
@@ -85,22 +78,25 @@ export const BarChart: React.FC<BarChartProps> = ({
     return (
       <View style={styles.chartContainer}>
         {title && (
-          <Text style={[styles.chartTitle, { color: colors.text }]}>{title}</Text>
+          <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.chartTitle, { color: colors.text }]}>{title}</Text>
         )}
         <View style={styles.horizontalBarsContainer}>
           {displayData.map((item, index) => {
-            const barWidth = (item.value / maxValue) * 100;
+            const safeVal = safeValues[index];
+            const barWidth = (safeVal / maxValue) * 100;
             const barColor = item.color || defaultColors[index % defaultColors.length];
-            const percentage = total > 0 ? ((item.value / total) * 100).toFixed(1) : '0';
+            const percentage = total > 0 ? ((safeVal / total) * 100).toFixed(1) : '0';
 
             return (
               <View
                 key={index}
                 style={styles.horizontalBarRow}
                 accessible
-                accessibilityLabel={`${item.label}: ${showPercentages ? `${percentage}%` : item.value}`}
+                accessibilityLabel={`${item.label}: ${showPercentages ? `${percentage}%` : safeVal}`}
               >
                 <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
                   style={[styles.barLabel, { color: colors.textSecondary }]}
                   numberOfLines={1}
                 >
@@ -116,8 +112,8 @@ export const BarChart: React.FC<BarChartProps> = ({
                       },
                     ]}
                   />
-                  <Text style={[styles.barValue, { color: colors.text }]}>
-                    {showPercentages ? `${percentage}%` : item.value}
+                  <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.barValue, { color: colors.text }]}>
+                    {showPercentages ? `${percentage}%` : safeVal}
                   </Text>
                 </View>
               </View>
@@ -128,7 +124,6 @@ export const BarChart: React.FC<BarChartProps> = ({
     );
   }
 
-  // Vertical bars
   const barWidth = Math.max(
     12,
     Math.min(40, (screenWidth - SPACING.xl * 2 - SPACING.sm * displayData.length) / displayData.length),
@@ -137,24 +132,25 @@ export const BarChart: React.FC<BarChartProps> = ({
   return (
     <View style={styles.chartContainer}>
       {title && (
-        <Text style={[styles.chartTitle, { color: colors.text }]}>{title}</Text>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.chartTitle, { color: colors.text }]}>{title}</Text>
       )}
-      <View style={[styles.verticalBarsContainer, { height }]}>
+      <View style={[styles.verticalBarsContainer, { minHeight: height }]}>
         {displayData.map((item, index) => {
-          const barHeight = (item.value / maxValue) * (height - 40);
+          const safeVal = safeValues[index];
+          const barHeight = (safeVal / maxValue) * (height - 40);
           const barColor = item.color || defaultColors[index % defaultColors.length];
-          const percentage = total > 0 ? ((item.value / total) * 100).toFixed(0) : '0';
+          const percentage = total > 0 ? ((safeVal / total) * 100).toFixed(0) : '0';
 
           return (
             <View
               key={index}
               style={styles.verticalBarColumn}
               accessible
-              accessibilityLabel={`${item.label}: ${showPercentages ? `${percentage}%` : item.value}`}
+              accessibilityLabel={`${item.label}: ${showPercentages ? `${percentage}%` : safeVal}`}
             >
               {showValues && (
-                <Text style={[styles.verticalBarValue, { color: colors.textSecondary }]}>
-                  {showPercentages ? `${percentage}%` : item.value}
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.verticalBarValue, { color: colors.textSecondary }]}>
+                  {showPercentages ? `${percentage}%` : safeVal}
                 </Text>
               )}
               <View
@@ -168,6 +164,8 @@ export const BarChart: React.FC<BarChartProps> = ({
                 ]}
               />
               <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
                 style={[styles.verticalBarLabel, { color: colors.textSecondary }]}
                 numberOfLines={1}
               >
@@ -180,10 +178,6 @@ export const BarChart: React.FC<BarChartProps> = ({
     </View>
   );
 };
-
-// ============================================================================
-// PIE / DONUT CHART
-// ============================================================================
 
 export interface PieChartData {
   label: string;
@@ -212,22 +206,22 @@ export const PieChart: React.FC<PieChartProps> = ({
 
   if (!data || data.length === 0) {
     return (
-      <View style={[styles.emptyChart, { height: size }]}>
-        <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+      <View style={[styles.emptyChart, { minHeight: size }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.emptyText, { color: colors.textMuted }]}>
           No data available
         </Text>
       </View>
     );
   }
 
-  const total = data.reduce((sum, d) => sum + d.value, 0);
+  const safeData = data.map((d) => ({ ...d, value: Math.max(0, d.value) }));
+  const total = safeData.reduce((sum, d) => sum + d.value, 0);
   const defaultColors = getChartSeriesColors(colors, isDark);
 
-  // Calculate segments
   let cumulativePercentage = 0;
-  const segments = data.map((item, index) => {
+  const segments = safeData.map((item, index) => {
     const percentage = total > 0 ? (item.value / total) * 100 : 0;
-    const startAngle = cumulativePercentage * 3.6; // Convert to degrees
+    const startAngle = cumulativePercentage * 3.6;
     cumulativePercentage += percentage;
     return {
       ...item,
@@ -237,81 +231,57 @@ export const PieChart: React.FC<PieChartProps> = ({
     };
   });
 
+  const outerRadius = size / 2;
+  const clampedInner = Math.max(0, Math.min(innerRadius, outerRadius - 1));
+  const strokeWidth = outerRadius - clampedInner;
+  const radius = clampedInner + strokeWidth / 2;
+  const circumference = 2 * Math.PI * radius;
+
   return (
     <View style={styles.chartContainer}>
       {title && (
-        <Text style={[styles.chartTitle, { color: colors.text }]}>{title}</Text>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.chartTitle, { color: colors.text }]}>{title}</Text>
       )}
       <View style={styles.pieChartWrapper}>
         <View style={[styles.pieChartContainer, { width: size, height: size }]}>
-          {/* Background circle */}
-          <View
-            style={[
-              styles.pieBackground,
-              {
-                width: size,
-                height: size,
-                borderRadius: size / 2,
-                backgroundColor: colors.border,
-              },
-            ]}
-          />
-          
-          {/* Colored segments - simplified representation */}
-          <View style={[styles.pieSegmentsContainer, { width: size, height: size }]}>
-            {segments.map((segment, index) => {
-              const segmentStyle = {
-                position: 'absolute' as const,
-                width: size / 2,
-                height: size,
-                overflow: 'hidden' as const,
-                left: index % 2 === 0 ? 0 : size / 2,
-              };
-              
-              return (
-                <View key={index} style={segmentStyle}>
-                  <View
-                    style={{
-                      position: 'absolute',
-                      width: size,
-                      height: size,
-                      borderRadius: size / 2,
-                      backgroundColor: segment.color,
-                      left: index % 2 === 0 ? 0 : -size / 2,
-                      opacity: 0.1 + (segment.percentage / 100) * 0.9,
-                    }}
-                  />
-                </View>
-              );
-            })}
-          </View>
-
-          {/* Inner circle for donut */}
-          {innerRadius > 0 && (
-            <View
-              style={[
-                styles.pieInner,
-                {
-                  width: innerRadius * 2,
-                  height: innerRadius * 2,
-                  borderRadius: innerRadius,
-                  backgroundColor: colors.background,
-                },
-              ]}
+          <Svg width={size} height={size}>
+            <Circle
+              cx={outerRadius}
+              cy={outerRadius}
+              r={radius}
+              stroke={colors.border}
+              strokeWidth={strokeWidth}
+              fill="transparent"
             />
-          )}
+            {total > 0 &&
+              segments.map((segment, index) => {
+                if (segment.percentage <= 0) return null;
+                const arcLength = (segment.percentage / 100) * circumference;
+                return (
+                  <Circle
+                    key={index}
+                    cx={outerRadius}
+                    cy={outerRadius}
+                    r={radius}
+                    stroke={segment.color}
+                    strokeWidth={strokeWidth}
+                    fill="transparent"
+                    strokeDasharray={`${arcLength} ${circumference}`}
+                    transform={`rotate(${-90 + segment.startAngle} ${outerRadius} ${outerRadius})`}
+                  />
+                );
+              })}
+          </Svg>
 
-          {/* Center text */}
           {centerText && innerRadius > 0 && (
             <View style={styles.pieCenterText}>
-              <Text style={[styles.centerTextValue, { color: colors.text }]}>
+              <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.centerTextValue, { color: colors.text }]}>
                 {centerText}
               </Text>
             </View>
           )}
         </View>
 
-        {/* Legend */}
         {showLegend && (
           <View style={styles.legendContainer}>
             {segments.map((segment, index) => (
@@ -323,12 +293,14 @@ export const PieChart: React.FC<PieChartProps> = ({
                   ]}
                 />
                 <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
                   style={[styles.legendLabel, { color: colors.textSecondary }]}
                   numberOfLines={1}
                 >
                   {segment.label}
                 </Text>
-                <Text style={[styles.legendValue, { color: colors.text }]}>
+                <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.legendValue, { color: colors.text }]}>
                   {segment.percentage.toFixed(1)}%
                 </Text>
               </View>
@@ -339,10 +311,6 @@ export const PieChart: React.FC<PieChartProps> = ({
     </View>
   );
 };
-
-// ============================================================================
-// RATING DISPLAY
-// ============================================================================
 
 interface RatingDisplayProps {
   average: number;
@@ -362,13 +330,15 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
   return (
     <View style={styles.ratingContainer}>
       <View style={styles.ratingHeader}>
-        <Text style={[styles.ratingAverage, { color: colors.text }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.ratingAverage, { color: colors.text }]}>
           {average.toFixed(1)}
         </Text>
         <View style={styles.starsContainer}>
           {Array.from({ length: maxRating }, (_, i) => (
             <Text
               key={i}
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
               style={[
                 styles.starIcon,
                 { color: i < Math.round(average) ? colors.warning : colors.border },
@@ -378,7 +348,7 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
             </Text>
           ))}
         </View>
-        <Text style={[styles.ratingTotal, { color: colors.textMuted }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.ratingTotal, { color: colors.textMuted }]}>
           {total} responses
         </Text>
       </View>
@@ -386,10 +356,10 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
         {distribution.slice().reverse().map((count, index) => {
           const rating = maxRating - index;
           const percentage = total > 0 ? (count / total) * 100 : 0;
-          
+
           return (
             <View key={rating} style={styles.ratingBarRow}>
-              <Text style={[styles.ratingLabel, { color: colors.textSecondary }]}>
+              <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.ratingLabel, { color: colors.textSecondary }]}>
                 {rating}
               </Text>
               <View style={[styles.ratingBarBg, { backgroundColor: colors.border }]}>
@@ -403,7 +373,7 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
                   ]}
                 />
               </View>
-              <Text style={[styles.ratingCount, { color: colors.textMuted }]}>
+              <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.ratingCount, { color: colors.textMuted }]}>
                 {count}
               </Text>
             </View>
@@ -413,10 +383,6 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
     </View>
   );
 };
-
-// ============================================================================
-// BOOLEAN CHART (Yes/No)
-// ============================================================================
 
 interface BooleanChartProps {
   yesCount: number;
@@ -463,13 +429,13 @@ export const BooleanChart: React.FC<BooleanChartProps> = ({
       <View style={styles.booleanLabels}>
         <View style={styles.booleanLabelItem}>
           <View style={[styles.booleanDot, { backgroundColor: colors.success }]} />
-          <Text style={[styles.booleanLabelText, { color: colors.text }]}>
+          <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.booleanLabelText, { color: colors.text }]}>
             {yesLabel}: {yesCount} ({yesPercent.toFixed(1)}%)
           </Text>
         </View>
         <View style={styles.booleanLabelItem}>
           <View style={[styles.booleanDot, { backgroundColor: colors.error }]} />
-          <Text style={[styles.booleanLabelText, { color: colors.text }]}>
+          <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.booleanLabelText, { color: colors.text }]}>
             {noLabel}: {noCount} ({noPercent.toFixed(1)}%)
           </Text>
         </View>
@@ -477,10 +443,6 @@ export const BooleanChart: React.FC<BooleanChartProps> = ({
     </View>
   );
 };
-
-// ============================================================================
-// MINI LINE CHART (for trends)
-// ============================================================================
 
 interface MiniLineChartProps {
   data: { label: string; value: number }[];
@@ -494,7 +456,7 @@ export const MiniLineChart: React.FC<MiniLineChartProps> = ({
   color,
 }) => {
   const { colors } = useTheme();
-  const lineColor = color || colors.primary;
+  const lineColor = color || colors.primaryAccent;
 
   if (!data || data.length < 2) {
     return null;
@@ -504,54 +466,51 @@ export const MiniLineChart: React.FC<MiniLineChartProps> = ({
   const minValue = Math.min(...data.map((d) => d.value), 0);
   const range = maxValue - minValue || 1;
 
-  // Calculate bar heights for each data point
-  const barData = data.map((d) => ({
-    label: d.label,
-    value: d.value,
-    height: ((d.value - minValue) / range) * 100,
-  }));
+  const viewWidth = 200;
+  const padding = 4;
+  const usableWidth = viewWidth - padding * 2;
+  const usableHeight = Math.max(height - padding * 2, 1);
+
+  const points = data
+    .map((d, index) => {
+      const x = padding + (index / (data.length - 1)) * usableWidth;
+      const y = padding + usableHeight - ((d.value - minValue) / range) * usableHeight;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
 
   return (
-    <View style={[styles.miniLineContainer, { height: height + 24 }]}>
-      {/* Chart area with bars */}
+    <View style={[styles.miniLineContainer, { minHeight: height + 24 }]}>
       <View style={[styles.miniLineInner, { height }]}>
-        {/* Grid lines */}
         <View style={[styles.miniLineGrid, { borderColor: colors.border }]} />
-        
-        {/* Bars representing data points */}
-        <View style={styles.miniLineBarsContainer}>
-          {barData.map((d, index) => (
-            <View key={index} style={styles.miniLineBarWrapper}>
-              <View
-                style={[
-                  styles.miniLineBar,
-                  {
-                    height: `${Math.max(d.height, 5)}%`,
-                    backgroundColor: lineColor,
-                  },
-                ]}
-              />
-            </View>
-          ))}
-        </View>
+        <Svg
+          width="100%"
+          height={height}
+          viewBox={`0 0 ${viewWidth} ${height}`}
+          preserveAspectRatio="none"
+        >
+          <Polyline
+            points={points}
+            stroke={lineColor}
+            strokeWidth={2}
+            fill="none"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </Svg>
       </View>
-      
-      {/* X-axis labels */}
+
       <View style={styles.miniLineLabels}>
-        <Text style={[styles.miniLineLabel, { color: colors.textMuted }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.miniLineLabel, { color: colors.textMuted }]}>
           {data[0].label}
         </Text>
-        <Text style={[styles.miniLineLabel, { color: colors.textMuted }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.miniLineLabel, { color: colors.textMuted }]}>
           {data[data.length - 1].label}
         </Text>
       </View>
     </View>
   );
 };
-
-// ============================================================================
-// STAT CARD
-// ============================================================================
 
 interface StatCardProps {
   label: string;
@@ -581,22 +540,22 @@ export const StatCard: React.FC<StatCardProps> = ({
     <View style={[styles.statCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
       <View style={styles.statCardHeader}>
         {icon && <View style={styles.statCardIcon}>{icon}</View>}
-        <Text style={[styles.statCardLabel, { color: colors.textSecondary }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.statCardLabel, { color: colors.textSecondary }]}>
           {label}
         </Text>
       </View>
-      <Text style={[styles.statCardValue, { color: colors.text }]}>
+      <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.statCardValue, { color: colors.text }]}>
         {value}
       </Text>
       {(subtext || trendValue) && (
         <View style={styles.statCardFooter}>
           {subtext && (
-            <Text style={[styles.statCardSubtext, { color: colors.textMuted }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.statCardSubtext, { color: colors.textMuted }]}>
               {subtext}
             </Text>
           )}
           {trendValue && (
-            <Text style={[styles.statCardTrend, { color: trendColor }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.statCardTrend, { color: trendColor }]}>
               {trend === 'up' ? '↑' : trend === 'down' ? '↓' : '•'} {trendValue}
             </Text>
           )}
@@ -605,10 +564,6 @@ export const StatCard: React.FC<StatCardProps> = ({
     </View>
   );
 };
-
-// ============================================================================
-// WORD CLOUD (simplified)
-// ============================================================================
 
 interface WordCloudProps {
   words: { text: string; count: number }[];
@@ -624,7 +579,7 @@ export const WordCloud: React.FC<WordCloudProps> = ({
   if (!words || words.length === 0) {
     return (
       <View style={styles.emptyChart}>
-        <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+        <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.emptyText, { color: colors.textMuted }]}>
           No text data available
         </Text>
       </View>
@@ -644,7 +599,7 @@ export const WordCloud: React.FC<WordCloudProps> = ({
       {sortedWords.map((word, index) => {
         const scale = 0.7 + ((word.count - minCount) / range) * 0.6;
         const opacity = 0.5 + ((word.count - minCount) / range) * 0.5;
-        
+
         return (
           <View
             key={index}
@@ -657,6 +612,8 @@ export const WordCloud: React.FC<WordCloudProps> = ({
             ]}
           >
             <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.label}
               style={[
                 styles.wordText,
                 {
@@ -667,7 +624,7 @@ export const WordCloud: React.FC<WordCloudProps> = ({
             >
               {word.text}
             </Text>
-            <Text style={[styles.wordCount, { color: colors.textMuted }]}>
+            <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.wordCount, { color: colors.textMuted }]}>
               {word.count}
             </Text>
           </View>
@@ -677,12 +634,7 @@ export const WordCloud: React.FC<WordCloudProps> = ({
   );
 };
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
-  // Common
   chartContainer: {
     marginVertical: SPACING.sm,
   },
@@ -700,8 +652,6 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
   },
-
-  // Horizontal Bar Chart
   horizontalBarsContainer: {
     gap: SPACING.sm,
   },
@@ -732,8 +682,6 @@ const styles = StyleSheet.create({
     minWidth: 40,
     fontVariant: ['tabular-nums'],
   },
-
-  // Vertical Bar Chart
   verticalBarsContainer: {
     flexDirection: 'row',
     alignItems: 'flex-end',
@@ -759,8 +707,6 @@ const styles = StyleSheet.create({
     maxWidth: 50,
     textAlign: 'center',
   },
-
-  // Pie Chart
   pieChartWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -770,18 +716,6 @@ const styles = StyleSheet.create({
     position: 'relative',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  pieBackground: {
-    position: 'absolute',
-  },
-  pieSegmentsContainer: {
-    position: 'absolute',
-    overflow: 'hidden',
-    borderRadius: 9999,
-  },
-  pieSegment: {},
-  pieInner: {
-    position: 'absolute',
   },
   pieCenterText: {
     position: 'absolute',
@@ -817,8 +751,6 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.sm,
     fontVariant: ['tabular-nums'],
   },
-
-  // Rating Display
   ratingContainer: {
     gap: SPACING.md,
   },
@@ -842,6 +774,7 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
     marginLeft: 'auto',
+    fontVariant: ['tabular-nums'],
   },
   ratingBars: {
     gap: SPACING.xs,
@@ -852,7 +785,7 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
   },
   ratingLabel: {
-    width: 16,
+    minWidth: 16,
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
     textAlign: 'center',
@@ -868,14 +801,12 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.full,
   },
   ratingCount: {
-    width: 30,
+    minWidth: 30,
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.xs,
     textAlign: 'right',
     fontVariant: ['tabular-nums'],
   },
-
-  // Boolean Chart
   booleanContainer: {
     gap: SPACING.md,
   },
@@ -897,7 +828,9 @@ const styles = StyleSheet.create({
   },
   booleanLabels: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
+    gap: SPACING.sm,
   },
   booleanLabelItem: {
     flexDirection: 'row',
@@ -914,13 +847,8 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.sm,
     fontVariant: ['tabular-nums'],
   },
-
-  // Mini Line Chart
-  miniLineContainer: {
-    overflow: 'hidden',
-  },
+  miniLineContainer: {},
   miniLineInner: {
-    flex: 1,
     position: 'relative',
   },
   miniLineGrid: {
@@ -931,22 +859,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     opacity: 0.3,
   },
-  miniLineBarsContainer: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 2,
-    paddingHorizontal: 2,
-  },
-  miniLineBarWrapper: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  miniLineBar: {
-    width: '100%',
-    borderRadius: 2,
-    minHeight: 3,
-  },
   miniLineLabels: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -956,8 +868,6 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.xs,
   },
-
-  // Stat Card
   statCard: {
     padding: SPACING.md,
     borderRadius: RADIUS.lg,
@@ -983,8 +893,9 @@ const styles = StyleSheet.create({
   },
   statCardFooter: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: SPACING.sm,
+    gap: SPACING.xs,
   },
   statCardSubtext: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
@@ -995,8 +906,6 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.xs,
     fontVariant: ['tabular-nums'],
   },
-
-  // Word Cloud
   wordCloudContainer: {
     flexDirection: 'row',
     flexWrap: 'wrap',

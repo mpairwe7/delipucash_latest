@@ -220,8 +220,6 @@ const SurveyAttemptScreen = (): React.ReactElement => {
     return ugx != null ? `${points} pts (~${formatCurrency(ugx)})` : `${points} pts`;
   }, [rewardConfig]);
 
-  // Client state: Zustand store (draft auto-save, progress tracking)
-  // ── State via useShallow (grouped, re-render safe) ──
   const { currentQuestionIndex, answers, submissionStatus, submittedReward } = useSurveyAttemptStore(
     useShallow((s) => ({
       currentQuestionIndex: s.currentQuestionIndex,
@@ -230,9 +228,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       submittedReward: s.submittedReward,
     }))
   );
-  // ── Actions (stable references — no useShallow needed) ──
   const storeStartAttempt = useSurveyAttemptStore((s) => s.startAttempt);
-  const storeAbandonAttempt = useSurveyAttemptStore((s) => s.abandonAttempt);
   const storeSetAnswer = useSurveyAttemptStore((s) => s.setAnswer);
   const storeGoNext = useSurveyAttemptStore((s) => s.goNext);
   const storeGoPrevious = useSurveyAttemptStore((s) => s.goPrevious);
@@ -244,7 +240,6 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const storeSetCurrentIndex = useSurveyAttemptStore((s) => s.setCurrentIndex);
   const storeSetTotalQuestions = useSurveyAttemptStore((s) => s.setTotalQuestions);
 
-  // Local UI state
   const [showReview, setShowReview] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
   const [showDropdownModal, setShowDropdownModal] = useState(false);
@@ -254,7 +249,6 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [isFileUploading, setIsFileUploading] = useState(false);
   
-  // Refs for keyboard handling and scroll
   const scrollViewRef = useRef<ScrollView>(null);
   const textInputRef = useRef<TextInput>(null);
 
@@ -263,34 +257,28 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const modalScale = useRef(new Animated.Value(0.95)).current;
 
 
-  // Initialize attempt store when survey loads
   useEffect(() => {
     if (surveyData && id && !attemptStatus?.hasAttempted) {
       const totalQ = surveyData.uploads?.length || 0;
-      if (totalQ > 0) {
+      if (totalQ > 0 && useSurveyAttemptStore.getState().activeSurveyId !== id) {
         storeStartAttempt(id, totalQ);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [surveyData, id, attemptStatus?.hasAttempted]);
+  }, [surveyData, id, attemptStatus?.hasAttempted, storeStartAttempt]);
 
-  // Clean up on unmount — save draft if not submitted
   useEffect(() => {
     return () => {
       if (useSurveyAttemptStore.getState().submissionStatus !== 'submitted') {
-        storeAbandonAttempt();
+        useSurveyAttemptStore.getState().abandonAttempt();
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Keyboard visibility handling for scroll accessibility
   useEffect(() => {
     const keyboardDidShowListener = Keyboard.addListener(
       Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
       () => {
         setIsKeyboardVisible(true);
-        // Scroll to keep input visible
         setTimeout(() => {
           scrollViewRef.current?.scrollToEnd({ animated: !isReducedMotion });
         }, 100);

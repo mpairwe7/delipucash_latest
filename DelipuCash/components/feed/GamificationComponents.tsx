@@ -1,22 +1,4 @@
-/**
- * Gamification Components
- * 
- * Collection of gamification UI elements inspired by:
- * - Duolingo: Streak counter, XP progress, daily goals
- * - Swagbucks: Points display, redemption progress
- * - Brainly: Leaderboard snippets, achievement badges
- * - Stack Overflow: Reputation badges, progress bars
- * 
- * Components:
- * - StreakCounter: Daily streak with fire animation
- * - PointsDisplay: Animated points counter with level
- * - DailyProgress: Circular/linear progress to daily goal
- * - LeaderboardSnippet: Top 3 users mini-leaderboard
- * - AchievementBadge: Unlocked achievement display
- * - RewardProgress: Progress to next redemption tier
- */
-
-import React, { memo, useEffect, useCallback } from "react";
+import React, { memo, useEffect, useCallback, useId } from "react";
 import {
   View,
   Text,
@@ -47,6 +29,7 @@ import {
   Sparkles,
 } from "lucide-react-native";
 import {
+  COMPONENT_SIZE,
   useTheme,
   SPACING,
   TYPOGRAPHY,
@@ -57,19 +40,12 @@ import {
 import * as Haptics from "@/utils/haptics";
 import Svg, { Circle, Defs, LinearGradient, Stop } from "react-native-svg";
 import { useReducedMotion } from "@/utils/accessibility";
-
-// ============================================================================
-// STREAK COUNTER
-// ============================================================================
+import { FONT_SCALE } from "@/hooks/useResponsiveLayout";
 
 export interface StreakCounterProps {
-  /** Current streak count */
   streak: number;
-  /** Whether streak is active today */
   isActiveToday?: boolean;
-  /** Press handler for streak details */
   onPress?: () => void;
-  /** Size variant */
   size?: "compact" | "default" | "large";
 }
 
@@ -81,8 +57,7 @@ function StreakCounterComponent({
 }: StreakCounterProps): React.ReactElement {
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
-  
-  // Animation values
+
   const flameScale = useSharedValue(1);
   const flameRotation = useSharedValue(0);
 
@@ -139,6 +114,7 @@ function StreakCounterComponent({
       onPress={onPress}
       style={[
         styles.streakContainer,
+        onPress && styles.interactiveTarget,
         { 
           backgroundColor: withAlpha(streakColor, 0.12),
           borderColor: glowColor,
@@ -156,6 +132,8 @@ function StreakCounterComponent({
         />
       </Animated.View>
       <Text 
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.label}
         style={[
           styles.streakText, 
           { 
@@ -172,22 +150,13 @@ function StreakCounterComponent({
 
 export const StreakCounter = memo(StreakCounterComponent);
 
-// ============================================================================
-// POINTS DISPLAY
-// ============================================================================
-
 export interface PointsDisplayProps {
-  /** Current points */
   points: number;
   /** Points earned in current session (for animation) */
   sessionPoints?: number;
-  /** User level */
   level?: number;
-  /** Press handler */
   onPress?: () => void;
-  /** Size variant */
   size?: "compact" | "default" | "large";
-  /** Show level badge */
   showLevel?: boolean;
 }
 
@@ -200,18 +169,28 @@ function PointsDisplayComponent({
   showLevel = true,
 }: PointsDisplayProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   
-  // Animation for points change
   const pointsScale = useSharedValue(1);
 
   useEffect(() => {
+    if (reduceMotion) {
+      cancelAnimation(pointsScale);
+      pointsScale.value = 1;
+      return;
+    }
     if (sessionPoints > 0) {
       pointsScale.value = withSequence(
         withSpring(1.2, { damping: 8 }),
         withSpring(1, { damping: 12 })
       );
+    } else {
+      pointsScale.value = 1;
     }
-  }, [sessionPoints, pointsScale]);
+    return () => {
+      cancelAnimation(pointsScale);
+    };
+  }, [sessionPoints, pointsScale, reduceMotion]);
 
   const animatedPointsStyle = useAnimatedStyle(() => ({
     transform: [{ scale: pointsScale.value }],
@@ -234,25 +213,32 @@ function PointsDisplayComponent({
       onPress={onPress}
       style={[
         styles.pointsContainer,
-        { backgroundColor: withAlpha(colors.primary, 0.12) },
+        onPress && styles.interactiveTarget,
+        { backgroundColor: withAlpha(colors.primaryAccent, 0.12) },
       ]}
       accessibilityRole="button"
-      accessibilityLabel={`${points} points${level ? `, level ${level}` : ""}`}
+      accessibilityLabel={`${points} points${level != null && level > 0 ? `, level ${level}` : ""}`}
       accessibilityHint="Double tap for points details"
     >
-      <Star size={sizeConfig.icon} color={colors.primary} fill={colors.primary} />
+      <Star size={sizeConfig.icon} color={colors.primaryAccent} fill={colors.primaryAccent} />
       <Animated.Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.label}
         style={[
           styles.pointsText,
-          { color: colors.primary, fontSize: sizeConfig.text },
+          { color: colors.primaryAccent, fontSize: sizeConfig.text },
           animatedPointsStyle,
         ]}
       >
         {formatPoints(points)}
       </Animated.Text>
-      {showLevel && level && (
+      {showLevel && level != null && level > 0 && (
         <View style={[styles.levelBadge, { backgroundColor: colors.primary }]}>
-          <Text style={[styles.levelText, { color: colors.primaryText }]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.label}
+            style={[styles.levelText, { color: colors.primaryText }]}
+          >
             Lv.{level}
           </Text>
         </View>
@@ -263,20 +249,11 @@ function PointsDisplayComponent({
 
 export const PointsDisplay = memo(PointsDisplayComponent);
 
-// ============================================================================
-// DAILY PROGRESS (Circular)
-// ============================================================================
-
 export interface DailyProgressProps {
-  /** Current progress value */
   current: number;
-  /** Target/goal value */
   target: number;
-  /** Label (e.g., "Questions", "Points") */
   label: string;
-  /** Size of the circle */
   size?: number;
-  /** Press handler */
   onPress?: () => void;
 }
 
@@ -288,31 +265,33 @@ function DailyProgressComponent({
   onPress,
 }: DailyProgressProps): React.ReactElement {
   const { colors } = useTheme();
-  
-  const progress = Math.min(current / target, 1);
+  const rawId = useId();
+  const gradientId = `dp_${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const safeCurrent = Math.max(0, current);
+
+  const progress = target > 0 ? Math.min(safeCurrent / target, 1) : 0;
   const radius = (size - 8) / 2;
   const circumference = 2 * Math.PI * radius;
   const strokeDashoffset = circumference * (1 - progress);
 
-  const isComplete = current >= target;
+  const isComplete = target > 0 && safeCurrent >= target;
 
   return (
     <Pressable
       onPress={onPress}
       style={styles.dailyProgressContainer}
       accessibilityRole="progressbar"
-      accessibilityLabel={`Daily ${label} progress: ${current} of ${target}`}
-      accessibilityValue={{ min: 0, max: target, now: current }}
+      accessibilityLabel={`Daily ${label} progress: ${safeCurrent} of ${target}`}
+      accessibilityValue={{ min: 0, max: target, now: safeCurrent }}
     >
       <View style={{ width: size, height: size }}>
         <Svg width={size} height={size}>
           <Defs>
-            <LinearGradient id="progressGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+            <LinearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="0%">
               <Stop offset="0%" stopColor={colors.primary} />
               <Stop offset="100%" stopColor={colors.success} />
             </LinearGradient>
           </Defs>
-          {/* Background circle */}
           <Circle
             cx={size / 2}
             cy={size / 2}
@@ -321,12 +300,11 @@ function DailyProgressComponent({
             strokeWidth={6}
             fill="transparent"
           />
-          {/* Progress circle */}
           <Circle
             cx={size / 2}
             cy={size / 2}
             r={radius}
-            stroke="url(#progressGradient)"
+            stroke={`url(#${gradientId})`}
             strokeWidth={6}
             fill="transparent"
             strokeLinecap="round"
@@ -340,17 +318,33 @@ function DailyProgressComponent({
             <CheckCircle2 size={24} color={colors.success} />
           ) : (
             <>
-              <Text style={[styles.dailyProgressValue, { color: colors.text }]}>
-                {current}
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                adjustsFontSizeToFit
+                numberOfLines={1}
+                style={[styles.dailyProgressValue, { color: colors.text }]}
+              >
+                {safeCurrent}
               </Text>
-              <Text style={[styles.dailyProgressTarget, { color: colors.textMuted }]}>
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                adjustsFontSizeToFit
+                numberOfLines={1}
+                style={[styles.dailyProgressTarget, { color: colors.textMuted }]}
+              >
                 /{target}
               </Text>
             </>
           )}
         </View>
       </View>
-      <Text style={[styles.dailyProgressLabel, { color: colors.textMuted }]}>
+      <Text
+        allowFontScaling
+        maxFontSizeMultiplier={FONT_SCALE.label}
+        style={[styles.dailyProgressLabel, { color: colors.textMuted }]}
+      >
         {label}
       </Text>
     </Pressable>
@@ -358,10 +352,6 @@ function DailyProgressComponent({
 }
 
 export const DailyProgress = memo(DailyProgressComponent);
-
-// ============================================================================
-// LEADERBOARD SNIPPET
-// ============================================================================
 
 export interface LeaderboardUser {
   id: string;
@@ -372,13 +362,9 @@ export interface LeaderboardUser {
 }
 
 export interface LeaderboardSnippetProps {
-  /** Top users to display */
   users: LeaderboardUser[];
-  /** Current user's rank (for highlighting) */
   currentUserRank?: number;
-  /** Press handler for full leaderboard */
   onPress?: () => void;
-  /** Title */
   title?: string;
 }
 
@@ -389,6 +375,7 @@ function LeaderboardSnippetComponent({
   title = "Top Earners Today",
 }: LeaderboardSnippetProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
   const getRankIcon = (rank: number) => {
     switch (rank) {
@@ -409,7 +396,11 @@ function LeaderboardSnippetComponent({
       <View style={styles.leaderboardHeader}>
         <View style={styles.leaderboardTitleRow}>
           <Trophy size={18} color={colors.warning} />
-          <Text style={[styles.leaderboardTitle, { color: colors.text }]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.heading}
+            style={[styles.leaderboardTitle, { color: colors.text }]}
+          >
             {title}
           </Text>
         </View>
@@ -424,47 +415,57 @@ function LeaderboardSnippetComponent({
           return (
             <Animated.View
               key={user.id}
-              entering={SlideInRight.delay(index * 100).duration(300)}
+              entering={reduceMotion ? undefined : SlideInRight.delay(index * 100).duration(300)}
               style={[
                 styles.leaderboardItem,
                 currentUserRank === user.rank && {
-                  backgroundColor: withAlpha(colors.primary, 0.1),
+                  backgroundColor: withAlpha(colors.primaryAccent, 0.1),
                 },
               ]}
             >
-              {/* Rank */}
               <View style={styles.rankContainer}>
                 {RankIcon ? (
                   <RankIcon size={18} color={rankInfo?.color} fill={rankInfo?.color} />
                 ) : (
-                  <Text style={[styles.rankText, { color: colors.textMuted }]}>
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.label}
+                    style={[styles.rankText, { color: colors.textMuted }]}
+                  >
                     #{user.rank}
                   </Text>
                 )}
               </View>
 
-              {/* Avatar */}
               <View 
                 style={[
                   styles.leaderboardAvatar,
-                  { backgroundColor: withAlpha(colors.primary, 0.15) },
+                  { backgroundColor: withAlpha(colors.primaryAccent, 0.15) },
                 ]}
               >
-                <Text style={[styles.avatarText, { color: colors.primary }]}>
+                <Text
+                  allowFontScaling
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.avatarText, { color: colors.primaryAccent }]}
+                >
                   {user.name.charAt(0).toUpperCase()}
                 </Text>
               </View>
 
-              {/* Name */}
               <Text 
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.body}
                 style={[styles.leaderboardName, { color: colors.text }]}
                 numberOfLines={1}
               >
                 {user.name}
               </Text>
 
-              {/* Points */}
-              <Text style={[styles.leaderboardPoints, { color: colors.primary }]}>
+              <Text
+                allowFontScaling
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                style={[styles.leaderboardPoints, { color: colors.primaryAccent }]}
+              >
                 {user.points.toLocaleString()}
               </Text>
             </Animated.View>
@@ -472,7 +473,6 @@ function LeaderboardSnippetComponent({
         })}
       </View>
 
-      {/* Current user rank (if not in top 3) */}
       {currentUserRank !== undefined && currentUserRank > 3 && (
         <View 
           style={[
@@ -480,7 +480,11 @@ function LeaderboardSnippetComponent({
             { borderTopColor: colors.border },
           ]}
         >
-          <Text style={[styles.currentUserRankText, { color: colors.textMuted }]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.label}
+            style={[styles.currentUserRankText, { color: colors.textMuted }]}
+          >
             Your rank: #{currentUserRank}
           </Text>
         </View>
@@ -491,22 +495,12 @@ function LeaderboardSnippetComponent({
 
 export const LeaderboardSnippet = memo(LeaderboardSnippetComponent);
 
-// ============================================================================
-// ACHIEVEMENT BADGE
-// ============================================================================
-
 export interface AchievementBadgeProps {
-  /** Achievement name */
   name: string;
-  /** Achievement description */
   description: string;
-  /** Icon name or component */
   icon: "first-answer" | "fast-responder" | "helpful" | "expert" | "streak" | "top-contributor";
-  /** Whether unlocked */
   unlocked: boolean;
-  /** Unlock date */
   unlockedAt?: string;
-  /** Press handler */
   onPress?: () => void;
 }
 
@@ -565,10 +559,18 @@ function AchievementBadgeComponent({
         {getAchievementIcon()}
       </View>
       <View style={styles.achievementInfo}>
-        <Text style={[styles.achievementName, { color: colors.text }]}>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.label}
+          style={[styles.achievementName, { color: colors.text }]}
+        >
           {name}
         </Text>
-        <Text style={[styles.achievementDesc, { color: colors.textMuted }]}>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.body}
+          style={[styles.achievementDesc, { color: colors.textMuted }]}
+        >
           {description}
         </Text>
       </View>
@@ -581,10 +583,6 @@ function AchievementBadgeComponent({
 
 export const AchievementBadge = memo(AchievementBadgeComponent);
 
-// ============================================================================
-// REWARD PROGRESS
-// ============================================================================
-
 export interface RewardTier {
   points: number;
   cashValue: number;
@@ -592,13 +590,9 @@ export interface RewardTier {
 }
 
 export interface RewardProgressProps {
-  /** Current points */
   currentPoints: number;
-  /** Next tier to reach */
   nextTier: RewardTier;
-  /** Press handler for redemption */
   onRedeem?: () => void;
-  /** Whether user can redeem */
   canRedeem?: boolean;
 }
 
@@ -609,17 +603,26 @@ function RewardProgressComponent({
   canRedeem = false,
 }: RewardProgressProps): React.ReactElement {
   const { colors } = useTheme();
-  
-  const progress = Math.min(currentPoints / nextTier.points, 1);
-  const pointsRemaining = Math.max(nextTier.points - currentPoints, 0);
-  const isComplete = progress >= 1;
+  const reduceMotion = useReducedMotion();
 
-  // Animated progress bar
-  const progressWidth = useSharedValue(0);
+  const safePoints = Math.max(0, currentPoints);
+  const progress = nextTier.points > 0 ? Math.min(safePoints / nextTier.points, 1) : 0;
+  const pointsRemaining = Math.max(nextTier.points - safePoints, 0);
+  const isComplete = nextTier.points > 0 && progress >= 1;
+
+  const progressWidth = useSharedValue(reduceMotion ? progress : 0);
 
   useEffect(() => {
+    if (reduceMotion) {
+      cancelAnimation(progressWidth);
+      progressWidth.value = progress;
+      return;
+    }
     progressWidth.value = withSpring(progress, { damping: 15 });
-  }, [progress, progressWidth]);
+    return () => {
+      cancelAnimation(progressWidth);
+    };
+  }, [progress, progressWidth, reduceMotion]);
 
   const animatedProgressStyle = useAnimatedStyle(() => ({
     width: `${progressWidth.value * 100}%`,
@@ -627,7 +630,7 @@ function RewardProgressComponent({
 
   const handleRedeem = useCallback(() => {
     if (canRedeem) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       onRedeem?.();
     }
   }, [canRedeem, onRedeem]);
@@ -636,22 +639,29 @@ function RewardProgressComponent({
     <View 
       style={[styles.rewardProgressContainer, { backgroundColor: colors.card }]}
       accessibilityRole="progressbar"
-      accessibilityLabel={`Reward progress: ${currentPoints} of ${nextTier.points} points for ${nextTier.label}`}
-      accessibilityValue={{ min: 0, max: nextTier.points, now: currentPoints }}
+      accessibilityLabel={`Reward progress: ${safePoints} of ${nextTier.points} points for ${nextTier.label}`}
+      accessibilityValue={{ min: 0, max: nextTier.points, now: safePoints }}
     >
       <View style={styles.rewardProgressHeader}>
         <View style={styles.rewardProgressTitleRow}>
           <Gift size={18} color={colors.success} />
-          <Text style={[styles.rewardProgressTitle, { color: colors.text }]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.label}
+            style={[styles.rewardProgressTitle, { color: colors.text }]}
+          >
             Next Reward
           </Text>
         </View>
-        <Text style={[styles.rewardProgressValue, { color: colors.success }]}>
-          {currentPoints.toLocaleString()} / {nextTier.points.toLocaleString()} pts
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.label}
+          style={[styles.rewardProgressValue, { color: colors.success }]}
+        >
+          {safePoints.toLocaleString()} / {nextTier.points.toLocaleString()} pts
         </Text>
       </View>
 
-      {/* Progress bar */}
       <View style={styles.rewardProgressBarContainer}>
         <View 
           style={[
@@ -669,29 +679,42 @@ function RewardProgressComponent({
         </View>
       </View>
 
-      {/* Status text */}
       <View style={styles.rewardProgressFooter}>
         {isComplete ? (
           <Pressable
             onPress={handleRedeem}
+            disabled={!canRedeem}
             style={[
               styles.redeemButton,
-              { backgroundColor: colors.success },
+              { backgroundColor: colors.success, opacity: canRedeem ? 1 : 0.5 },
             ]}
             accessibilityRole="button"
             accessibilityLabel="Redeem reward"
+            accessibilityState={{ disabled: !canRedeem }}
           >
-            <Sparkles size={14} color={colors.primaryText} />
-            <Text style={[styles.redeemButtonText, { color: colors.primaryText }]}>
+            <Sparkles size={14} color={colors.onSuccess} />
+            <Text
+              allowFontScaling
+              maxFontSizeMultiplier={FONT_SCALE.button}
+              style={[styles.redeemButtonText, { color: colors.onSuccess }]}
+            >
               Redeem Now!
             </Text>
           </Pressable>
         ) : (
-          <Text style={[styles.rewardProgressRemaining, { color: colors.textMuted }]}>
+          <Text
+            allowFontScaling
+            maxFontSizeMultiplier={FONT_SCALE.body}
+            style={[styles.rewardProgressRemaining, { color: colors.textMuted }]}
+          >
             {pointsRemaining.toLocaleString()} pts to UGX {nextTier.cashValue.toLocaleString()}
           </Text>
         )}
-        <Text style={[styles.rewardProgressPercent, { color: colors.textMuted }]}>
+        <Text
+          allowFontScaling
+          maxFontSizeMultiplier={FONT_SCALE.label}
+          style={[styles.rewardProgressPercent, { color: colors.textMuted }]}
+        >
           {Math.round(progress * 100)}%
         </Text>
       </View>
@@ -701,12 +724,11 @@ function RewardProgressComponent({
 
 export const RewardProgress = memo(RewardProgressComponent);
 
-// ============================================================================
-// STYLES
-// ============================================================================
-
 const styles = StyleSheet.create({
-  // Streak Counter
+  interactiveTarget: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    minWidth: COMPONENT_SIZE.touchTarget,
+  },
   streakContainer: {
     flexDirection: "row",
     alignItems: "center",
@@ -718,9 +740,9 @@ const styles = StyleSheet.create({
   },
   streakText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontVariant: ["tabular-nums"],
   },
 
-  // Points Display
   pointsContainer: {
     flexDirection: "row",
     alignItems: "center",
@@ -731,6 +753,7 @@ const styles = StyleSheet.create({
   },
   pointsText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontVariant: ["tabular-nums"],
   },
   levelBadge: {
     paddingHorizontal: SPACING.xs,
@@ -741,9 +764,9 @@ const styles = StyleSheet.create({
   levelText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.xs,
+    fontVariant: ["tabular-nums"],
   },
 
-  // Daily Progress
   dailyProgressContainer: {
     alignItems: "center",
     gap: SPACING.xs,
@@ -756,10 +779,12 @@ const styles = StyleSheet.create({
   dailyProgressValue: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.xl,
+    fontVariant: ["tabular-nums"],
   },
   dailyProgressTarget: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.xs,
+    fontVariant: ["tabular-nums"],
   },
   dailyProgressLabel: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -767,7 +792,6 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
   },
 
-  // Leaderboard
   leaderboardContainer: {
     borderRadius: RADIUS.lg,
     padding: SPACING.base,
@@ -806,6 +830,7 @@ const styles = StyleSheet.create({
   rankText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ["tabular-nums"],
   },
   leaderboardAvatar: {
     width: 32,
@@ -826,6 +851,7 @@ const styles = StyleSheet.create({
   leaderboardPoints: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ["tabular-nums"],
   },
   currentUserRank: {
     marginTop: SPACING.sm,
@@ -836,9 +862,9 @@ const styles = StyleSheet.create({
   currentUserRankText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ["tabular-nums"],
   },
 
-  // Achievement Badge
   achievementContainer: {
     flexDirection: "row",
     alignItems: "center",
@@ -867,7 +893,6 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
 
-  // Reward Progress
   rewardProgressContainer: {
     borderRadius: RADIUS.lg,
     padding: SPACING.base,
@@ -891,6 +916,7 @@ const styles = StyleSheet.create({
   rewardProgressValue: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.lg,
+    fontVariant: ["tabular-nums"],
   },
   rewardProgressBarContainer: {
     marginBottom: SPACING.sm,
@@ -912,10 +938,12 @@ const styles = StyleSheet.create({
   rewardProgressRemaining: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ["tabular-nums"],
   },
   rewardProgressPercent: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ["tabular-nums"],
   },
   redeemButton: {
     flexDirection: "row",
@@ -923,6 +951,7 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.md,
   },
   redeemButtonText: {
