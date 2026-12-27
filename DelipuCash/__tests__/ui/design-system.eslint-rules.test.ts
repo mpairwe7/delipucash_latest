@@ -191,6 +191,52 @@ ruleTester.run('design-system/no-unguarded-with-repeat', plugin.rules['no-unguar
         import { cancelAnimation, withRepeat, withTiming } from 'react-native-reanimated';
         function Comp({ reduceMotion }: { reduceMotion: boolean }) {
           useEffect(() => {
+            if (!reduceMotion) {
+              pulse.value = withRepeat(withTiming(1.2), -1, true);
+              return;
+            }
+            return () => cancelAnimation(pulse);
+          }, [reduceMotion]);
+        }
+      `,
+      errors: [{ messageId: 'missingCancelCleanup' }],
+    },
+    {
+      code: `
+        import { useEffect } from 'react';
+        import { cancelAnimation, withRepeat, withTiming } from 'react-native-reanimated';
+        function Comp({ reduceMotion, enabled }: { reduceMotion: boolean; enabled: boolean }) {
+          useEffect(() => {
+            if (reduceMotion) return;
+            pulse.value = enabled ? withRepeat(withTiming(1.2), -1, true) : 1;
+            return () => cancelAnimation(other);
+          }, [reduceMotion, enabled]);
+        }
+      `,
+      errors: [{ messageId: 'missingCancelCleanup' }],
+    },
+    {
+      code: `
+        import { useEffect } from 'react';
+        import { cancelAnimation, withRepeat, withTiming } from 'react-native-reanimated';
+        function Comp({ reduceMotion, enabled }: { reduceMotion: boolean; enabled: boolean }) {
+          useEffect(() => {
+            if (reduceMotion) return;
+            pulse.value = withRepeat(withTiming(1.2), -1, true);
+            return () => {
+              if (enabled) cancelAnimation(pulse);
+            };
+          }, [reduceMotion, enabled]);
+        }
+      `,
+      errors: [{ messageId: 'missingCancelCleanup' }],
+    },
+    {
+      code: `
+        import { useEffect } from 'react';
+        import { cancelAnimation, withRepeat, withTiming } from 'react-native-reanimated';
+        function Comp({ reduceMotion }: { reduceMotion: boolean }) {
+          useEffect(() => {
             if (reduceMotion) return () => cancelAnimation(pulse);
             pulse.value = withRepeat(withTiming(1.2), -1, true);
           }, [reduceMotion]);
@@ -222,6 +268,7 @@ ruleTester.run('design-system/modal-reduced-motion-animation', plugin.rules['mod
     { code: '<Modal visible={v} animationType={reduceMotion ? "none" : "slide"} />' },
     { code: '<Modal visible={v} animationType={!reduceMotion ? "slide" : "none"} />' },
     { code: '<Modal visible={v} animationType={reducedMotionEnabled ? "none" : "fade"} />' },
+    { code: 'function A({ reduceMotion }) { const mode = "slide"; return <Modal visible={v} animationType={reduceMotion ? "none" : mode} />; } function B() { const mode = "none"; return <Modal visible={v} animationType={mode} />; }' },
     { code: '<Modal visible={v} />' },
   ],
   invalid: [

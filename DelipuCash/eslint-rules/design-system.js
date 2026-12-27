@@ -236,7 +236,8 @@ function hasReducedMotionGate(callNode, ancestors, effectCallback) {
   return false;
 }
 
-function getAssignedSharedValue(ancestors) {
+function getAssignedSharedValue(callNode, ancestors, wrapperNames) {
+  let prev = callNode;
   for (let i = ancestors.length - 1; i >= 0; i -= 1) {
     const anc = ancestors[i];
     if (
@@ -247,12 +248,18 @@ function getAssignedSharedValue(ancestors) {
       anc.type === 'TSTypeAssertion' ||
       anc.type === 'ParenthesizedExpression'
     ) {
+      prev = anc;
+      continue;
+    }
+    if (anc.type === 'ConditionalExpression' && prev !== anc.test) {
+      prev = anc;
       continue;
     }
     if (anc.type === 'CallExpression') {
       const callee = unwrapTs(anc.callee);
       const name = callee.type === 'Identifier' ? callee.name : getPropertyName(callee);
-      if (name && ANIMATION_WRAPPERS.has(name)) {
+      if (name && wrapperNames.has(name)) {
+        prev = anc;
         continue;
       }
       return null;
@@ -269,74 +276,119 @@ function getAssignedSharedValue(ancestors) {
   return null;
 }
 
-function pushDirectCleanups(stmts, cleanups) {
+function scanTrailingBlock(stmts) {
   for (const stmt of stmts) {
     if (stmt.type === 'IfStatement' && (blockDefinitelyExits(stmt.consequent) || blockDefinitelyExits(stmt.alternate))) {
-      cleanups.length = 0;
-      return;
+      return { terminated: true, cleanups: [] };
     }
-    if (stmt.type === 'ReturnStatement' && stmt.argument) {
-      const arg = unwrapTs(stmt.argument);
-      if (isFunctionNode(arg)) cleanups.push(arg);
-      return;
+    if (stmt.type === 'ThrowStatement') {
+      return { terminated: true, cleanups: [] };
+    }
+    if (stmt.type === 'ReturnStatement') {
+      const arg = stmt.argument ? unwrapTs(stmt.argument) : null;
+      return {
+        terminated: true,
+        cleanups: arg && isFunctionNode(arg) ? [arg] : [],
+      };
     }
     if (stmt.type === 'TryStatement' && stmt.finalizer && Array.isArray(stmt.finalizer.body)) {
-      pushDirectCleanups(stmt.finalizer.body, cleanups);
+      const res = scanTrailingBlock(stmt.finalizer.body);
+      if (res.terminated) return res;
     }
   }
+  return { terminated: false, cleanups: [] };
 }
 
 function collectTrailingCleanups(callNode, ancestors, effectCallback) {
-  const cleanups = [];
   const effectIdx = ancestors.indexOf(effectCallback);
-  if (effectIdx === -1) return cleanups;
+  if (effectIdx === -1) return [];
   const chain = [...ancestors.slice(effectIdx + 1), callNode];
 
-  for (let i = 0; i < chain.length - 1; i += 1) {
+  for (let i = chain.length - 2; i >= 0; i -= 1) {
     const parent = chain[i];
     const child = chain[i + 1];
     if (parent.type === 'BlockStatement') {
       const stmtIdx = parent.body.indexOf(child);
       if (stmtIdx !== -1) {
-        pushDirectCleanups(parent.body.slice(stmtIdx + 1), cleanups);
+        const res = scanTrailingBlock(parent.body.slice(stmtIdx + 1));
+        if (res.terminated) return res.cleanups;
       }
     }
   }
 
-  return cleanups;
+  return [];
+}
+
+function exprCancelsTarget(expr, targetKey, cancelNames, nsNames) {
+  const node = unwrapTs(expr);
+  if (!node) return false;
+  if (node.type === 'SequenceExpression') {
+    return node.expressions.some((item) => exprCancelsTarget(item, targetKey, cancelNames, nsNames));
+  }
+  if (node.type !== 'CallExpression') return false;
+  const callee = unwrapTs(node.callee);
+  const isCancel =
+    (callee.type === 'Identifier' && cancelNames.has(callee.name)) ||
+    (callee.type === 'MemberExpression' &&
+      callee.object.type === 'Identifier' &&
+      nsNames.has(callee.object.name) &&
+      getPropertyName(callee) === 'cancelAnimation');
+  if (!isCancel) return false;
+  const firstArg = node.arguments[0];
+  return Boolean(firstArg && getMemberKey(firstArg) === targetKey);
+}
+
+function stmtsCancelTarget(stmts, targetKey, cancelNames, nsNames) {
+  for (const stmt of stmts) {
+    if (stmt.type === 'ExpressionStatement' && exprCancelsTarget(stmt.expression, targetKey, cancelNames, nsNames)) {
+      return true;
+    }
+    if (stmt.type === 'BlockStatement' && stmtsCancelTarget(stmt.body, targetKey, cancelNames, nsNames)) {
+      return true;
+    }
+    if (stmt.type === 'TryStatement' && stmt.finalizer && stmtsCancelTarget(stmt.finalizer.body, targetKey, cancelNames, nsNames)) {
+      return true;
+    }
+    if (stmt.type === 'IfStatement' && (blockDefinitelyExits(stmt.consequent) || blockDefinitelyExits(stmt.alternate))) {
+      return false;
+    }
+    if (stmt.type === 'ReturnStatement' || stmt.type === 'ThrowStatement') {
+      return false;
+    }
+  }
+  return false;
 }
 
 function cleanupCancelsTarget(cleanupFn, targetKey, cancelNames, nsNames) {
-  if (!cleanupFn || isFunctionNode(cleanupFn.body)) return false;
-  let cancelled = false;
-  walkAst(
-    cleanupFn.body,
-    (n) => {
-      if (cancelled || n.type !== 'CallExpression') return;
-      const callee = unwrapTs(n.callee);
-      const isCancel =
-        (callee.type === 'Identifier' && cancelNames.has(callee.name)) ||
-        (callee.type === 'MemberExpression' &&
-          callee.object.type === 'Identifier' &&
-          nsNames.has(callee.object.name) &&
-          getPropertyName(callee) === 'cancelAnimation');
-      if (!isCancel) return;
-      const firstArg = n.arguments[0];
-      if (!firstArg) return;
-      if (!targetKey) {
-        cancelled = true;
-        return;
-      }
-      if (getMemberKey(firstArg) === targetKey) {
-        cancelled = true;
-      }
-    },
-    { stopAtFunctions: true },
-  );
-  return cancelled;
+  if (!cleanupFn || !targetKey || isFunctionNode(cleanupFn.body)) return false;
+  if (cleanupFn.body.type === 'BlockStatement') {
+    return stmtsCancelTarget(cleanupFn.body.body, targetKey, cancelNames, nsNames);
+  }
+  return exprCancelsTarget(cleanupFn.body, targetKey, cancelNames, nsNames);
 }
 
-function containsAnimatedModalValue(node, animatedConstNames) {
+function resolveConstAnimatedValue(identNode, scope) {
+  let curr = scope;
+  while (curr) {
+    const variable = curr.set.get(identNode.name);
+    if (variable) {
+      if (
+        variable.defs.length === 1 &&
+        variable.defs[0].type === 'Variable' &&
+        variable.defs[0].parent &&
+        variable.defs[0].parent.kind === 'const'
+      ) {
+        const str = getStaticString(variable.defs[0].node.init);
+        return str && ANIMATED_MODAL_TYPES.has(str) ? str : null;
+      }
+      return null;
+    }
+    curr = curr.upper;
+  }
+  return null;
+}
+
+function containsAnimatedModalValue(node, scope) {
   let found = false;
   walkAst(node, (n) => {
     if (found) return;
@@ -345,7 +397,7 @@ function containsAnimatedModalValue(node, animatedConstNames) {
       found = true;
       return;
     }
-    if (n.type === 'Identifier' && animatedConstNames.has(n.name)) {
+    if (n.type === 'Identifier' && resolveConstAnimatedValue(n, scope)) {
       found = true;
     }
   });
@@ -368,6 +420,7 @@ const noUnguardedWithRepeat = {
   create(context) {
     const withRepeatNames = new Set();
     const cancelNames = new Set();
+    const wrapperNames = new Set(ANIMATION_WRAPPERS);
     const reanimatedNsNames = new Set();
     const calls = [];
 
@@ -379,6 +432,7 @@ const noUnguardedWithRepeat = {
             const importedName = spec.imported.type === 'Identifier' ? spec.imported.name : spec.imported.value;
             if (importedName === 'withRepeat') withRepeatNames.add(spec.local.name);
             if (importedName === 'cancelAnimation') cancelNames.add(spec.local.name);
+            if (ANIMATION_WRAPPERS.has(importedName)) wrapperNames.add(spec.local.name);
           } else if (spec.type === 'ImportNamespaceSpecifier') {
             reanimatedNsNames.add(spec.local.name);
           }
@@ -400,6 +454,7 @@ const noUnguardedWithRepeat = {
             if (!keyName || !localName) continue;
             if (keyName === 'withRepeat') withRepeatNames.add(localName);
             if (keyName === 'cancelAnimation') cancelNames.add(localName);
+            if (ANIMATION_WRAPPERS.has(keyName)) wrapperNames.add(localName);
           }
         }
       },
@@ -428,7 +483,7 @@ const noUnguardedWithRepeat = {
             context.report({ node, messageId: 'missingReducedMotion' });
           }
 
-          const targetKey = getAssignedSharedValue(ancestors);
+          const targetKey = getAssignedSharedValue(node, ancestors, wrapperNames);
           const cleanups = collectTrailingCleanups(node, ancestors, effectCallback);
           const isCancelled = cleanups.some((fn) =>
             cleanupCancelsTarget(fn, targetKey, cancelNames, reanimatedNsNames),
@@ -463,7 +518,6 @@ const modalReducedMotionAnimation = {
     const rnNsNames = new Set();
     const foreignNsNames = new Set();
     let shadowedModal = false;
-    const animatedConstNames = new Map();
     const openings = [];
 
     function isModalOpening(node) {
@@ -519,21 +573,13 @@ const modalReducedMotionAnimation = {
               if (keyName === 'Modal' && localName) modalNames.add(localName);
             }
           }
-          return;
-        }
-
-        if (node.parent && node.parent.kind === 'const' && node.id.type === 'Identifier') {
-          const str = getStaticString(init);
-          if (str && ANIMATED_MODAL_TYPES.has(str)) {
-            animatedConstNames.set(node.id.name, str);
-          }
         }
       },
       JSXOpeningElement(node) {
-        openings.push(node);
+        openings.push({ node, scope: context.sourceCode.getScope(node) });
       },
       'Program:exit'() {
-        for (const node of openings) {
+        for (const { node, scope } of openings) {
           if (!isModalOpening(node)) continue;
           for (const attr of node.attributes) {
             if (attr.type !== 'JSXAttribute' || attr.name.type !== 'JSXIdentifier' || attr.name.name !== 'animationType') {
@@ -555,35 +601,38 @@ const modalReducedMotionAnimation = {
                 context.report({ node: attr, messageId: 'hardcoded', data: { value: exprStr } });
                 break;
               }
-              if (expr && expr.type === 'Identifier' && animatedConstNames.has(expr.name)) {
-                context.report({
-                  node: attr,
-                  messageId: 'hardcoded',
-                  data: { value: animatedConstNames.get(expr.name) },
-                });
+              if (expr && expr.type === 'Identifier') {
+                const resolved = resolveConstAnimatedValue(expr, scope);
+                if (resolved) {
+                  context.report({
+                    node: attr,
+                    messageId: 'hardcoded',
+                    data: { value: resolved },
+                  });
+                }
                 break;
               }
               if (expr && expr.type === 'ConditionalExpression') {
-                if (!containsAnimatedModalValue(expr, animatedConstNames)) break;
+                if (!containsAnimatedModalValue(expr, scope)) break;
                 const ev = evalWhenReducedMotionTrue(expr.test);
                 if (ev === null) {
                   context.report({ node: attr, messageId: 'unguarded' });
                   break;
                 }
                 const rmBranch = ev ? expr.consequent : expr.alternate;
-                if (containsAnimatedModalValue(rmBranch, animatedConstNames)) {
+                if (containsAnimatedModalValue(rmBranch, scope)) {
                   context.report({ node: attr, messageId: 'unguarded' });
                 }
                 break;
               }
               if (expr && expr.type === 'LogicalExpression') {
-                if (!containsAnimatedModalValue(expr, animatedConstNames)) break;
+                if (!containsAnimatedModalValue(expr, scope)) break;
                 const ev = evalWhenReducedMotionTrue(expr.left);
                 const safeAnd = expr.operator === '&&' && ev === false;
                 const safeOr =
                   expr.operator === '||' &&
                   ev === true &&
-                  !containsAnimatedModalValue(expr.left, animatedConstNames);
+                  !containsAnimatedModalValue(expr.left, scope);
                 if (!safeAnd && !safeOr) {
                   context.report({ node: attr, messageId: 'unguarded' });
                 }

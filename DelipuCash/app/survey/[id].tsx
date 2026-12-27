@@ -260,7 +260,10 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   useEffect(() => {
     if (surveyData && id && !attemptStatus?.hasAttempted) {
       const totalQ = surveyData.uploads?.length || 0;
-      if (totalQ > 0 && useSurveyAttemptStore.getState().activeSurveyId !== id) {
+      const attemptState = useSurveyAttemptStore.getState();
+      const hasUnfinishedMatchingAttempt =
+        attemptState.activeSurveyId === id && attemptState.submissionStatus !== 'submitted';
+      if (totalQ > 0 && !hasUnfinishedMatchingAttempt) {
         storeStartAttempt(id, totalQ);
       }
     }
