@@ -711,4 +711,50 @@ describe('services/supportApi persistence and API-first fallback', () => {
       refreshSpy.mockRestore();
     }
   });
+
+  it('propagates AsyncStorage write failures for fallback submissions and FAQ ratings', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+    const setItemSpy = jest.spyOn(AsyncStorage, 'setItem').mockRejectedValue(new Error('disk full'));
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await expect(
+        submitFeedback({ rating: 5, category: 'app', comment: 'Cannot persist', userId: 'u1' }),
+      ).rejects.toThrow('disk full');
+      await expect(rateFAQ('faq_1', true)).rejects.toThrow('disk full');
+    } finally {
+      warnSpy.mockRestore();
+      setItemSpy.mockRestore();
+    }
+  });
+
+  it('does not evict u1 entries when u2 submits into a full 50-item outbox', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await Promise.all(
+        Array.from({ length: 50 }, (_, i) =>
+          submitFeedback({ rating: 5, category: 'app', comment: `u1-${i}`, userId: 'u1' }),
+        ),
+      );
+      await expect(
+        submitFeedback({ rating: 4, category: 'bug', comment: 'u2-overflow', userId: 'u2' }),
+      ).rejects.toThrow(/outbox is full/i);
+
+      const pending = await getPendingSupportSubmissions();
+      expect(pending).toHaveLength(50);
+      expect(pending.every((entry) => entry.payload.userId === 'u1')).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

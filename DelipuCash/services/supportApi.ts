@@ -570,6 +570,7 @@ async function recordFaqRatingDelta(faqId: string, helpful: boolean): Promise<vo
       await AsyncStorage.setItem(FAQ_RATINGS_STORAGE_KEY, JSON.stringify(deltas));
     } catch (error) {
       if (__DEV__) console.warn('[SupportAPI] Failed to persist FAQ rating:', error);
+      throw error;
     }
   });
 }
@@ -617,11 +618,26 @@ export async function getPendingSupportSubmissions(): Promise<PendingSupportSubm
 async function enqueuePendingSubmission(entry: PendingSupportSubmission): Promise<void> {
   await serializeStorageWrite(async () => {
     try {
-      const existing = await getPendingSupportSubmissions();
-      const next = [...existing, entry].slice(-MAX_PENDING_SUBMISSIONS);
+      const existing = await readPendingSubmissionsStrict();
+      let next: PendingSupportSubmission[];
+      if (existing.length < MAX_PENDING_SUBMISSIONS) {
+        next = [...existing, entry];
+      } else {
+        const entryOwner = entry.payload.userId ?? 'anonymous';
+        const evictIndex = existing.findIndex(
+          (item) => (item.payload.userId ?? 'anonymous') === entryOwner,
+        );
+        if (evictIndex === -1) {
+          throw new Error(
+            'Support outbox is full for another account. Please reconnect and try again.',
+          );
+        }
+        next = [...existing.slice(0, evictIndex), ...existing.slice(evictIndex + 1), entry];
+      }
       await AsyncStorage.setItem(PENDING_SUBMISSIONS_STORAGE_KEY, JSON.stringify(next));
     } catch (error) {
       if (__DEV__) console.warn('[SupportAPI] Failed to enqueue support submission:', error);
+      throw error;
     }
   });
 }
