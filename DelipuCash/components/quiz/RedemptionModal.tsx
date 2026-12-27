@@ -23,6 +23,7 @@ import {
   TextInput,
   Modal,
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -41,6 +42,7 @@ import Animated, {
   SlideInDown,
 } from 'react-native-reanimated';
 import { BlurView } from 'expo-blur';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   X,
   Banknote,
@@ -324,6 +326,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
 }) => {
   const { colors, isDark } = useTheme();
   const { height: screenHeight } = useWindowDimensions();
+  const reduceMotion = useReducedMotion();
 
   // Cross-flow phone pre-fill from PaymentFlowStore (M7)
   const setLastUsedDetails = usePaymentFlowStore((s) => s.setLastUsedDetails);
@@ -340,31 +343,73 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
   // Track whether the phone was pre-filled from profile (for UI hint)
   const [isPhonePrefilled, setIsPhonePrefilled] = useState(false);
 
-  // Scroll ref — used to scroll phone input into view when keyboard opens
   const scrollRef = useRef<ScrollView>(null);
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isPhoneFocusedRef = useRef(false);
+  const scrollFrameRef = useRef<number | null>(null);
+  const pendingRouteRef = useRef<Href | null>(null);
+  const navFrameRef = useRef<number | null>(null);
+
+  const flushPendingNavigation = useCallback(() => {
+    if (navFrameRef.current !== null) {
+      cancelAnimationFrame(navFrameRef.current);
+      navFrameRef.current = null;
+    }
+    const route = pendingRouteRef.current;
+    if (route) {
+      pendingRouteRef.current = null;
+      router.push(route);
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
-      if (scrollTimerRef.current) {
-        clearTimeout(scrollTimerRef.current);
-        scrollTimerRef.current = null;
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
       }
-      if (navTimerRef.current) {
-        clearTimeout(navTimerRef.current);
-        navTimerRef.current = null;
+      if (navFrameRef.current !== null) {
+        cancelAnimationFrame(navFrameRef.current);
+        navFrameRef.current = null;
       }
+      pendingRouteRef.current = null;
     };
   }, []);
 
-  // Reset on open — if quick-redeem props provided, skip to SELECT_AMOUNT with pre-fills
   useEffect(() => {
-    if (!visible && scrollTimerRef.current) {
-      clearTimeout(scrollTimerRef.current);
-      scrollTimerRef.current = null;
+    if (!visible || step !== 'ENTER_DETAILS') {
+      isPhoneFocusedRef.current = false;
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
+      }
     }
+  }, [visible, step]);
+
+  useEffect(() => {
+    if (!visible || step !== 'ENTER_DETAILS') return;
+    const eventName = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const sub = Keyboard.addListener(eventName, () => {
+      if (!isPhoneFocusedRef.current) return;
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+      }
+      scrollFrameRef.current = requestAnimationFrame(() => {
+        scrollFrameRef.current = null;
+        if (isPhoneFocusedRef.current) {
+          scrollRef.current?.scrollToEnd({ animated: !reduceMotion });
+        }
+      });
+    });
+    return () => sub.remove();
+  }, [visible, step, reduceMotion]);
+
+  useEffect(() => {
     if (visible) {
+      if (navFrameRef.current !== null) {
+        cancelAnimationFrame(navFrameRef.current);
+        navFrameRef.current = null;
+      }
+      pendingRouteRef.current = null;
       setError(null);
       setTransactionRef(null);
 
@@ -740,13 +785,25 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
             if (detected) setSelectedProvider(detected);
           }}
           onFocus={() => {
-            if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-            // Delay scroll until keyboard animation begins so the
-            // KAV has resized and the ScrollView knows its new bounds
-            scrollTimerRef.current = setTimeout(() => {
-              scrollTimerRef.current = null;
-              scrollRef.current?.scrollToEnd({ animated: true });
-            }, 300);
+            isPhoneFocusedRef.current = true;
+            if (Keyboard.isVisible()) {
+              if (scrollFrameRef.current !== null) {
+                cancelAnimationFrame(scrollFrameRef.current);
+              }
+              scrollFrameRef.current = requestAnimationFrame(() => {
+                scrollFrameRef.current = null;
+                if (isPhoneFocusedRef.current) {
+                  scrollRef.current?.scrollToEnd({ animated: !reduceMotion });
+                }
+              });
+            }
+          }}
+          onBlur={() => {
+            isPhoneFocusedRef.current = false;
+            if (scrollFrameRef.current !== null) {
+              cancelAnimationFrame(scrollFrameRef.current);
+              scrollFrameRef.current = null;
+            }
           }}
           keyboardType="phone-pad"
           maxLength={12}
@@ -967,13 +1024,17 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
           <PrimaryButton
             title="View Transactions"
             onPress={() => {
+              pendingRouteRef.current = '/(tabs)/transactions' as Href;
               handleClose();
-              if (navTimerRef.current) clearTimeout(navTimerRef.current);
-              // Small delay to let the modal fully dismiss before navigating
-              navTimerRef.current = setTimeout(() => {
-                navTimerRef.current = null;
-                router.push('/(tabs)/transactions' as Href);
-              }, 300);
+              if (Platform.OS !== 'ios') {
+                if (navFrameRef.current !== null) {
+                  cancelAnimationFrame(navFrameRef.current);
+                }
+                navFrameRef.current = requestAnimationFrame(() => {
+                  navFrameRef.current = null;
+                  flushPendingNavigation();
+                });
+              }
             }}
             variant="secondary"
             rightIcon={<ArrowUpRight size={16} color={colors.primary} strokeWidth={2} />}
@@ -1031,6 +1092,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
       statusBarTranslucent
       navigationBarTranslucent
       onRequestClose={handleClose}
+      onDismiss={flushPendingNavigation}
       accessibilityViewIsModal
     >
       <BlurView
@@ -1039,7 +1101,7 @@ export const RedemptionModal: React.FC<RedemptionModalProps> = ({
         style={styles.overlay}
       >
         <KeyboardAvoidingView
-          behavior="height"
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
           style={styles.keyboardView}
           keyboardVerticalOffset={Platform.OS === 'ios' ? 10 : 0}
         >

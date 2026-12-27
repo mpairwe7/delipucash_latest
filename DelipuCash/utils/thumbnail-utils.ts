@@ -77,7 +77,7 @@ export const generateThumbnailFromVideo = async (
   // Remote URLs (R2 signed URLs, HTTPS, etc.) will always fail with
   // "Could not generate thumbnail", so skip directly to the placeholder.
   if (!videoUrl || !videoUrl.startsWith('file://')) {
-    console.log('[Thumbnail] Skipping generation — not a local file URI:', videoUrl?.substring(0, 80));
+    if (__DEV__) console.log('[Thumbnail] Skipping generation — not a local file URI:', videoUrl?.substring(0, 80));
     return PLACEHOLDER_IMAGES.video;
   }
 
@@ -92,7 +92,7 @@ export const generateThumbnailFromVideo = async (
       quality,
     });
 
-    console.log('[Thumbnail] Successfully generated thumbnail:', uri);
+    if (__DEV__) console.log('[Thumbnail] Successfully generated thumbnail:', uri);
     return uri;
   } catch (error) {
     console.error('[Thumbnail] Error generating thumbnail from local video:', error);
@@ -252,7 +252,7 @@ export const getVimeoThumbnail = async (url: string): Promise<string | null> => 
 
     // In production, you would call the Vimeo oEmbed API
     // For now, return a placeholder
-    console.log(`[Thumbnail] Vimeo video ID: ${videoId}`);
+    if (__DEV__) console.log(`[Thumbnail] Vimeo video ID: ${videoId}`);
     return PLACEHOLDER_IMAGES.video;
   } catch (error) {
     console.error('[Thumbnail] Error extracting Vimeo thumbnail:', error);

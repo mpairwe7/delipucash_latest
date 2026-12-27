@@ -1,11 +1,15 @@
 import React from 'react';
-import { AccessibilityInfo, Alert, Platform, Text } from 'react-native';
-import { renderWithProviders, screen, fireEvent } from '@/test-utils';
+import { AccessibilityInfo, Alert, Modal, Platform, Text } from 'react-native';
+import { renderWithProviders, screen, fireEvent, waitFor, act } from '@/test-utils';
+import { router } from 'expo-router';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { EditProfileModal } from '@/components/profile/EditProfileModal';
+import { BottomControls } from '@/components/livestream/BottomControls';
+import { RedemptionModal } from '@/components/quiz/RedemptionModal';
 import VideoAdComponent from '@/components/ads/VideoAdComponent';
 import ApiTestScreen from '@/app/api-test';
 import appConfig from '@/app.json';
+import * as configHooks from '@/services/configHooks';
 import type { Ad } from '@/types';
 import {
   LEGAL_URLS,
@@ -74,10 +78,22 @@ describe('utils/share canonical URLs', () => {
 });
 
 describe('components/ErrorBoundary', () => {
-  it('avoids duplicate AccessibilityInfo announcement on Android default fallback and recovers on retry', () => {
-    const previousOS = Platform.OS;
-    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+  const withPlatformOS = (os: 'ios' | 'android', fn: () => void) => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', {
+      value: os,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    try {
+      fn();
+    } finally {
+      if (descriptor) Object.defineProperty(Platform, 'OS', descriptor);
+    }
+  };
 
+  it('avoids duplicate AccessibilityInfo announcement on Android default fallback and recovers on retry', () => {
     let shouldThrow = true;
     const Boom = () => {
       if (shouldThrow) throw new Error('Simulated crash');
@@ -88,32 +104,30 @@ describe('components/ErrorBoundary', () => {
     const announceSpy = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => {});
 
     try {
-      renderWithProviders(
-        <ErrorBoundary screenName="TestScreen" onError={onError}>
-          <Boom />
-        </ErrorBoundary>,
-      );
+      withPlatformOS('android', () => {
+        renderWithProviders(
+          <ErrorBoundary screenName="TestScreen" onError={onError}>
+            <Boom />
+          </ErrorBoundary>,
+        );
 
-      expect(screen.getByRole('alert')).toBeTruthy();
-      expect(screen.getByText('Something went wrong')).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
-      expect(onError).toHaveBeenCalledTimes(1);
-      expect(announceSpy).not.toHaveBeenCalled();
+        expect(screen.getByRole('alert')).toBeTruthy();
+        expect(screen.getByText('Something went wrong')).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(announceSpy).not.toHaveBeenCalled();
 
-      shouldThrow = false;
-      fireEvent.press(screen.getByRole('button', { name: 'Retry' }));
-      expect(screen.getByText('Recovered screen')).toBeTruthy();
+        shouldThrow = false;
+        fireEvent.press(screen.getByRole('button', { name: 'Retry' }));
+        expect(screen.getByText('Recovered screen')).toBeTruthy();
+      });
     } finally {
-      Object.defineProperty(Platform, 'OS', { value: previousOS, configurable: true });
       announceSpy.mockRestore();
       consoleSpy.mockRestore();
     }
   });
 
   it('announces once via AccessibilityInfo on iOS default fallback', () => {
-    const previousOS = Platform.OS;
-    Object.defineProperty(Platform, 'OS', { value: 'ios', configurable: true });
-
     const Boom = () => {
       throw new Error('iOS crash');
     };
@@ -121,28 +135,26 @@ describe('components/ErrorBoundary', () => {
     const announceSpy = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => {});
 
     try {
-      renderWithProviders(
-        <ErrorBoundary screenName="IOSScreen">
-          <Boom />
-        </ErrorBoundary>,
-      );
+      withPlatformOS('ios', () => {
+        renderWithProviders(
+          <ErrorBoundary screenName="IOSScreen">
+            <Boom />
+          </ErrorBoundary>,
+        );
 
-      expect(screen.getByRole('alert')).toBeTruthy();
-      expect(announceSpy).toHaveBeenCalledTimes(1);
-      expect(announceSpy).toHaveBeenCalledWith(
-        'An error occurred in IOSScreen. Please try again.',
-      );
+        expect(screen.getByRole('alert')).toBeTruthy();
+        expect(announceSpy).toHaveBeenCalledTimes(1);
+        expect(announceSpy).toHaveBeenCalledWith(
+          'An error occurred in IOSScreen. Please try again.',
+        );
+      });
     } finally {
-      Object.defineProperty(Platform, 'OS', { value: previousOS, configurable: true });
       announceSpy.mockRestore();
       consoleSpy.mockRestore();
     }
   });
 
   it('announces once via AccessibilityInfo when rendering a custom fallback', () => {
-    const previousOS = Platform.OS;
-    Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
-
     const Boom = () => {
       throw new Error('Custom fallback crash');
     };
@@ -150,19 +162,20 @@ describe('components/ErrorBoundary', () => {
     const announceSpy = jest.spyOn(AccessibilityInfo, 'announceForAccessibility').mockImplementation(() => {});
 
     try {
-      renderWithProviders(
-        <ErrorBoundary screenName="CustomScreen" fallback={<Text>Custom fallback</Text>}>
-          <Boom />
-        </ErrorBoundary>,
-      );
+      withPlatformOS('android', () => {
+        renderWithProviders(
+          <ErrorBoundary screenName="CustomScreen" fallback={<Text>Custom fallback</Text>}>
+            <Boom />
+          </ErrorBoundary>,
+        );
 
-      expect(screen.getByText('Custom fallback')).toBeTruthy();
-      expect(announceSpy).toHaveBeenCalledTimes(1);
-      expect(announceSpy).toHaveBeenCalledWith(
-        'An error occurred in CustomScreen. Please try again.',
-      );
+        expect(screen.getByText('Custom fallback')).toBeTruthy();
+        expect(announceSpy).toHaveBeenCalledTimes(1);
+        expect(announceSpy).toHaveBeenCalledWith(
+          'An error occurred in CustomScreen. Please try again.',
+        );
+      });
     } finally {
-      Object.defineProperty(Platform, 'OS', { value: previousOS, configurable: true });
       announceSpy.mockRestore();
       consoleSpy.mockRestore();
     }
@@ -270,6 +283,141 @@ describe('components/ads/VideoAdComponent fullscreen control', () => {
     fireEvent.press(screen.getByRole('button', { name: 'Fullscreen' }));
     expect(onFullscreen).toHaveBeenCalledTimes(1);
     expect(onFullscreen).toHaveBeenCalledWith(sampleAd);
+  });
+});
+
+describe('components/livestream/BottomControls optional handlers', () => {
+  it('omits Music, Effects, Gallery, and Filters buttons when handlers are not provided', () => {
+    renderWithProviders(
+      <BottomControls isRecording={false} isUploading={false} onRecordPress={jest.fn()} />,
+    );
+    expect(screen.queryByText('Music')).toBeNull();
+    expect(screen.queryByText('Effects')).toBeNull();
+    expect(screen.queryByText('Gallery')).toBeNull();
+    expect(screen.queryByText('Filters')).toBeNull();
+  });
+
+  it('renders optional control buttons when handlers are provided', () => {
+    renderWithProviders(
+      <BottomControls
+        isRecording={false}
+        isUploading={false}
+        onRecordPress={jest.fn()}
+        onMusicPress={jest.fn()}
+        onEffectsPress={jest.fn()}
+        onGalleryPress={jest.fn()}
+        onFiltersPress={jest.fn()}
+      />,
+    );
+    expect(screen.getByText('Music')).toBeTruthy();
+    expect(screen.getByText('Effects')).toBeTruthy();
+    expect(screen.getByText('Gallery')).toBeTruthy();
+    expect(screen.getByText('Filters')).toBeTruthy();
+  });
+});
+
+describe('components/quiz/RedemptionModal deterministic dismiss navigation', () => {
+  const mockConfig: configHooks.RewardConfig = {
+    surveyCompletionPoints: 10,
+    pointsToCashNumerator: 10,
+    pointsToCashDenominator: 1,
+    minWithdrawalPoints: 100,
+    defaultRegularRewardAmount: 500,
+    defaultInstantRewardAmount: 500,
+    referralBonusPoints: 50,
+  };
+
+  async function driveToSuccess(onClose: jest.Mock) {
+    const onRedeem = jest.fn().mockResolvedValue({ success: true, transactionRef: 'tx-123' });
+    const rendered = renderWithProviders(
+      <RedemptionModal
+        visible
+        availableAmount={500}
+        onClose={onClose}
+        onRedeem={onRedeem}
+        initialType="CASH"
+        initialProvider="MTN"
+        initialPhone="0771234567"
+      />,
+    );
+
+    fireEvent.press(screen.getByLabelText(/100 points/));
+    fireEvent.press(screen.getByText('Review & Confirm'));
+    await waitFor(() => expect(screen.getByText('Confirm & Redeem')).toBeTruthy());
+    fireEvent.press(screen.getByText('Confirm & Redeem'));
+    await waitFor(() => expect(screen.getByText('View Transactions')).toBeTruthy());
+    return rendered;
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    (router.push as jest.Mock).mockClear();
+  });
+
+  it('pushes transactions route via Modal onDismiss on iOS without setTimeout', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', {
+      value: 'ios',
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    jest.spyOn(configHooks, 'useRewardConfig').mockReturnValue({
+      data: mockConfig,
+    } as ReturnType<typeof configHooks.useRewardConfig>);
+    const onClose = jest.fn();
+
+    try {
+      const rendered = await driveToSuccess(onClose);
+      fireEvent.press(screen.getByText('View Transactions'));
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(router.push).not.toHaveBeenCalled();
+
+      const modal = rendered.UNSAFE_getByType(Modal);
+      act(() => {
+        modal.props.onDismiss?.();
+      });
+      expect(router.push).toHaveBeenCalledTimes(1);
+      expect(router.push).toHaveBeenCalledWith('/(tabs)/transactions');
+    } finally {
+      if (descriptor) Object.defineProperty(Platform, 'OS', descriptor);
+    }
+  });
+
+  it('pushes transactions route via requestAnimationFrame on Android', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
+    Object.defineProperty(Platform, 'OS', {
+      value: 'android',
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    jest.spyOn(configHooks, 'useRewardConfig').mockReturnValue({
+      data: mockConfig,
+    } as ReturnType<typeof configHooks.useRewardConfig>);
+    const rafCallbacks: FrameRequestCallback[] = [];
+    jest.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    const onClose = jest.fn();
+
+    try {
+      await driveToSuccess(onClose);
+      fireEvent.press(screen.getByText('View Transactions'));
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(router.push).not.toHaveBeenCalled();
+
+      act(() => {
+        rafCallbacks.forEach((cb) => cb(0));
+      });
+      expect(router.push).toHaveBeenCalledTimes(1);
+      expect(router.push).toHaveBeenCalledWith('/(tabs)/transactions');
+    } finally {
+      if (descriptor) Object.defineProperty(Platform, 'OS', descriptor);
+    }
   });
 });
 

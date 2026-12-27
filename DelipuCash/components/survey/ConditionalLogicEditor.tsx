@@ -80,16 +80,13 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
   const scrollViewRef = useRef<ScrollView>(null);
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shouldScrollToEndRef = useRef(false);
 
   useEffect(() => {
-    return () => {
-      if (scrollTimerRef.current) {
-        clearTimeout(scrollTimerRef.current);
-        scrollTimerRef.current = null;
-      }
-    };
-  }, []);
+    if (!visible) {
+      shouldScrollToEndRef.current = false;
+    }
+  }, [visible]);
 
   // Local editing state
   const [rules, setRules] = useState<ConditionalRule[]>(config?.rules || []);
@@ -124,12 +121,7 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
         action: 'show',
       },
     ]);
-    // Scroll to the newly added rule after render
-    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-    scrollTimerRef.current = setTimeout(() => {
-      scrollTimerRef.current = null;
-      scrollViewRef.current?.scrollToEnd({ animated: true });
-    }, 100);
+    shouldScrollToEndRef.current = true;
   }, [availableSources]);
 
   const removeRule = useCallback((index: number) => {
@@ -341,7 +333,17 @@ export const ConditionalLogicEditor: React.FC<ConditionalLogicEditorProps> = ({
             </Text>
           </View>
 
-          <ScrollView ref={scrollViewRef} style={styles.body} contentContainerStyle={styles.bodyContent}>
+          <ScrollView
+            ref={scrollViewRef}
+            style={styles.body}
+            contentContainerStyle={styles.bodyContent}
+            onContentSizeChange={() => {
+              if (shouldScrollToEndRef.current) {
+                shouldScrollToEndRef.current = false;
+                scrollViewRef.current?.scrollToEnd({ animated: !reduceMotion });
+              }
+            }}
+          >
             {/* Logic type toggle (AND/OR) */}
             {rules.length > 1 && (
               <View style={styles.logicToggle}>

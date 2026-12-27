@@ -44,6 +44,7 @@ import {
   ContactCard,
   QuickActionCard,
   TutorialCard,
+  SupportSubmissionModal,
 } from '@/components/support';
 import { EmptyState } from '@/components/notifications';
 import { Skeleton } from '@/components/ui/Skeleton';
@@ -356,10 +357,7 @@ export default function HelpSupportScreen() {
     FAQCategory | 'all'
   >('all');
   const [isRefreshing, setIsRefreshing] = useState(false);
-
-  // -------------------------------------------------------------------------
-  // Data — TanStack Query (cached, persisted, refetch-on-focus/reconnect)
-  // -------------------------------------------------------------------------
+  const [submissionMode, setSubmissionMode] = useState<'feedback' | 'bug' | null>(null);
 
   const faqsQuery = useFAQs();
   const categoriesQuery = useFAQCategories();
@@ -446,19 +444,19 @@ export default function HelpSupportScreen() {
           setActiveTab('tutorials');
           break;
         case 'feedback':
-          showToast({ message: 'Feedback form coming soon!', type: 'info' });
+          setSubmissionMode('feedback');
           break;
         case 'report_bug':
-          showToast({ message: 'Bug report form coming soon!', type: 'info' });
+          setSubmissionMode('bug');
           break;
         case 'payment_setup':
-          router.push('/(tabs)/profile-new' as any);
+          router.push('/(tabs)/profile-new');
           break;
         default:
           break;
       }
     },
-    [showToast, router],
+    [router],
   );
 
   const handleTutorialPress = useCallback(
@@ -881,6 +879,12 @@ export default function HelpSupportScreen() {
           </Animated.View>
         </ScrollView>
       )}
+
+      <SupportSubmissionModal
+        visible={submissionMode !== null}
+        mode={submissionMode ?? 'feedback'}
+        onClose={() => setSubmissionMode(null)}
+      />
     </SafeAreaView>
   );
 }

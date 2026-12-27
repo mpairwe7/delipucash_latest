@@ -30,10 +30,14 @@ import {
   fetchQuickActions,
   fetchTutorials,
   getFAQCategories,
+  submitFeedback,
+  submitSupportTicket,
   type FAQItem,
   type FAQCategory,
   type ContactMethod,
+  type FeedbackSubmission,
   type QuickAction,
+  type SupportTicket,
   type Tutorial,
 } from './supportApi';
 
@@ -201,6 +205,33 @@ export function useRateFAQ(): UseMutationResult<
   });
 }
 
+export type SubmitTicketParams = Omit<
+  SupportTicket,
+  'id' | 'status' | 'createdAt' | 'updatedAt' | 'responses'
+>;
+
+export function useSubmitFeedback(): UseMutationResult<
+  { success: boolean; message: string; ticketId?: string; synced: boolean },
+  Error,
+  FeedbackSubmission
+> {
+  return useMutation({
+    mutationKey: ['support', 'submitFeedback'],
+    mutationFn: (feedback) => submitFeedback(feedback),
+  });
+}
+
+export function useSubmitSupportTicket(): UseMutationResult<
+  SupportTicket & { synced: boolean },
+  Error,
+  SubmitTicketParams
+> {
+  return useMutation({
+    mutationKey: ['support', 'submitTicket'],
+    mutationFn: (ticket) => submitSupportTicket(ticket),
+  });
+}
+
 // ===========================================
 // Refresh
 // ===========================================
@@ -231,5 +262,7 @@ export default {
   useTutorials,
   useSearchFAQs,
   useRateFAQ,
+  useSubmitFeedback,
+  useSubmitSupportTicket,
   useRefreshSupport,
 };

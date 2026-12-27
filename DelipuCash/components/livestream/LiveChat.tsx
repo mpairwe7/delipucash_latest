@@ -20,9 +20,12 @@ import {
   Pressable,
   Keyboard,
   type ListRenderItemInfo,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
 } from 'react-native';
 import { Send } from 'lucide-react-native';
 import { useTheme, SPACING, TYPOGRAPHY, RADIUS, withAlpha } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { useSSEEvent } from '@/services/sse/useSSE';
 import { useSendLivestreamChat } from '@/services/videoHooks';
 import type { LivestreamChatPayload } from '@/services/sse/types';
@@ -65,22 +68,30 @@ export const LiveChat = memo<LiveChatProps>(({
   maxHeight = 280,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const flatListRef = useRef<FlatList<ChatMessage>>(null);
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shouldScrollToEndRef = useRef(false);
+  const isNearBottomRef = useRef(true);
+  const scrollFrameRef = useRef<number | null>(null);
   const sendChat = useSendLivestreamChat();
 
   useEffect(() => {
     return () => {
-      if (scrollTimerRef.current) {
-        clearTimeout(scrollTimerRef.current);
-        scrollTimerRef.current = null;
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current);
+        scrollFrameRef.current = null;
       }
     };
   }, []);
 
-  // Subscribe to SSE chat events for this session
+  const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
+    isNearBottomRef.current =
+      contentSize.height - (contentOffset.y + layoutMeasurement.height) <= 48;
+  }, []);
+
   useSSEEvent<LivestreamChatPayload>('livestream.chat', useCallback((data) => {
     if (data.sessionId !== sessionId) return;
 
@@ -92,19 +103,25 @@ export const LiveChat = memo<LiveChatProps>(({
       timestamp: data.timestamp,
     };
 
+    const wasNearBottom = isNearBottomRef.current;
+    shouldScrollToEndRef.current = wasNearBottom;
+
     setMessages((prev) => {
       const next = [...prev, msg];
-      // Rolling buffer — keep last MAX_MESSAGES
-      return next.length > MAX_MESSAGES ? next.slice(-MAX_MESSAGES) : next;
+      const trimmed = next.length > MAX_MESSAGES ? next.slice(-MAX_MESSAGES) : next;
+      if (wasNearBottom && next.length > MAX_MESSAGES) {
+        if (scrollFrameRef.current !== null) {
+          cancelAnimationFrame(scrollFrameRef.current);
+        }
+        scrollFrameRef.current = requestAnimationFrame(() => {
+          scrollFrameRef.current = null;
+          shouldScrollToEndRef.current = false;
+          flatListRef.current?.scrollToEnd({ animated: !reduceMotion });
+        });
+      }
+      return trimmed;
     });
-
-    // Auto-scroll to bottom
-    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-    scrollTimerRef.current = setTimeout(() => {
-      scrollTimerRef.current = null;
-      flatListRef.current?.scrollToEnd({ animated: true });
-    }, 50);
-  }, [sessionId]));
+  }, [sessionId, reduceMotion]));
 
   // Send message handler
   const handleSend = useCallback(() => {
@@ -148,6 +165,14 @@ export const LiveChat = memo<LiveChatProps>(({
         contentContainerStyle={styles.messageListContent}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
+        onScroll={handleScroll}
+        scrollEventThrottle={16}
+        onContentSizeChange={() => {
+          if (shouldScrollToEndRef.current) {
+            shouldScrollToEndRef.current = false;
+            flatListRef.current?.scrollToEnd({ animated: !reduceMotion });
+          }
+        }}
         // Perf props
         removeClippedSubviews
         maxToRenderPerBatch={10}

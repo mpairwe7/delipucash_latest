@@ -127,47 +127,51 @@ export const BottomControls = memo<BottomControlsProps>(({
         // Normal controls
         <>
           <View style={styles.controlsRow}>
-            {/* Left side buttons */}
             <View style={styles.sideButtons}>
-              <SideButton
-                icon={<Music size={iconSize} color="white" />}
-                label="Music"
-                onPress={onMusicPress}
-                disabled={isRecording}
-              />
+              {onMusicPress && (
+                <SideButton
+                  icon={<Music size={iconSize} color="white" />}
+                  label="Music"
+                  onPress={onMusicPress}
+                  disabled={isRecording}
+                />
+              )}
             </View>
 
-            {/* Center record button */}
             <RecordButton
               isRecording={isRecording}
               onPress={onRecordPress}
               size="large"
             />
 
-            {/* Right side buttons */}
             <View style={styles.sideButtons}>
-              <SideButton
-                icon={<Sparkles size={iconSize} color="white" />}
-                label="Effects"
-                onPress={onEffectsPress}
-                disabled={isRecording}
-              />
+              {onEffectsPress && (
+                <SideButton
+                  icon={<Sparkles size={iconSize} color="white" />}
+                  label="Effects"
+                  onPress={onEffectsPress}
+                  disabled={isRecording}
+                />
+              )}
             </View>
           </View>
 
-          {/* Secondary row */}
-          {!isRecording && (
+          {!isRecording && (onGalleryPress || onFiltersPress) && (
             <View style={styles.secondaryRow}>
-              <SideButton
-                icon={<ImageIcon size={iconSize - 4} color="white" />}
-                label="Gallery"
-                onPress={onGalleryPress}
-              />
-              <SideButton
-                icon={<Filter size={iconSize - 4} color="white" />}
-                label="Filters"
-                onPress={onFiltersPress}
-              />
+              {onGalleryPress && (
+                <SideButton
+                  icon={<ImageIcon size={iconSize - 4} color="white" />}
+                  label="Gallery"
+                  onPress={onGalleryPress}
+                />
+              )}
+              {onFiltersPress && (
+                <SideButton
+                  icon={<Filter size={iconSize - 4} color="white" />}
+                  label="Filters"
+                  onPress={onFiltersPress}
+                />
+              )}
             </View>
           )}
 

@@ -8,3 +8,4 @@ export { ContactCard } from './ContactCard';
 export { QuickActionCard } from './QuickActionCard';
 export { SearchBar } from './SearchBar';
 export { TutorialCard } from './TutorialCard';
+export { SupportSubmissionModal } from './SupportSubmissionModal';

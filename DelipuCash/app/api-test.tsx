@@ -21,13 +21,12 @@ import { StatusBar } from "expo-status-bar";
 import { useTheme } from "@/utils/theme";
 import { Redirect, router } from "expo-router";
 import { ArrowLeft, CheckCircle, XCircle, RefreshCw } from "lucide-react-native";
-import { runAllTests, testLogin, testSignup } from "@/services/apiConnectionTest";
 
 interface TestResult {
   name: string;
   success: boolean;
   message: string;
-  data?: any;
+  data?: unknown;
   error?: string;
   duration?: number;
 }
@@ -47,9 +46,11 @@ function ApiTestScreenContent() {
   const [customPassword, setCustomPassword] = useState("");
 
   const handleRunAllTests = useCallback(async () => {
+    if (!__DEV__) return;
     setIsLoading(true);
     setResults([]);
     try {
+      const { runAllTests } = await import("@/services/apiConnectionTest");
       const testSuite = await runAllTests();
       setResults(testSuite.results);
     } catch (error) {
@@ -60,12 +61,14 @@ function ApiTestScreenContent() {
   }, []);
 
   const handleCustomLogin = useCallback(async () => {
+    if (!__DEV__) return;
     if (!customEmail || !customPassword) {
       Alert.alert("Error", "Please enter email and password");
       return;
     }
     setIsLoading(true);
     try {
+      const { testLogin } = await import("@/services/apiConnectionTest");
       const result = await testLogin(customEmail, customPassword);
       setResults((prev) => [...prev, result]);
       if (result.success) {
@@ -81,12 +84,14 @@ function ApiTestScreenContent() {
   }, [customEmail, customPassword]);
 
   const handleCustomSignup = useCallback(async () => {
+    if (!__DEV__) return;
     if (!customEmail || !customPassword) {
       Alert.alert("Error", "Please enter email and password");
       return;
     }
     setIsLoading(true);
     try {
+      const { testSignup } = await import("@/services/apiConnectionTest");
       const result = await testSignup(customEmail, customPassword, "Test", "User");
       setResults((prev) => [...prev, result]);
       if (result.success) {

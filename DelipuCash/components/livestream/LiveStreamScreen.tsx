@@ -616,27 +616,6 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
     }
   }, [isRecording, startRecording, stopRecording]);
   
-  // Placeholder handlers — implement in future sprint
-  const handleMusicPress = useCallback(() => {
-    Alert.alert('Music', 'Add music feature coming soon!');
-  }, []);
-
-  const handleEffectsPress = useCallback(() => {
-    Alert.alert('Effects', 'Effects feature coming soon!');
-  }, []);
-
-  const handleGalleryPress = useCallback(() => {
-    Alert.alert('Gallery', 'Import from gallery coming soon!');
-  }, []);
-
-  const handleFiltersPress = useCallback(() => {
-    Alert.alert('Filters', 'Filters feature coming soon!');
-  }, []);
-
-  const handleSettingsPress = useCallback(() => {
-    Alert.alert('Settings', 'Camera settings coming soon!');
-  }, []);
-
   // Determine screen content based on permission / draft state
   let content: React.ReactNode;
 
@@ -785,7 +764,6 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
               onZoomIn={handleZoomIn}
               onZoomOut={handleZoomOut}
               onClose={handleClose}
-              onSettings={handleSettingsPress}
               fadeAnim={fadeAnim}
               visible={showControls}
               isRecording={isRecording}
@@ -811,10 +789,6 @@ export const LiveStreamScreen = memo<LiveStreamScreenProps>(({
               isRecording={isRecording}
               isUploading={isUploading}
               onRecordPress={handleRecordPress}
-              onMusicPress={handleMusicPress}
-              onEffectsPress={handleEffectsPress}
-              onGalleryPress={handleGalleryPress}
-              onFiltersPress={handleFiltersPress}
               fadeAnim={fadeAnim}
               visible={showControls}
               uploadProgress={uploadProgress}

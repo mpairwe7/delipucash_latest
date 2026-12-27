@@ -366,7 +366,6 @@ function RootLayoutInner() {
               <Stack.Screen name="instant-reward-questions" options={{ headerShown: false }} />
               <Stack.Screen name="instant-reward-answer/[id]" options={{ headerShown: false }} />
               <Stack.Screen name="question-answer/[id]" options={{ headerShown: false }} />
-              <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
               {/* Profile destination screens — headerShown: false to avoid double headers
                   (each screen renders its own custom header with back navigation) */}
               <Stack.Screen name="help-support" options={{ headerShown: false }} />

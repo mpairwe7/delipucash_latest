@@ -1,13 +1,39 @@
 /**
  * Support API Service
- * Mock REST API for help & support functionality
- * Design System Compliant - Consistent patterns and error handling
- *
- * FIX: Live Chat contact method now reflects runtime Tawk.to config status
- *      via isTawkConfigured(). Previously hard-coded `available: true`.
+ * API-first help & support client with AsyncStorage persistence fallback.
+ * Queries /api/support/* when deployed; falls back locally on network errors,
+ * timeouts, 404, 501, and 5xx responses without artificial delays.
  */
 
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useAuthStore } from '@/utils/auth/store';
+import { isTokenExpiredResponse, silentRefresh } from './tokenRefresh';
 import { isTawkConfigured } from '@/utils/tawkConfig';
+
+export const SUPPORT_EMAIL = 'mpairwelauben75@gmail.com';
+const FAQ_RATINGS_STORAGE_KEY = '@delipucash/support/faq_ratings_v1';
+const PENDING_SUBMISSIONS_STORAGE_KEY = '@delipucash/support/pending_submissions_v1';
+const MAX_PENDING_SUBMISSIONS = 50;
+const SUPPORT_REQUEST_TIMEOUT_MS = 8000;
+
+const rawApiUrl = process.env.EXPO_PUBLIC_API_URL || 'https://delipucash-latest.vercel.app';
+const API_BASE_URL = rawApiUrl.replace(/\/+$/, '').replace(/\/api$/i, '');
+
+let storageWriteChain: Promise<void> = Promise.resolve();
+
+function serializeStorageWrite(task: () => Promise<void>): Promise<void> {
+  const next = storageWriteChain.then(task, task);
+  storageWriteChain = next.catch(() => {});
+  return next;
+}
+
+function makeLocalId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function buildSupportMailtoUrl(subject: string, body: string): string {
+  return `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
 
 // ============================================================================
 // TYPES
@@ -92,11 +118,32 @@ export interface Tutorial {
   thumbnail?: string;
 }
 
+export type PendingSupportSubmission =
+  | {
+      kind: 'ticket';
+      id: string;
+      createdAt: string;
+      payload: SupportTicket;
+    }
+  | {
+      kind: 'feedback';
+      id: string;
+      createdAt: string;
+      payload: FeedbackSubmission;
+    };
+
+interface FaqRatingDelta {
+  helpful: number;
+  notHelpful: number;
+}
+
+type FaqRatingMap = Record<string, FaqRatingDelta>;
+
 // ============================================================================
-// MOCK DATA
+// LOCAL CURATED FALLBACK DATA
 // ============================================================================
 
-const MOCK_FAQ_DATA: FAQItem[] = [
+const CURATED_FAQ_DATA: FAQItem[] = [
   {
     id: 'faq_1',
     question: 'How do I receive payments?',
@@ -180,7 +227,7 @@ const MOCK_FAQ_DATA: FAQItem[] = [
   {
     id: 'faq_9',
     question: 'How do I contact customer support?',
-    answer: 'You can reach our support team via: 1) In-app chat (24/7), 2) Email at support@delipucash.com, 3) WhatsApp at +256773336896, 4) Phone at +256773336896 (9am-6pm EAT). Average response time is under 2 hours.',
+    answer: `You can reach our support team via: 1) In-app chat (when available), 2) Email at ${SUPPORT_EMAIL}, 3) WhatsApp at +256773336896, 4) Phone at +256773336896 (9am-6pm EAT). Average response time is under 2 hours.`,
     category: 'general',
     helpful: 145,
     notHelpful: 6,
@@ -199,12 +246,12 @@ const MOCK_FAQ_DATA: FAQItem[] = [
   },
 ];
 
-const MOCK_CONTACT_METHODS: ContactMethod[] = [
+const CURATED_CONTACT_METHODS: ContactMethod[] = [
   {
     id: 'contact_1',
     type: 'email',
     label: 'Email Support',
-    value: 'mpairwelauben75@gmail.com',
+    value: SUPPORT_EMAIL,
     available: true,
     workingHours: '24/7 - Response within 2 hours',
   },
@@ -237,7 +284,7 @@ const MOCK_CONTACT_METHODS: ContactMethod[] = [
   },
 ];
 
-const MOCK_QUICK_ACTIONS: QuickAction[] = [
+const CURATED_QUICK_ACTIONS: QuickAction[] = [
   {
     id: 'action_1',
     title: 'Payment Setup',
@@ -280,7 +327,7 @@ const MOCK_QUICK_ACTIONS: QuickAction[] = [
   },
 ];
 
-const MOCK_TUTORIALS: Tutorial[] = [
+const CURATED_TUTORIALS: Tutorial[] = [
   {
     id: 'tutorial_1',
     title: 'Getting Started',
@@ -315,35 +362,207 @@ const MOCK_TUTORIALS: Tutorial[] = [
   },
 ];
 
-// ============================================================================
-// API SIMULATION HELPERS
-// ============================================================================
+type SupportRequestResult<T> =
+  | { kind: 'ok'; data: T }
+  | { kind: 'unavailable' }
+  | { kind: 'rejected'; status: number; message: string };
 
-const simulateNetworkDelay = (ms: number = 500): Promise<void> => {
-  return new Promise(resolve => setTimeout(resolve, ms));
-};
+function unwrapApiData<T>(payload: unknown): T {
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    !Array.isArray(payload) &&
+    'data' in payload
+  ) {
+    return (payload as { data: T }).data;
+  }
+  return payload as T;
+}
 
-const simulateApiResponse = <T>(data: T, delay: number = 500): Promise<T> => {
-  return simulateNetworkDelay(delay).then(() => data);
-};
+async function performSupportFetch(
+  path: string,
+  init: RequestInit,
+  token: string | null | undefined,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const headers = new Headers(init.headers);
+    if (!headers.has('Accept')) headers.set('Accept', 'application/json');
+    if (init.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (token) headers.set('Authorization', `Bearer ${token}`);
 
-// ============================================================================
-// API FUNCTIONS
-// ============================================================================
+    return await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function trySupportRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs: number = SUPPORT_REQUEST_TIMEOUT_MS,
+): Promise<SupportRequestResult<T>> {
+  if (typeof fetch !== 'function') return { kind: 'unavailable' };
+
+  try {
+    const token = useAuthStore.getState().auth?.token;
+    let response = await performSupportFetch(path, init, token, timeoutMs);
+
+    if (response.status === 401 && token && isTokenExpiredResponse(response.status)) {
+      const refreshedAuth = await silentRefresh();
+      if (refreshedAuth?.token) {
+        response = await performSupportFetch(path, init, refreshedAuth.token, timeoutMs);
+      }
+    }
+
+    if (response.status === 404 || response.status === 501 || response.status >= 500) {
+      return { kind: 'unavailable' };
+    }
+
+    if (!response.ok) {
+      let message = `Request failed (${response.status})`;
+      try {
+        const errBody = (await response.json()) as { message?: string; error?: string };
+        if (typeof errBody?.message === 'string' && errBody.message.trim()) {
+          message = errBody.message;
+        } else if (typeof errBody?.error === 'string' && errBody.error.trim()) {
+          message = errBody.error;
+        }
+      } catch {
+        // Keep status-based fallback message
+      }
+      return { kind: 'rejected', status: response.status, message };
+    }
+
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch {
+      return { kind: 'unavailable' };
+    }
+
+    return { kind: 'ok', data: unwrapApiData<T>(json) };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+function isValidFaqRatingDelta(value: unknown): value is FaqRatingDelta {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.helpful === 'number' &&
+    Number.isFinite(candidate.helpful) &&
+    candidate.helpful >= 0 &&
+    typeof candidate.notHelpful === 'number' &&
+    Number.isFinite(candidate.notHelpful) &&
+    candidate.notHelpful >= 0
+  );
+}
+
+async function readFaqRatingDeltas(): Promise<FaqRatingMap> {
+  try {
+    const raw = await AsyncStorage.getItem(FAQ_RATINGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const valid: FaqRatingMap = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (isValidFaqRatingDelta(value)) {
+        valid[key] = value;
+      }
+    }
+    return valid;
+  } catch {
+    return {};
+  }
+}
+
+async function recordFaqRatingDelta(faqId: string, helpful: boolean): Promise<void> {
+  await serializeStorageWrite(async () => {
+    try {
+      const deltas = await readFaqRatingDeltas();
+      const current = deltas[faqId] ?? { helpful: 0, notHelpful: 0 };
+      deltas[faqId] = {
+        helpful: current.helpful + (helpful ? 1 : 0),
+        notHelpful: current.notHelpful + (helpful ? 0 : 1),
+      };
+      await AsyncStorage.setItem(FAQ_RATINGS_STORAGE_KEY, JSON.stringify(deltas));
+    } catch (error) {
+      if (__DEV__) console.warn('[SupportAPI] Failed to persist FAQ rating:', error);
+    }
+  });
+}
+
+async function mergeLocalRatings(faqs: FAQItem[]): Promise<FAQItem[]> {
+  const deltas = await readFaqRatingDeltas();
+  return faqs.map((faq) => {
+    const delta = deltas[faq.id];
+    if (!delta) return faq;
+    return {
+      ...faq,
+      helpful: faq.helpful + delta.helpful,
+      notHelpful: faq.notHelpful + delta.notHelpful,
+    };
+  });
+}
+
+function isValidPendingSubmission(value: unknown): value is PendingSupportSubmission {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    (candidate.kind === 'ticket' || candidate.kind === 'feedback') &&
+    typeof candidate.id === 'string' &&
+    typeof candidate.createdAt === 'string' &&
+    Boolean(candidate.payload && typeof candidate.payload === 'object')
+  );
+}
+
+export async function getPendingSupportSubmissions(): Promise<PendingSupportSubmission[]> {
+  try {
+    const raw = await AsyncStorage.getItem(PENDING_SUBMISSIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter(isValidPendingSubmission) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function enqueuePendingSubmission(entry: PendingSupportSubmission): Promise<void> {
+  await serializeStorageWrite(async () => {
+    try {
+      const existing = await getPendingSupportSubmissions();
+      const next = [...existing, entry].slice(-MAX_PENDING_SUBMISSIONS);
+      await AsyncStorage.setItem(PENDING_SUBMISSIONS_STORAGE_KEY, JSON.stringify(next));
+    } catch (error) {
+      if (__DEV__) console.warn('[SupportAPI] Failed to enqueue support submission:', error);
+    }
+  });
+}
 
 /**
- * Fetch all FAQ items
+ * Fetch all FAQ items (API-first with persisted local rating deltas)
  */
 export const fetchFAQs = async (category?: FAQCategory): Promise<FAQItem[]> => {
   if (__DEV__) console.log('[SupportAPI] Fetching FAQs', category ? `for category: ${category}` : '');
-  
-  await simulateNetworkDelay(300);
-  
-  if (category) {
-    return MOCK_FAQ_DATA.filter(faq => faq.category === category);
-  }
-  
-  return MOCK_FAQ_DATA;
+
+  const query = category ? `?category=${encodeURIComponent(category)}` : '';
+  const remote = await trySupportRequest<FAQItem[]>(`/api/support/faqs${query}`);
+  if (remote.kind === 'ok' && Array.isArray(remote.data)) return remote.data;
+
+  const base = category
+    ? CURATED_FAQ_DATA.filter((faq) => faq.category === category)
+    : CURATED_FAQ_DATA;
+  return mergeLocalRatings(base);
 };
 
 /**
@@ -351,28 +570,48 @@ export const fetchFAQs = async (category?: FAQCategory): Promise<FAQItem[]> => {
  */
 export const searchFAQs = async (query: string): Promise<FAQItem[]> => {
   if (__DEV__) console.log('[SupportAPI] Searching FAQs for:', query);
-  
-  await simulateNetworkDelay(200);
-  
+
+  const remote = await trySupportRequest<FAQItem[]>(
+    `/api/support/faqs/search?q=${encodeURIComponent(query)}`,
+  );
+  if (remote.kind === 'ok' && Array.isArray(remote.data)) return remote.data;
+
   const lowerQuery = query.toLowerCase();
-  return MOCK_FAQ_DATA.filter(
-    faq => 
+  const allFaqs = await mergeLocalRatings(CURATED_FAQ_DATA);
+  return allFaqs.filter(
+    (faq) =>
       faq.question.toLowerCase().includes(lowerQuery) ||
-      faq.answer.toLowerCase().includes(lowerQuery)
+      faq.answer.toLowerCase().includes(lowerQuery),
   );
 };
 
 /**
- * Mark FAQ as helpful or not helpful
+ * Mark FAQ as helpful or not helpful (API-first, persisted locally as fallback)
  */
 export const rateFAQ = async (
-  faqId: string, 
-  helpful: boolean
+  faqId: string,
+  helpful: boolean,
 ): Promise<{ success: boolean; message: string }> => {
   if (__DEV__) console.log('[SupportAPI] Rating FAQ:', faqId, helpful ? 'helpful' : 'not helpful');
-  
-  await simulateNetworkDelay(200);
-  
+
+  const remote = await trySupportRequest<{ success: boolean; message: string }>(
+    `/api/support/faqs/${encodeURIComponent(faqId)}/rate`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ helpful }),
+    },
+  );
+  if (remote.kind === 'rejected') {
+    throw new Error(remote.message);
+  }
+  if (remote.kind === 'ok' && typeof remote.data?.success === 'boolean') {
+    if (!remote.data.success) {
+      throw new Error(remote.data.message || 'Failed to submit rating');
+    }
+    return remote.data;
+  }
+
+  await recordFaqRatingDelta(faqId, helpful);
   return {
     success: true,
     message: helpful ? 'Thank you for your feedback!' : 'We\'ll work on improving this answer.',
@@ -384,7 +623,20 @@ export const rateFAQ = async (
  */
 export const fetchContactMethods = async (): Promise<ContactMethod[]> => {
   if (__DEV__) console.log('[SupportAPI] Fetching contact methods');
-  return simulateApiResponse(MOCK_CONTACT_METHODS, 200);
+
+  const remote = await trySupportRequest<ContactMethod[]>('/api/support/contacts');
+  if (remote.kind === 'ok' && Array.isArray(remote.data)) return remote.data;
+
+  const tawkReady = isTawkConfigured();
+  return CURATED_CONTACT_METHODS.map((method) =>
+    method.type === 'chat'
+      ? {
+          ...method,
+          available: tawkReady,
+          workingHours: tawkReady ? '24/7 - AI + Human agents' : 'Currently unavailable',
+        }
+      : method,
+  );
 };
 
 /**
@@ -392,7 +644,11 @@ export const fetchContactMethods = async (): Promise<ContactMethod[]> => {
  */
 export const fetchQuickActions = async (): Promise<QuickAction[]> => {
   if (__DEV__) console.log('[SupportAPI] Fetching quick actions');
-  return simulateApiResponse(MOCK_QUICK_ACTIONS, 200);
+
+  const remote = await trySupportRequest<QuickAction[]>('/api/support/quick-actions');
+  if (remote.kind === 'ok' && Array.isArray(remote.data)) return remote.data;
+
+  return CURATED_QUICK_ACTIONS;
 };
 
 /**
@@ -400,52 +656,94 @@ export const fetchQuickActions = async (): Promise<QuickAction[]> => {
  */
 export const fetchTutorials = async (category?: string): Promise<Tutorial[]> => {
   if (__DEV__) console.log('[SupportAPI] Fetching tutorials', category ? `for category: ${category}` : '');
-  
-  await simulateNetworkDelay(300);
-  
-  if (category) {
-    return MOCK_TUTORIALS.filter(t => t.category === category);
-  }
-  
-  return MOCK_TUTORIALS;
+
+  const query = category ? `?category=${encodeURIComponent(category)}` : '';
+  const remote = await trySupportRequest<Tutorial[]>(`/api/support/tutorials${query}`);
+  if (remote.kind === 'ok' && Array.isArray(remote.data)) return remote.data;
+
+  return category
+    ? CURATED_TUTORIALS.filter((t) => t.category === category)
+    : CURATED_TUTORIALS;
 };
 
 /**
- * Submit support ticket
+ * Submit support ticket (API-first; persists locally on network/timeout/404/501/5xx)
  */
 export const submitSupportTicket = async (
-  data: Omit<SupportTicket, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'responses'>
-): Promise<SupportTicket> => {
+  data: Omit<SupportTicket, 'id' | 'status' | 'createdAt' | 'updatedAt' | 'responses'>,
+): Promise<SupportTicket & { synced: boolean }> => {
   if (__DEV__) console.log('[SupportAPI] Submitting support ticket:', data.subject);
-  
-  await simulateNetworkDelay(800);
-  
+
+  const remote = await trySupportRequest<SupportTicket>('/api/support/tickets', {
+    method: 'POST',
+    body: JSON.stringify(data),
+  });
+  if (remote.kind === 'rejected') {
+    throw new Error(remote.message);
+  }
+  if (remote.kind === 'ok' && remote.data?.id) {
+    return { ...remote.data, synced: true };
+  }
+
+  const now = new Date().toISOString();
   const ticket: SupportTicket = {
     ...data,
-    id: `ticket_${Date.now()}`,
+    id: makeLocalId('ticket'),
     status: 'open',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    createdAt: now,
+    updatedAt: now,
     responses: [],
   };
-  
-  return ticket;
+
+  await enqueuePendingSubmission({
+    kind: 'ticket',
+    id: ticket.id,
+    createdAt: now,
+    payload: ticket,
+  });
+
+  return { ...ticket, synced: false };
 };
 
 /**
- * Submit feedback
+ * Submit feedback (API-first; persists locally on network/timeout/404/501/5xx)
  */
 export const submitFeedback = async (
-  feedback: FeedbackSubmission
-): Promise<{ success: boolean; message: string; ticketId?: string }> => {
+  feedback: FeedbackSubmission,
+): Promise<{ success: boolean; message: string; ticketId?: string; synced: boolean }> => {
   if (__DEV__) console.log('[SupportAPI] Submitting feedback:', feedback.category, feedback.rating);
-  
-  await simulateNetworkDelay(600);
-  
+
+  const remote = await trySupportRequest<{ success: boolean; message: string; ticketId?: string }>(
+    '/api/support/feedback',
+    {
+      method: 'POST',
+      body: JSON.stringify(feedback),
+    },
+  );
+  if (remote.kind === 'rejected') {
+    throw new Error(remote.message);
+  }
+  if (remote.kind === 'ok' && typeof remote.data?.success === 'boolean') {
+    if (!remote.data.success) {
+      throw new Error(remote.data.message || 'Feedback submission was rejected');
+    }
+    return { ...remote.data, synced: true };
+  }
+
+  const now = new Date().toISOString();
+  const ticketId = makeLocalId('feedback');
+  await enqueuePendingSubmission({
+    kind: 'feedback',
+    id: ticketId,
+    createdAt: now,
+    payload: feedback,
+  });
+
   return {
     success: true,
-    message: 'Thank you for your feedback! We appreciate you helping us improve.',
-    ticketId: `feedback_${Date.now()}`,
+    message: 'Saved on device. Tap Email to send directly to support.',
+    ticketId,
+    synced: false,
   };
 };
 
@@ -454,14 +752,17 @@ export const submitFeedback = async (
  */
 export const getFAQCategories = async (): Promise<{ category: FAQCategory; count: number }[]> => {
   if (__DEV__) console.log('[SupportAPI] Fetching FAQ categories');
-  
-  await simulateNetworkDelay(200);
-  
+
+  const remote = await trySupportRequest<{ category: FAQCategory; count: number }[]>(
+    '/api/support/faq-categories',
+  );
+  if (remote.kind === 'ok' && Array.isArray(remote.data)) return remote.data;
+
   const categories: FAQCategory[] = ['payments', 'rewards', 'surveys', 'account', 'technical', 'general'];
-  
-  return categories.map(category => ({
+
+  return categories.map((category) => ({
     category,
-    count: MOCK_FAQ_DATA.filter(faq => faq.category === category).length,
+    count: CURATED_FAQ_DATA.filter((faq) => faq.category === category).length,
   }));
 };
 
@@ -479,4 +780,7 @@ export default {
   submitSupportTicket,
   submitFeedback,
   getFAQCategories,
+  getPendingSupportSubmissions,
+  buildSupportMailtoUrl,
+  SUPPORT_EMAIL,
 };

@@ -226,9 +226,11 @@ export async function testSignup(
  * Run all API connection tests
  */
 export async function runAllTests(): Promise<TestSuite> {
-  console.log("🧪 Starting API Connection Tests...");
-  console.log(`📡 Server URL: ${API_BASE_URL}`);
-  console.log("-----------------------------------");
+  if (__DEV__) {
+    console.log("🧪 Starting API Connection Tests...");
+    console.log(`📡 Server URL: ${API_BASE_URL}`);
+    console.log("-----------------------------------");
+  }
 
   const results: TestResult[] = [];
   let passed = 0;
@@ -239,14 +241,18 @@ export async function runAllTests(): Promise<TestSuite> {
   results.push(healthResult);
   if (healthResult.success) passed++;
   else failed++;
-  console.log(
-    `${healthResult.success ? "✅" : "❌"} ${healthResult.name}: ${healthResult.message}`
-  );
+  if (__DEV__) {
+    console.log(
+      `${healthResult.success ? "✅" : "❌"} ${healthResult.name}: ${healthResult.message}`
+    );
+  }
 
   // If health check fails, skip other tests
   if (!healthResult.success) {
-    console.log("\n⚠️ Server not reachable. Skipping remaining tests.");
-    console.log("Make sure the server is running on:", API_BASE_URL);
+    if (__DEV__) {
+      console.log("\n⚠️ Server not reachable. Skipping remaining tests.");
+      console.log("Make sure the server is running on:", API_BASE_URL);
+    }
     return { passed, failed, results };
   }
 
@@ -255,9 +261,11 @@ export async function runAllTests(): Promise<TestSuite> {
   results.push(invalidLoginResult);
   if (invalidLoginResult.success) passed++;
   else failed++;
-  console.log(
-    `${invalidLoginResult.success ? "✅" : "❌"} ${invalidLoginResult.name}: ${invalidLoginResult.message}`
-  );
+  if (__DEV__) {
+    console.log(
+      `${invalidLoginResult.success ? "✅" : "❌"} ${invalidLoginResult.name}: ${invalidLoginResult.message}`
+    );
+  }
 
   // Test 3: Signup with test user
   const testEmail = `test_${Date.now()}@example.com`;
@@ -271,9 +279,11 @@ export async function runAllTests(): Promise<TestSuite> {
   results.push(signupResult);
   if (signupResult.success) passed++;
   else failed++;
-  console.log(
-    `${signupResult.success ? "✅" : "❌"} ${signupResult.name}: ${signupResult.message}`
-  );
+  if (__DEV__) {
+    console.log(
+      `${signupResult.success ? "✅" : "❌"} ${signupResult.name}: ${signupResult.message}`
+    );
+  }
 
   // Test 4: Login with the test user we just created
   if (signupResult.success && signupResult.data?.token) {
@@ -281,13 +291,17 @@ export async function runAllTests(): Promise<TestSuite> {
     results.push(loginResult);
     if (loginResult.success) passed++;
     else failed++;
-    console.log(
-      `${loginResult.success ? "✅" : "❌"} ${loginResult.name}: ${loginResult.message}`
-    );
+    if (__DEV__) {
+      console.log(
+        `${loginResult.success ? "✅" : "❌"} ${loginResult.name}: ${loginResult.message}`
+      );
+    }
   }
 
-  console.log("-----------------------------------");
-  console.log(`\n📊 Test Results: ${passed} passed, ${failed} failed`);
+  if (__DEV__) {
+    console.log("-----------------------------------");
+    console.log(`\n📊 Test Results: ${passed} passed, ${failed} failed`);
+  }
 
   return { passed, failed, results };
 }
