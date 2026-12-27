@@ -1838,6 +1838,7 @@ export function useClaimDailyReward(): UseMutationResult<{ points: number; messa
     },
     onMutate: async () => {
       await queryClient.cancelQueries({ queryKey: queryKeys.dailyReward });
+      const initiatingUserId = useAuthStore.getState().auth?.user?.id ?? null;
       const previousDailyReward = queryClient.getQueryData<DailyRewardData>(queryKeys.dailyReward);
       const previousUpdatedAt = queryClient.getQueryState(queryKeys.dailyReward)?.dataUpdatedAt;
       if (previousDailyReward) {
@@ -1847,10 +1848,17 @@ export function useClaimDailyReward(): UseMutationResult<{ points: number; messa
           previousUpdatedAt ? { updatedAt: previousUpdatedAt } : undefined,
         );
       }
-      return { previousDailyReward, previousUpdatedAt };
+      return { previousDailyReward, previousUpdatedAt, initiatingUserId };
     },
     onError: (_error, _variables, context) => {
-      if (context?.previousDailyReward !== undefined) {
+      const currentUserId = useAuthStore.getState().auth?.user?.id ?? null;
+      if (currentUserId !== context?.initiatingUserId) return;
+      const currentState = queryClient.getQueryState(queryKeys.dailyReward);
+      if (
+        context?.previousDailyReward !== undefined &&
+        currentState &&
+        currentState.dataUpdatedAt === context.previousUpdatedAt
+      ) {
         queryClient.setQueryData<DailyRewardData>(
           queryKeys.dailyReward,
           context.previousDailyReward,
@@ -1858,7 +1866,20 @@ export function useClaimDailyReward(): UseMutationResult<{ points: number; messa
         );
       }
     },
-    onSuccess: () => {
+    onSuccess: (_data, _variables, context) => {
+      const currentUserId = useAuthStore.getState().auth?.user?.id ?? null;
+      if (currentUserId !== context?.initiatingUserId) return;
+      queryClient.setQueryData<DailyRewardData>(
+        queryKeys.dailyReward,
+        (old) => ({
+          isAvailable: false,
+          nextRewardIn: old?.nextRewardIn && old.nextRewardIn > 0 ? old.nextRewardIn : 24,
+          currentStreak: old?.currentStreak ?? 1,
+          todayReward: 0,
+          streakBonus: 0,
+        }),
+        { updatedAt: Date.now() },
+      );
       queryClient.invalidateQueries({ queryKey: queryKeys.dailyReward });
       queryClient.invalidateQueries({ queryKey: queryKeys.userStats });
       queryClient.invalidateQueries({ queryKey: queryKeys.user });

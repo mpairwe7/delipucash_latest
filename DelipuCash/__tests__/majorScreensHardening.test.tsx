@@ -114,6 +114,7 @@ describe('major screens hardening', () => {
 
     afterEach(() => {
       global.fetch = originalFetch;
+      useAuthStore.getState().setAuth(null);
     });
 
     it('calls read-only GET /api/rewards/daily, never POST, and propagates errors', async () => {
@@ -247,6 +248,95 @@ describe('major screens hardening', () => {
       });
 
       expect(queryClient.getQueryState(queryKeys.dailyReward)?.dataUpdatedAt).toBe(yesterdayMs);
+    });
+
+    it('refreshes dataUpdatedAt and sets isAvailable false when claim succeeds over stale cache', async () => {
+      const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              reward: 25,
+              streak: 1,
+              message: 'Daily reward claimed!',
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+      global.fetch = fetchMock;
+
+      const yesterdayMs = Date.now() - 24 * 60 * 60 * 1000;
+      const startMs = Date.now();
+      const queryClient = createTestQueryClient();
+      queryClient.setQueryData(
+        queryKeys.dailyReward,
+        {
+          isAvailable: false,
+          nextRewardIn: 4,
+          currentStreak: 2,
+          todayReward: 0,
+          streakBonus: 0,
+        },
+        { updatedAt: yesterdayMs },
+      );
+
+      const { result } = renderHook(() => useClaimDailyReward(), {
+        wrapper: createProvidersWrapper(queryClient),
+      });
+
+      await act(async () => {
+        await result.current.mutateAsync();
+      });
+
+      const state = queryClient.getQueryState<{ isAvailable: boolean }>(queryKeys.dailyReward);
+      expect(state?.data?.isAvailable).toBe(false);
+      expect(state?.dataUpdatedAt).toBeGreaterThanOrEqual(startMs);
+    });
+
+    it('discards rollback if the user signs out while a claim request is pending', async () => {
+      useAuthStore.getState().setAuth({
+        token: 'tok-123',
+        refreshToken: 'ref-123',
+        user: TEST_USER,
+      });
+
+      let rejectFetch!: (reason: Error) => void;
+      const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockReturnValueOnce(
+        new Promise<Response>((_resolve, reject) => {
+          rejectFetch = reject;
+        }),
+      );
+      global.fetch = fetchMock;
+
+      const queryClient = createTestQueryClient();
+      queryClient.setQueryData(queryKeys.dailyReward, {
+        isAvailable: true,
+        nextRewardIn: 0,
+        currentStreak: 3,
+        todayReward: 25,
+        streakBonus: 15,
+      });
+
+      const { result } = renderHook(() => useClaimDailyReward(), {
+        wrapper: createProvidersWrapper(queryClient),
+      });
+
+      let claimPromise!: Promise<{ points: number; message: string }>;
+      act(() => {
+        claimPromise = result.current.mutateAsync();
+      });
+
+      await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      useAuthStore.getState().setAuth(null);
+      queryClient.clear();
+
+      await act(async () => {
+        rejectFetch(new Error('Network down'));
+        await expect(claimPromise).rejects.toThrow('Network down');
+      });
+
+      expect(queryClient.getQueryData(queryKeys.dailyReward)).toBeUndefined();
     });
   });
 
