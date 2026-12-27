@@ -1,6 +1,17 @@
-import { RuleTester, type Rule } from 'eslint';
-import * as tsParser from '@typescript-eslint/parser';
+import { createRequire } from 'node:module';
+import { RuleTester, type Linter, type Rule } from 'eslint';
 import plugin from '../../eslint-rules/design-system';
+
+const nodeRequire = createRequire(__filename);
+const expoFlatConfig = nodeRequire('eslint-config-expo/flat') as Linter.Config[];
+const tsParser = expoFlatConfig.find((entry) =>
+  String(
+    (entry.languageOptions?.parser as { meta?: { name?: string } } | undefined)?.meta?.name ?? '',
+  ).includes('typescript-eslint'),
+)?.languageOptions?.parser;
+if (!tsParser) {
+  throw new Error('Could not resolve @typescript-eslint/parser from eslint-config-expo/flat');
+}
 
 RuleTester.describe = describe;
 RuleTester.it = it;
@@ -91,6 +102,33 @@ ruleTester.run('design-system/no-unguarded-with-repeat', plugin.rules['no-unguar
             if (reduceMotion) return;
             pulse.value = withRepeat(1, -1, true);
             return () => cancelAnimation(pulse);
+          }, [reduceMotion]);
+        }
+      `,
+    },
+    {
+      code: `
+        import { useEffect } from 'react';
+        const { withRepeat, cancelAnimation } = Reanimated;
+        import * as Reanimated from 'react-native-reanimated';
+        function Comp({ reduceMotion }: { reduceMotion: boolean }) {
+          useEffect(() => {
+            if (reduceMotion) return;
+            this.pulse.value = withRepeat(1, -1, true);
+            return () => cancelAnimation(this.pulse);
+          }, [reduceMotion]);
+        }
+      `,
+    },
+    {
+      code: `
+        import { useEffect } from 'react';
+        import * as Reanimated from 'react-native-reanimated';
+        function Comp({ reduceMotion }: { reduceMotion: boolean }) {
+          useEffect(() => {
+            if (reduceMotion) return;
+            pulse.value = (Reanimated as any).withRepeat(1, -1, true);
+            return () => (Reanimated as any).cancelAnimation(pulse);
           }, [reduceMotion]);
         }
       `,
@@ -269,6 +307,7 @@ ruleTester.run('design-system/modal-reduced-motion-animation', plugin.rules['mod
     { code: '<Modal visible={v} animationType={!reduceMotion ? "slide" : "none"} />' },
     { code: '<Modal visible={v} animationType={reducedMotionEnabled ? "none" : "fade"} />' },
     { code: 'function A({ reduceMotion }) { const mode = "slide"; return <Modal visible={v} animationType={reduceMotion ? "none" : mode} />; } function B() { const mode = "none"; return <Modal visible={v} animationType={mode} />; }' },
+    { code: '<Modal visible={v} animationType={(!reduceMotion && "slide") || "none"} />' },
     { code: '<Modal visible={v} />' },
   ],
   invalid: [
@@ -287,6 +326,14 @@ ruleTester.run('design-system/modal-reduced-motion-animation', plugin.rules['mod
     {
       code: '<RN.Modal visible={v} animationType="slide" />',
       errors: [{ messageId: 'hardcoded', data: { value: 'slide' } }],
+    },
+    {
+      code: 'import * as RN from "react-native"; const { Modal: RNModal } = RN; <RNModal visible={v} animationType="slide" />;',
+      errors: [{ messageId: 'hardcoded', data: { value: 'slide' } }],
+    },
+    {
+      code: '<Modal visible={v} animationType={(!reduceMotion && "slide") || "fade"} />',
+      errors: [{ messageId: 'unguarded' }],
     },
     {
       code: '<Modal visible={v} animationType={reduceMotion ? "slide" : "none"} />',
@@ -312,6 +359,7 @@ ruleTester.run('design-system/no-raw-accessibility-listener', plugin.rules['no-r
     { code: 'const rm = useReducedMotion();' },
     { code: 'AccessibilityInfo.announceForAccessibility("Saved");' },
     { code: 'AccessibilityInfo.addEventListener("boldTextChanged", fn);' },
+    { code: 'function A() { const { addEventListener } = AccessibilityInfo; addEventListener("boldTextChanged", fn); } function B(addEventListener: any) { addEventListener("reduceMotionChanged", fn); }' },
   ],
   invalid: [
     {
@@ -324,6 +372,14 @@ ruleTester.run('design-system/no-raw-accessibility-listener', plugin.rules['no-r
     },
     {
       code: 'const { addEventListener } = AccessibilityInfo; addEventListener("reduceMotionChanged", fn);',
+      errors: [{ messageId: 'forbidden' }],
+    },
+    {
+      code: 'import * as RN from "react-native"; const { AccessibilityInfo: AI } = RN; AI.isReduceMotionEnabled();',
+      errors: [{ messageId: 'forbidden' }],
+    },
+    {
+      code: 'import * as RN from "react-native"; (RN as any).AccessibilityInfo.isScreenReaderEnabled();',
       errors: [{ messageId: 'forbidden' }],
     },
     {

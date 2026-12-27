@@ -327,6 +327,7 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
 }) => {
   const { colors } = useTheme();
 
+  const safeTotal = Math.max(0, total);
   return (
     <View style={styles.ratingContainer}>
       <View style={styles.ratingHeader}>
@@ -349,13 +350,14 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
           ))}
         </View>
         <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.ratingTotal, { color: colors.textMuted }]}>
-          {total} responses
+          {safeTotal} responses
         </Text>
       </View>
       <View style={styles.ratingBars}>
         {distribution.slice().reverse().map((count, index) => {
           const rating = maxRating - index;
-          const percentage = total > 0 ? (count / total) * 100 : 0;
+          const safeCount = Math.max(0, count);
+          const percentage = safeTotal > 0 ? Math.min((safeCount / safeTotal) * 100, 100) : 0;
 
           return (
             <View key={rating} style={styles.ratingBarRow}>
@@ -374,7 +376,7 @@ export const RatingDisplay: React.FC<RatingDisplayProps> = ({
                 />
               </View>
               <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.ratingCount, { color: colors.textMuted }]}>
-                {count}
+                {safeCount}
               </Text>
             </View>
           );
@@ -398,9 +400,11 @@ export const BooleanChart: React.FC<BooleanChartProps> = ({
   noLabel = 'No',
 }) => {
   const { colors } = useTheme();
-  const total = yesCount + noCount;
-  const yesPercent = total > 0 ? (yesCount / total) * 100 : 0;
-  const noPercent = total > 0 ? (noCount / total) * 100 : 0;
+  const safeYes = Math.max(0, yesCount);
+  const safeNo = Math.max(0, noCount);
+  const total = safeYes + safeNo;
+  const yesPercent = total > 0 ? (safeYes / total) * 100 : 0;
+  const noPercent = total > 0 ? (safeNo / total) * 100 : 0;
 
   return (
     <View style={styles.booleanContainer}>
@@ -430,13 +434,13 @@ export const BooleanChart: React.FC<BooleanChartProps> = ({
         <View style={styles.booleanLabelItem}>
           <View style={[styles.booleanDot, { backgroundColor: colors.success }]} />
           <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.booleanLabelText, { color: colors.text }]}>
-            {yesLabel}: {yesCount} ({yesPercent.toFixed(1)}%)
+            {yesLabel}: {safeYes} ({yesPercent.toFixed(1)}%)
           </Text>
         </View>
         <View style={styles.booleanLabelItem}>
           <View style={[styles.booleanDot, { backgroundColor: colors.error }]} />
           <Text allowFontScaling maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.booleanLabelText, { color: colors.text }]}>
-            {noLabel}: {noCount} ({noPercent.toFixed(1)}%)
+            {noLabel}: {safeNo} ({noPercent.toFixed(1)}%)
           </Text>
         </View>
       </View>
@@ -597,7 +601,7 @@ export const WordCloud: React.FC<WordCloudProps> = ({
   return (
     <View style={styles.wordCloudContainer}>
       {sortedWords.map((word, index) => {
-        const scale = 0.7 + ((word.count - minCount) / range) * 0.6;
+        const fontSize = Math.round(TYPOGRAPHY.fontSize.sm + ((word.count - minCount) / range) * 6);
         const opacity = 0.5 + ((word.count - minCount) / range) * 0.5;
 
         return (
@@ -618,7 +622,7 @@ export const WordCloud: React.FC<WordCloudProps> = ({
                 styles.wordText,
                 {
                   color: colors.text,
-                  fontSize: TYPOGRAPHY.fontSize.sm * scale,
+                  fontSize,
                 },
               ]}
             >
@@ -709,6 +713,7 @@ const styles = StyleSheet.create({
   },
   pieChartWrapper: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: SPACING.lg,
   },
@@ -729,6 +734,7 @@ const styles = StyleSheet.create({
   },
   legendContainer: {
     flex: 1,
+    minWidth: 120,
     gap: SPACING.xs,
   },
   legendItem: {

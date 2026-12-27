@@ -73,7 +73,26 @@ describe('SurveyAttemptStore — navigation respects the visible count', () => {
     store().startAttempt('s-1', 5);
     store().setTotalQuestions(2);
 
-    store().setCurrentIndex(4); // out of the visible range
-    expect(store().currentQuestionIndex).toBe(0); // rejected, index unchanged
+    store().setCurrentIndex(4);
+    expect(store().currentQuestionIndex).toBe(0);
+  });
+});
+
+describe('SurveyAttemptStore — reset clears pending draft timer', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('cancels debounced draft persistence when reset() runs', () => {
+    jest.useFakeTimers();
+    store().startAttempt('s-timer', 2);
+    store().setAnswer('q-1', 'hello');
+    store().reset();
+    store().startAttempt('s-other', 2);
+    store().setAnswer('q-other', 'world');
+
+    jest.advanceTimersByTime(600);
+    expect(store().drafts['s-timer']).toBeUndefined();
+    expect(store().drafts['s-other']?.answers).toEqual({ 'q-other': 'world' });
   });
 });

@@ -39,10 +39,7 @@ export {
     // Comment hooks
     useAddComment,
     useUnlikeVideo,
-    useShareVideo,
-    // Search
     useSearchVideos,
-    // Types
     type SharePlatform,
 } from "./hooks";
 

@@ -1,12 +1,9 @@
-import React, { useMemo } from "react";
+import React from "react";
 import { Modal, View, StyleSheet } from "react-native";
 import { AuthWebView } from "./AuthWebView";
-import { useAuthStore, useAuthModal, AuthMode } from "./store";
+import { useAuthStore, useAuthModal } from "./store";
 import { useReducedMotion } from "@/utils/accessibility";
 
-/**
- * Props for the AuthModal component
- */
 export interface AuthModalProps {
   /** Optional custom test ID for testing */
   testID?: string;

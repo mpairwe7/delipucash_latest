@@ -109,34 +109,21 @@ function StreakCounterComponent({
   const streakColor = streak > 0 ? colors.warning : colors.textMuted;
   const glowColor = isActiveToday ? withAlpha(colors.warning, 0.3) : "transparent";
 
-  return (
-    <Pressable
-      onPress={onPress}
-      style={[
-        styles.streakContainer,
-        onPress && styles.interactiveTarget,
-        { 
-          backgroundColor: withAlpha(streakColor, 0.12),
-          borderColor: glowColor,
-        },
-      ]}
-      accessibilityRole="button"
-      accessibilityLabel={`${streak} day streak${isActiveToday ? ", active today" : ", not active today"}`}
-      accessibilityHint="Double tap for streak details"
-    >
+  const streakContent = (
+    <>
       <Animated.View style={animatedFlameStyle}>
-        <Flame 
-          size={sizeConfig.icon} 
-          color={streakColor} 
+        <Flame
+          size={sizeConfig.icon}
+          color={streakColor}
           fill={streak > 0 ? streakColor : "transparent"}
         />
       </Animated.View>
-      <Text 
+      <Text
         allowFontScaling
         maxFontSizeMultiplier={FONT_SCALE.label}
         style={[
-          styles.streakText, 
-          { 
+          styles.streakText,
+          {
             color: streakColor,
             fontSize: sizeConfig.text,
           },
@@ -144,6 +131,36 @@ function StreakCounterComponent({
       >
         {streak}
       </Text>
+    </>
+  );
+
+  const containerStyle = [
+    styles.streakContainer,
+    onPress && styles.interactiveTarget,
+    {
+      backgroundColor: withAlpha(streakColor, 0.12),
+      borderColor: glowColor,
+    },
+  ];
+  const label = `${streak} day streak${isActiveToday ? ", active today" : ", not active today"}`;
+
+  if (!onPress) {
+    return (
+      <View style={containerStyle} accessible accessibilityLabel={label}>
+        {streakContent}
+      </View>
+    );
+  }
+
+  return (
+    <Pressable
+      onPress={onPress}
+      style={containerStyle}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint="Double tap for streak details"
+    >
+      {streakContent}
     </Pressable>
   );
 }
@@ -208,18 +225,8 @@ function PointsDisplayComponent({
     large: { icon: 24, text: TYPOGRAPHY.fontSize["2xl"] },
   }[size];
 
-  return (
-    <Pressable
-      onPress={onPress}
-      style={[
-        styles.pointsContainer,
-        onPress && styles.interactiveTarget,
-        { backgroundColor: withAlpha(colors.primaryAccent, 0.12) },
-      ]}
-      accessibilityRole="button"
-      accessibilityLabel={`${points} points${level != null && level > 0 ? `, level ${level}` : ""}`}
-      accessibilityHint="Double tap for points details"
-    >
+  const pointsContent = (
+    <>
       <Star size={sizeConfig.icon} color={colors.primaryAccent} fill={colors.primaryAccent} />
       <Animated.Text
         allowFontScaling
@@ -243,6 +250,33 @@ function PointsDisplayComponent({
           </Text>
         </View>
       )}
+    </>
+  );
+
+  const containerStyle = [
+    styles.pointsContainer,
+    onPress && styles.interactiveTarget,
+    { backgroundColor: withAlpha(colors.primaryAccent, 0.12) },
+  ];
+  const label = `${points} points${level != null && level > 0 ? `, level ${level}` : ""}`;
+
+  if (!onPress) {
+    return (
+      <View style={containerStyle} accessible accessibilityLabel={label}>
+        {pointsContent}
+      </View>
+    );
+  }
+
+  return (
+    <Pressable
+      onPress={onPress}
+      style={containerStyle}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityHint="Double tap for points details"
+    >
+      {pointsContent}
     </Pressable>
   );
 }

@@ -1201,6 +1201,7 @@ export function usePrefetchVideos() {
       }),
       queryFn: ({ pageParam }) =>
         fetchTrendingPage(pageParam as number, { limit: TRENDING_FEED_PAGE_LIMIT }),
+      getNextPageParam: (lastPage) => lastPage.nextPage,
       initialPageParam: 1,
       staleTime: 1000 * 60 * 60,
     });
@@ -1210,6 +1211,7 @@ export function usePrefetchVideos() {
         queryKey: videoQueryKeys.following(),
         queryFn: ({ pageParam }) =>
           fetchFollowingPage(pageParam as number, FOLLOWING_FEED_PAGE_LIMIT),
+        getNextPageParam: (lastPage) => lastPage.nextPage,
         initialPageParam: 1,
         staleTime: 1000 * 60 * 2,
       });

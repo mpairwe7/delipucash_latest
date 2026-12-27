@@ -1,7 +1,9 @@
 import React from 'react';
-import { Dimensions, Keyboard, Platform, Text, View } from 'react-native';
-import { Circle, Polyline } from 'react-native-svg';
+import { Dimensions, Keyboard, Modal, Platform, Text, View } from 'react-native';
+import { Circle, LinearGradient, Polyline } from 'react-native-svg';
 import * as Haptics from '@/utils/haptics';
+import { AuthModal } from '@/utils/auth/useAuthModal';
+import { useAuthModal, useAuthStore } from '@/utils/auth/store';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import * as Reanimated from 'react-native-reanimated';
 import { PrimaryButton } from '@/components/PrimaryButton';
@@ -955,5 +957,84 @@ describe('Design System Primitives', () => {
       <MiniLineChart data={[{ label: 'Only', value: 10 }]} />,
     );
     expect(shortLine.UNSAFE_queryAllByType(Polyline)).toHaveLength(0);
+
+    const wc = renderWithProviders(
+      <WordCloud words={[{ text: 'tiny', count: 1 }, { text: 'big', count: 10 }]} />,
+    );
+    expect(wc.getByText('tiny').props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ fontSize: 12 })]),
+    );
+    expect(wc.getByText('big').props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ fontSize: 18 })]),
+    );
+
+    const negCharts = renderWithProviders(
+      <View>
+        <RatingDisplay average={3.0} distribution={[-2, 5, 0, 1, 2]} total={-5} />
+        <BooleanChart yesCount={-10} noCount={-5} />
+      </View>,
+    );
+    expect(negCharts.getByText('0 responses')).toBeOnTheScreen();
+    expect(negCharts.getByText('Yes: 0 (0.0%)')).toBeOnTheScreen();
+    expect(negCharts.getByText('No: 0 (0.0%)')).toBeOnTheScreen();
+  });
+
+  it('StreakCounter and PointsDisplay omit button role when onPress is undefined', () => {
+    const { getByLabelText, queryAllByRole, rerender } = renderWithProviders(
+      <View>
+        <StreakCounter streak={5} />
+        <PointsDisplay points={200} />
+      </View>,
+    );
+    expect(getByLabelText('5 day streak, active today').props.accessibilityRole).toBeUndefined();
+    expect(getByLabelText('5 day streak, active today').props.accessibilityHint).toBeUndefined();
+    expect(getByLabelText('200 points').props.accessibilityRole).toBeUndefined();
+    expect(getByLabelText('200 points').props.accessibilityHint).toBeUndefined();
+    expect(queryAllByRole('button')).toHaveLength(0);
+
+    rerender(
+      <View>
+        <StreakCounter streak={5} onPress={jest.fn()} />
+        <PointsDisplay points={200} onPress={jest.fn()} />
+      </View>,
+    );
+    expect(queryAllByRole('button')).toHaveLength(2);
+  });
+
+  it('DailyProgress generates unique SVG gradient IDs and clamps negative current', () => {
+    const { getByLabelText, UNSAFE_getAllByType } = renderWithProviders(
+      <View>
+        <DailyProgress current={-3} target={10} label="First" />
+        <DailyProgress current={4} target={10} label="Second" />
+      </View>,
+    );
+    expect(getByLabelText('Daily First progress: 0 of 10')).toBeOnTheScreen();
+    const gradients = UNSAFE_getAllByType(LinearGradient);
+    expect(gradients).toHaveLength(2);
+    expect(gradients[0].props.id).not.toBe(gradients[1].props.id);
+  });
+
+  it('AuthModal gates Modal animationType on useReducedMotion', () => {
+    const origBase = process.env.EXPO_PUBLIC_BASE_URL;
+    process.env.EXPO_PUBLIC_BASE_URL = 'https://example.test';
+    const rmSpy = jest.spyOn(accessibility, 'useReducedMotion').mockReturnValue(true);
+    try {
+      act(() => {
+        useAuthStore.setState({ auth: null });
+        useAuthModal.setState({ isOpen: true, mode: 'signin' });
+      });
+      const { UNSAFE_getByType, rerender } = renderWithProviders(<AuthModal />);
+      expect(UNSAFE_getByType(Modal).props.animationType).toBe('none');
+
+      rmSpy.mockReturnValue(false);
+      rerender(<AuthModal testID="auth-modal" />);
+      expect(UNSAFE_getByType(Modal).props.animationType).toBe('slide');
+    } finally {
+      if (origBase === undefined) delete process.env.EXPO_PUBLIC_BASE_URL;
+      else process.env.EXPO_PUBLIC_BASE_URL = origBase;
+      act(() => {
+        useAuthModal.setState({ isOpen: false, mode: 'signin' });
+      });
+    }
   });
 });

@@ -433,11 +433,13 @@ export const useSurveyAttemptStore = create<
         return false;
       },
 
-      // ============================
-      // Reset
-      // ============================
-
-      reset: () => set(initialState),
+      reset: () => {
+        if (_draftPersistTimeout) {
+          clearTimeout(_draftPersistTimeout);
+          _draftPersistTimeout = null;
+        }
+        set(initialState);
+      },
     }),
     {
       name: 'survey-attempt-storage',

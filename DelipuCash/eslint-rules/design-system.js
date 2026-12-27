@@ -50,6 +50,7 @@ function getPropertyName(memberNode) {
 function getMemberKey(node) {
   const unwrapped = unwrapTs(node);
   if (!unwrapped) return null;
+  if (unwrapped.type === 'ThisExpression') return 'this';
   if (unwrapped.type === 'Identifier') return unwrapped.name;
   if (unwrapped.type === 'MemberExpression') {
     const objKey = getMemberKey(unwrapped.object);
@@ -327,11 +328,12 @@ function exprCancelsTarget(expr, targetKey, cancelNames, nsNames) {
   }
   if (node.type !== 'CallExpression') return false;
   const callee = unwrapTs(node.callee);
+  const calleeObj = callee.type === 'MemberExpression' ? unwrapTs(callee.object) : null;
   const isCancel =
     (callee.type === 'Identifier' && cancelNames.has(callee.name)) ||
-    (callee.type === 'MemberExpression' &&
-      callee.object.type === 'Identifier' &&
-      nsNames.has(callee.object.name) &&
+    (calleeObj &&
+      calleeObj.type === 'Identifier' &&
+      nsNames.has(calleeObj.name) &&
       getPropertyName(callee) === 'cancelAnimation');
   if (!isCancel) return false;
   const firstArg = node.arguments[0];
@@ -422,6 +424,7 @@ const noUnguardedWithRepeat = {
     const cancelNames = new Set();
     const wrapperNames = new Set(ANIMATION_WRAPPERS);
     const reanimatedNsNames = new Set();
+    const pendingDestructures = [];
     const calls = [];
 
     return {
@@ -441,14 +444,32 @@ const noUnguardedWithRepeat = {
       VariableDeclarator(node) {
         const init = unwrapTs(node.init);
         if (!init) return;
-        const fromRequire = isRequireOf(init, 'react-native-reanimated');
-        const fromNs = init.type === 'Identifier' && reanimatedNsNames.has(init.name);
-        if (!fromRequire && !fromNs) return;
-
-        if (fromRequire && node.id.type === 'Identifier') {
-          reanimatedNsNames.add(node.id.name);
-        } else if (node.id.type === 'ObjectPattern') {
-          for (const prop of node.id.properties) {
+        if (isRequireOf(init, 'react-native-reanimated')) {
+          if (node.id.type === 'Identifier') {
+            reanimatedNsNames.add(node.id.name);
+          } else if (node.id.type === 'ObjectPattern') {
+            for (const prop of node.id.properties) {
+              const keyName = getPatternKeyName(prop);
+              const localName = getPatternLocalName(prop);
+              if (!keyName || !localName) continue;
+              if (keyName === 'withRepeat') withRepeatNames.add(localName);
+              if (keyName === 'cancelAnimation') cancelNames.add(localName);
+              if (ANIMATION_WRAPPERS.has(keyName)) wrapperNames.add(localName);
+            }
+          }
+          return;
+        }
+        if (node.id.type === 'ObjectPattern' && init.type === 'Identifier') {
+          pendingDestructures.push({ pattern: node.id, nsName: init.name });
+        }
+      },
+      CallExpression(node) {
+        calls.push({ node, ancestors: context.sourceCode.getAncestors(node) });
+      },
+      'Program:exit'() {
+        for (const { pattern, nsName } of pendingDestructures) {
+          if (!reanimatedNsNames.has(nsName)) continue;
+          for (const prop of pattern.properties) {
             const keyName = getPatternKeyName(prop);
             const localName = getPatternLocalName(prop);
             if (!keyName || !localName) continue;
@@ -457,18 +478,15 @@ const noUnguardedWithRepeat = {
             if (ANIMATION_WRAPPERS.has(keyName)) wrapperNames.add(localName);
           }
         }
-      },
-      CallExpression(node) {
-        calls.push({ node, ancestors: context.sourceCode.getAncestors(node) });
-      },
-      'Program:exit'() {
+
         for (const { node, ancestors } of calls) {
           const callee = unwrapTs(node.callee);
+          const calleeObj = callee.type === 'MemberExpression' ? unwrapTs(callee.object) : null;
           const isWithRepeat =
             (callee.type === 'Identifier' && withRepeatNames.has(callee.name)) ||
-            (callee.type === 'MemberExpression' &&
-              callee.object.type === 'Identifier' &&
-              reanimatedNsNames.has(callee.object.name) &&
+            (calleeObj &&
+              calleeObj.type === 'Identifier' &&
+              reanimatedNsNames.has(calleeObj.name) &&
               getPropertyName(callee) === 'withRepeat');
 
           if (!isWithRepeat) continue;
@@ -518,6 +536,7 @@ const modalReducedMotionAnimation = {
     const rnNsNames = new Set();
     const foreignNsNames = new Set();
     let shadowedModal = false;
+    const pendingDestructures = [];
     const openings = [];
 
     function isModalOpening(node) {
@@ -573,12 +592,25 @@ const modalReducedMotionAnimation = {
               if (keyName === 'Modal' && localName) modalNames.add(localName);
             }
           }
+          return;
+        }
+        if (node.id.type === 'ObjectPattern' && init.type === 'Identifier') {
+          pendingDestructures.push({ pattern: node.id, nsName: init.name });
         }
       },
       JSXOpeningElement(node) {
         openings.push({ node, scope: context.sourceCode.getScope(node) });
       },
       'Program:exit'() {
+        for (const { pattern, nsName } of pendingDestructures) {
+          if (!rnNsNames.has(nsName)) continue;
+          for (const prop of pattern.properties) {
+            const keyName = getPatternKeyName(prop);
+            const localName = getPatternLocalName(prop);
+            if (keyName === 'Modal' && localName) modalNames.add(localName);
+          }
+        }
+
         for (const { node, scope } of openings) {
           if (!isModalOpening(node)) continue;
           for (const attr of node.attributes) {
@@ -633,7 +665,11 @@ const modalReducedMotionAnimation = {
                   expr.operator === '||' &&
                   ev === true &&
                   !containsAnimatedModalValue(expr.left, scope);
-                if (!safeAnd && !safeOr) {
+                const safeOrFallback =
+                  expr.operator === '||' &&
+                  ev === false &&
+                  !containsAnimatedModalValue(expr.right, scope);
+                if (!safeAnd && !safeOr && !safeOrFallback) {
                   context.report({ node: attr, messageId: 'unguarded' });
                 }
               }
@@ -659,11 +695,22 @@ const noRawAccessibilityListener = {
   create(context) {
     const a11yNames = new Set();
     const rnNsNames = new Set();
-    const a11yAddListenerNames = new Set();
+    const a11yAddListenerVars = new Set();
     let shadowedDefault = false;
     const memberNodes = [];
     const destructurePatterns = [];
+    const pendingNsDestructures = [];
     const callNodes = [];
+
+    function resolveVariable(identNode, scope) {
+      let curr = scope;
+      while (curr) {
+        const variable = curr.set.get(identNode.name);
+        if (variable) return variable;
+        curr = curr.upper;
+      }
+      return null;
+    }
 
     function isA11yInfoNode(node) {
       const unwrapped = unwrapTs(node);
@@ -676,23 +723,31 @@ const noRawAccessibilityListener = {
         return unwrapped.name === 'AccessibilityInfo' && !shadowedDefault;
       }
       if (unwrapped.type === 'MemberExpression') {
+        const obj = unwrapTs(unwrapped.object);
         return (
-          unwrapped.object.type === 'Identifier' &&
-          rnNsNames.has(unwrapped.object.name) &&
+          obj &&
+          obj.type === 'Identifier' &&
+          rnNsNames.has(obj.name) &&
           getPropertyName(unwrapped) === 'AccessibilityInfo'
         );
       }
       return false;
     }
 
-    function recordDestructurePattern(pattern) {
+    function recordDestructurePattern(pattern, scope) {
       for (const prop of pattern.properties) {
         if (prop.type !== 'Property') continue;
         const keyName = getPatternKeyName(prop);
-        const localName = getPatternLocalName(prop);
-        if (keyName === 'addEventListener' && localName) {
-          a11yAddListenerNames.add(localName);
-        }
+        if (keyName !== 'addEventListener') continue;
+        const targetId =
+          prop.value.type === 'Identifier'
+            ? prop.value
+            : prop.value.type === 'AssignmentPattern' && prop.value.left.type === 'Identifier'
+            ? prop.value.left
+            : null;
+        if (!targetId) continue;
+        const variable = resolveVariable(targetId, scope);
+        if (variable) a11yAddListenerVars.add(variable);
       }
     }
 
@@ -732,24 +787,45 @@ const noRawAccessibilityListener = {
           return;
         }
         if (node.id.type === 'ObjectPattern') {
-          destructurePatterns.push({ pattern: node.id, source: init });
+          const scope = context.sourceCode.getScope(node);
+          destructurePatterns.push({ pattern: node.id, source: init, scope });
+          if (init.type === 'Identifier') {
+            pendingNsDestructures.push({ pattern: node.id, nsName: init.name });
+          }
         }
       },
       AssignmentExpression(node) {
         if (node.left.type === 'ObjectPattern') {
-          destructurePatterns.push({ pattern: node.left, source: node.right });
+          const source = unwrapTs(node.right);
+          destructurePatterns.push({
+            pattern: node.left,
+            source,
+            scope: context.sourceCode.getScope(node),
+          });
+          if (source && source.type === 'Identifier') {
+            pendingNsDestructures.push({ pattern: node.left, nsName: source.name });
+          }
         }
       },
       MemberExpression(node) {
         memberNodes.push(node);
       },
       CallExpression(node) {
-        callNodes.push(node);
+        callNodes.push({ node, scope: context.sourceCode.getScope(node) });
       },
       'Program:exit'() {
-        for (const { pattern, source } of destructurePatterns) {
+        for (const { pattern, nsName } of pendingNsDestructures) {
+          if (!rnNsNames.has(nsName)) continue;
+          for (const prop of pattern.properties) {
+            const keyName = getPatternKeyName(prop);
+            const localName = getPatternLocalName(prop);
+            if (keyName === 'AccessibilityInfo' && localName) a11yNames.add(localName);
+          }
+        }
+
+        for (const { pattern, source, scope } of destructurePatterns) {
           if (!isA11yInfoNode(source)) continue;
-          recordDestructurePattern(pattern);
+          recordDestructurePattern(pattern, scope);
           for (const prop of pattern.properties) {
             const keyName = getPatternKeyName(prop);
             if (keyName && FORBIDDEN_A11Y_METHODS.has(keyName)) {
@@ -766,10 +842,10 @@ const noRawAccessibilityListener = {
           }
         }
 
-        for (const node of callNodes) {
+        for (const { node, scope } of callNodes) {
           const callee = unwrapTs(node.callee);
-          const isDirectA11yListener =
-            callee.type === 'Identifier' && a11yAddListenerNames.has(callee.name);
+          const directVar = callee.type === 'Identifier' ? resolveVariable(callee, scope) : null;
+          const isDirectA11yListener = Boolean(directVar && a11yAddListenerVars.has(directVar));
           const isMemberA11yListener =
             callee.type === 'MemberExpression' &&
             isA11yInfoNode(callee.object) &&

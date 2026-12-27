@@ -7,10 +7,22 @@ import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { API_ROUTES } from "@/services/api";
 import { purchasesService } from "@/services/purchasesService";
+import { useAdStore } from "@/store/AdStore";
+import { useAdUIStore } from "@/store/AdUIStore";
+import { useHomeUIStore } from "@/store/HomeUIStore";
+import { useQuizStore } from "@/store/QuizStore";
+import { useVideoFeedStore } from "@/store/VideoFeedStore";
+import { useSurveyAttemptStore } from "@/store/SurveyAttemptStore";
+import { useSurveyBuilderStore } from "@/store/SurveyBuilderStore";
+import { useSurveyResponseStore } from "@/store/SurveyStore";
+import { useSurveyUIStore } from "@/store/SurveyUIStore";
+import { useSurveyResponseUIStore } from "@/store/SurveyResponseUIStore";
+import { useHiddenContentStore } from "@/store/HiddenContentStore";
+import { usePaymentFlowStore } from "@/store/PaymentFlowStore";
+import { useQuestionAnswerStore } from "@/store/QuestionAnswerStore";
+import { useVideoStore } from "@/store/VideoStore";
+import { useInstantRewardStore } from "@/store/InstantRewardStore";
 
-/**
- * Options for requiring authentication
- */
 export interface RequireAuthOptions {
   mode?: AuthMode;
 }
@@ -167,25 +179,34 @@ export const useAuth = (): UseAuthResult => {
       });
     }
 
-    // 5. Reset all Zustand stores to initial state (lazy-imported to avoid cycles)
-    try {
-      // Dynamic requires to avoid circular dependency issues
-      const { useAdStore } = require('@/store/AdStore');
-      const { useAdUIStore } = require('@/store/AdUIStore');
-      const { useHomeUIStore } = require('@/store/HomeUIStore');
-      const { useQuizStore } = require('@/store/QuizStore');
-      const { useVideoFeedStore } = require('@/store/VideoFeedStore');
-
-      useAdStore.getState().reset?.();
-      useAdUIStore.getState().reset?.();
-      useHomeUIStore.getState().reset?.();
-      useQuizStore.getState().resetSession?.();
-      useVideoFeedStore.getState().reset?.();
-    } catch {
-      // Ignore — store reset is best-effort
+    const resetStores: (() => void)[] = [
+      () => useAdStore.getState().reset(),
+      () => useAdUIStore.getState().reset(),
+      () => useHomeUIStore.getState().reset(),
+      () => useQuizStore.getState().resetSession(),
+      () => useQuizStore.getState().clearAttemptHistory(),
+      () => useInstantRewardStore.getState().resetForUser(null),
+      () => useVideoFeedStore.getState().reset(),
+      () => useSurveyAttemptStore.getState().reset(),
+      () => useSurveyBuilderStore.getState().resetBuilder(),
+      () => useSurveyResponseStore.getState().reset(),
+      () => useSurveyUIStore.getState().reset(),
+      () => useSurveyResponseUIStore.getState().reset(),
+      () => useHiddenContentStore.getState().reset(),
+      () => usePaymentFlowStore.getState().reset(),
+      () => useQuestionAnswerStore.getState().reset(),
+      () => useVideoStore.getState().reset(),
+    ];
+    for (const resetStore of resetStores) {
+      try {
+        resetStore();
+      } catch (error) {
+        if (__DEV__) {
+          console.warn('[useAuth] Failed to reset store on signOut', error);
+        }
+      }
     }
 
-    // 6. Navigate to login screen
     router.replace('/(auth)/login');
   }, [setAuth, close, queryClient]);
 

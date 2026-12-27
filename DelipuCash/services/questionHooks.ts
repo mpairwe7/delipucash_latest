@@ -33,12 +33,8 @@ import {
 } from '@tanstack/react-query';
 import { Question, Response, AppUser, ApiResponse } from '@/types';
 import { FeedQuestion, QuestionAuthor, LeaderboardUser } from '@/components/feed';
-export type { LeaderboardUser };
 import { useAuthStore } from '@/utils/auth/store';
-
-// ===========================================
-// Types
-// ===========================================
+export type { LeaderboardUser };
 
 export type FeedTabId = 'for-you' | 'latest' | 'unanswered' | 'rewards' | 'my-activity';
 
@@ -796,9 +792,10 @@ export function usePrefetchQuestions() {
     tabs.forEach((tab) => {
       queryClient.prefetchInfiniteQuery({
         queryKey: questionQueryKeys.feed(tab, limit),
-        queryFn: async (): Promise<QuestionsFeedResult> => {
+        queryFn: async ({ pageParam = 1 }): Promise<QuestionsFeedResult> => {
+          const page = typeof pageParam === 'number' ? pageParam : 1;
           const userId = getCurrentUserId();
-          const queryStr = `?tab=${tab}&page=1&limit=${limit}${userId ? `&userId=${encodeURIComponent(userId)}` : ''}`;
+          const queryStr = `?tab=${tab}&page=${page}&limit=${limit}${userId ? `&userId=${encodeURIComponent(userId)}` : ''}`;
           const response = await fetchJson<any>(`/api/questions/all${queryStr}`);
 
           if (!response.success) {
@@ -818,11 +815,11 @@ export function usePrefetchQuestions() {
           return {
             questions: sortedQuestions.slice(0, limit),
             pagination: {
-              page: 1,
+              page,
               limit,
               total,
-              totalPages: Math.ceil(total / limit),
-              hasMore: total > limit,
+              totalPages: response.data?.pagination?.totalPages ?? Math.ceil(total / limit),
+              hasMore: response.data?.pagination?.hasMore ?? (page * limit < total),
             },
             stats: response.data?.stats ?? {
               totalQuestions: total,
@@ -832,6 +829,8 @@ export function usePrefetchQuestions() {
           };
         },
         initialPageParam: 1,
+        getNextPageParam: (lastPage) =>
+          lastPage.pagination.hasMore ? lastPage.pagination.page + 1 : undefined,
         staleTime: 1000 * 60 * 2,
       });
     });
