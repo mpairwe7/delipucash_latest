@@ -78,6 +78,12 @@ ShimmerOverlay.displayName = 'ShimmerOverlay';
 const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: number; bottomInset?: number }) => {
   const { width: screenWidth } = useWindowDimensions();
   const bgColor = withAlpha(DARK_COLORS.skeleton, 0.9);
+  const sideGap = itemHeight < 560 ? SPACING.xs : SPACING.md;
+  const sideHeight = 250 + 4 * sideGap;
+  const sideBottom = Math.max(
+    bottomInset + SPACING.sm,
+    Math.min(bottomInset + 96, itemHeight - sideHeight - SPACING.md),
+  );
 
   return (
     <View
@@ -108,7 +114,7 @@ const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: numbe
       </View>
 
       {/* Side actions skeleton — 2026: includes gift button */}
-      <View style={[styles.sideActions, { bottom: bottomInset + 96 }]}>
+      <View style={[styles.sideActions, { bottom: sideBottom, gap: sideGap }]}>
         {[1, 2, 3, 4, 5].map((i) => (
           <View key={i} style={styles.actionButton}>
             <View style={[styles.actionIcon, { backgroundColor: i === 5 ? withAlpha('#FFD700', 0.2) : bgColor }]} />

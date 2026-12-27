@@ -51,9 +51,14 @@ mock.module('../lib/eventBus.mjs', { exports: { publishEvent: async () => {} } }
 mock.module('../controllers/notificationController.mjs', { exports: { createNotificationFromTemplateHelper: async () => {} } });
 mock.module('../lib/achievementChecker.mjs', { exports: { checkAndUnlockAchievements: async () => {} } });
 mock.module('../lib/emailService.mjs', { exports: { send2FACode: async () => ({ success: true }) } });
+let ledgerCreditReplayed = false;
+const ledgerCreditCalls = [];
 mock.module('../lib/ledger.ts', {
   exports: {
-    recordPointsCredit: async () => ({ id: 'ltx-credit', idempotencyKey: 'k', replayed: false }),
+    recordPointsCredit: async (_tx, args) => {
+      ledgerCreditCalls.push(args);
+      return { id: 'ltx-credit', idempotencyKey: args?.idempotencyKey ?? 'k', replayed: ledgerCreditReplayed };
+    },
     recordWithdrawalHold: async () => ({ id: 'ltx-hold', idempotencyKey: 'k', replayed: false }),
     recordWithdrawalSettlement: async () => ({ id: 'ltx-settle', idempotencyKey: 'k', replayed: false }),
     recordWithdrawalRelease: async () => ({ id: 'ltx-release', idempotencyKey: 'k', replayed: false }),
@@ -91,6 +96,8 @@ function makeRes() {
 beforeEach(() => {
   queueEnabledFlag = false;
   enqueueCalls.length = 0;
+  ledgerCreditCalls.length = 0;
+  ledgerCreditReplayed = false;
   mtnPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
   airtelPayImpl = async ({ referenceId }) => ({ success: true, reference: referenceId });
   prismaMock.appUser.findUnique = mock.fn(async () => ({
@@ -335,4 +342,60 @@ test('getDailyRewardStatus caps unclaimed streakBonus at 100 and returns streak 
   assert.equal(resCap.body.isAvailable, true);
   assert.equal(resCap.body.currentStreak, 25);
   assert.equal(resCap.body.streakBonus, 100);
+});
+
+test('claimDailyReward stamps Reward.createdAt with the same UTC day as idempotencyKey', async () => {
+  let capturedRewardData = null;
+  prismaMock.reward.findMany = mock.fn(async () => []);
+  prismaMock.reward.create = mock.fn(async ({ data }) => {
+    capturedRewardData = data;
+    return { id: 'rew-1', ...data };
+  });
+
+  const res = makeRes();
+  await claimDailyReward({ user: { id: 'u-1' } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.success, true);
+  assert.ok(res.body.data.nextRewardIn >= 1);
+  assert.ok(capturedRewardData.createdAt instanceof Date);
+  const createdDay = capturedRewardData.createdAt.toISOString().slice(0, 10);
+  assert.equal(ledgerCreditCalls.length, 1);
+  assert.equal(ledgerCreditCalls[0].idempotencyKey, `reward:daily:u-1:${createdDay}`);
+});
+
+test('claimDailyReward rejects when a future/post-midnight reward row already exists', async () => {
+  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  prismaMock.reward.findMany = mock.fn(async () => [{ createdAt: tomorrow }]);
+
+  const res = makeRes();
+  await claimDailyReward({ user: { id: 'u-1' } }, res);
+
+  assert.equal(res.statusCode, 400);
+  assert.equal(ledgerCreditCalls.length, 0);
+  assert.equal(prismaMock.reward.create.mock.callCount(), 0);
+  assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
+});
+
+test('getDailyRewardStatus does not inflate currentStreak when only a future-dated reward exists', async () => {
+  const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  prismaMock.reward.findMany = mock.fn(async () => [{ createdAt: tomorrow }]);
+
+  const res = makeRes();
+  await getDailyRewardStatus({ user: { id: 'u-1' } }, res);
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.isAvailable, false);
+  assert.equal(res.body.currentStreak, 0);
+});
+
+test('claimDailyReward rejects with 400 and skips balance update when ledger credit is replayed', async () => {
+  ledgerCreditReplayed = true;
+  prismaMock.reward.findMany = mock.fn(async () => []);
+
+  const res = makeRes();
+  await claimDailyReward({ user: { id: 'u-1' } }, res);
+
+  assert.equal(res.statusCode, 400);
+  assert.equal(prismaMock.appUser.update.mock.callCount(), 0);
 });

@@ -309,7 +309,12 @@ export default function HomePage(): React.ReactElement {
     refetch: refetchUpcomingSurveys,
     isLoading: upcomingSurveysLoading
   } = useUpcomingSurveys();
-  const { data: dailyReward, refetch: refetchDailyReward } = useDailyReward();
+  const {
+    data: dailyReward,
+    isError: dailyRewardError,
+    isFetching: dailyRewardFetching,
+    refetch: refetchDailyReward,
+  } = useDailyReward();
   const { data: dashboardStats, refetch: refetchStats } = useDashboardStats();
   const { data: unreadCount, refetch: refetchUnreadCount } = useUnreadNotificationCount();
   const claimDailyReward = useClaimDailyReward();
@@ -476,25 +481,34 @@ export default function HomePage(): React.ReactElement {
     refetchAds, refetchLeaderboard, refetchUnreadCount,
   ]);
 
-  // Claim daily reward handler — guarded on availability
   const handleClaimDailyReward = useCallback(async () => {
     if (!user) {
       showToast({ message: 'Please log in to claim rewards.', type: 'warning', action: 'Login', onAction: () => router.push('/(auth)/login') });
       return;
     }
-    if (!dailyReward?.isAvailable) {
+    if (dailyReward && !dailyReward.isAvailable) {
       showToast({ message: 'Daily reward already claimed. Come back tomorrow!', type: 'info' });
       return;
     }
     try {
+      const result = await claimDailyReward.mutateAsync();
       triggerHaptic('success');
-      await claimDailyReward.mutateAsync();
       AccessibilityInfo.announceForAccessibility("Daily reward claimed successfully!");
-    } catch {
-      triggerHaptic('error');
-      showToast({ message: 'Failed to claim reward. Please try again.', type: 'error' });
+      if (!dailyReward) {
+        showToast({ message: result.message || 'Daily reward claimed!', type: 'success' });
+      }
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : 'Failed to claim reward. Please try again.';
+      if (/already claimed/i.test(msg)) {
+        triggerHaptic('warning');
+        showToast({ message: msg, type: 'info' });
+        refetchDailyReward();
+      } else {
+        triggerHaptic('error');
+        showToast({ message: msg, type: 'error' });
+      }
     }
-  }, [claimDailyReward, user, dailyReward?.isAvailable, showToast]);
+  }, [claimDailyReward, user, dailyReward, refetchDailyReward, showToast]);
 
   // Quick action handlers
   const handleAnswerQuestion = useCallback(() => {
@@ -640,8 +654,73 @@ export default function HomePage(): React.ReactElement {
     ({ item, index }) => {
       switch (item.type) {
         case "hero-reward":
-          // Show a skeleton (not null) while the reward query is in flight so the
-          // card doesn't pop in later and shove the rest of the feed downward.
+          if (!dailyReward && dailyRewardError) {
+            return (
+              <View style={styles.sectionContainer}>
+                <View
+                  style={[
+                    styles.rewardErrorCard,
+                    { backgroundColor: colors.card, borderColor: colors.border },
+                  ]}
+                >
+                  <Text
+                    style={[styles.rewardErrorTitle, { color: colors.text }]}
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.heading}
+                  >
+                    Daily reward status unavailable
+                  </Text>
+                  <Text
+                    style={[styles.rewardErrorSubtitle, { color: colors.textMuted }]}
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.body}
+                  >
+                    Couldn&apos;t load today&apos;s streak. Retry or try claiming directly.
+                  </Text>
+                  <View style={styles.rewardErrorActions}>
+                    <Pressable
+                      onPress={() => refetchDailyReward()}
+                      disabled={dailyRewardFetching}
+                      style={[
+                        styles.rewardErrorButton,
+                        { backgroundColor: withAlpha(colors.primary, 0.12) },
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Retry loading daily reward status"
+                      accessibilityState={{ disabled: dailyRewardFetching, busy: dailyRewardFetching }}
+                    >
+                      <Text
+                        style={[styles.rewardErrorButtonText, { color: colors.primary }]}
+                        allowFontScaling
+                        maxFontSizeMultiplier={FONT_SCALE.button}
+                      >
+                        Retry
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      onPress={handleClaimDailyReward}
+                      disabled={claimDailyReward.isPending}
+                      style={[
+                        styles.rewardErrorButton,
+                        { backgroundColor: colors.primary },
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Claim Reward"
+                      accessibilityState={{ disabled: claimDailyReward.isPending, busy: claimDailyReward.isPending }}
+                    >
+                      <Text
+                        style={[styles.rewardErrorButtonText, { color: colors.primaryText }]}
+                        allowFontScaling
+                        maxFontSizeMultiplier={FONT_SCALE.button}
+                      >
+                        Claim Reward
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </View>
+            );
+          }
           if (!dailyReward) {
             return (
               <View style={styles.sectionContainer}>
@@ -671,7 +750,15 @@ export default function HomePage(): React.ReactElement {
                 onWatchVideo={handleWatchVideo}
                 onTakeSurvey={handleTakeSurvey}
                 onClaimReward={handleClaimDailyReward}
-                dailyRewardAvailable={dailyReward?.isAvailable}
+                dailyRewardStatus={
+                  dailyReward
+                    ? dailyReward.isAvailable
+                      ? 'available'
+                      : 'claimed'
+                    : dailyRewardError
+                      ? 'unknown'
+                      : 'loading'
+                }
                 availableQuestions={recentQuestions?.length || 0}
                 runningSurveys={runningSurveys?.length || 0}
               />
@@ -1120,6 +1207,9 @@ export default function HomePage(): React.ReactElement {
       colors,
       user,
       dailyReward,
+      dailyRewardError,
+      dailyRewardFetching,
+      refetchDailyReward,
       dashboardStats,
       trendingVideos,
       recentQuestions,
@@ -1303,6 +1393,38 @@ const styles = StyleSheet.create({
   },
   sectionContainer: {
     marginBottom: SPACING.sm,
+  },
+  rewardErrorCard: {
+    borderRadius: RADIUS.xl,
+    borderWidth: 1,
+    padding: SPACING.lg,
+    gap: SPACING.xs,
+  },
+  rewardErrorTitle: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.lg,
+  },
+  rewardErrorSubtitle: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+    lineHeight: 20,
+  },
+  rewardErrorActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: SPACING.sm,
+    marginTop: SPACING.sm,
+  },
+  rewardErrorButton: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: RADIUS.md,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  rewardErrorButtonText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
 
   // Wallet card

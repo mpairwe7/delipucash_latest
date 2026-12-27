@@ -1365,6 +1365,11 @@ function VideoFeedItemComponent({
 
   const progress = duration > 0 ? currentTime / duration : 0;
   const isLive = video.isLive ?? false;
+  const sideActionsLayout = computeSideActionsLayout(
+    itemHeight,
+    bottomInset,
+    Boolean(video.userId),
+  );
 
   return (
     <View style={{ height: itemHeight }}>
@@ -1498,7 +1503,7 @@ function VideoFeedItemComponent({
               Order: Avatar → Volume → Like → Comment → Bookmark → Share
               Bottom offset keeps the column above the tab bar while ensuring
               the avatar never overflows behind the header tabs. */}
-          <View style={[styles.sideActions, { bottom: bottomInset + 96 }]}>
+          <View style={[styles.sideActions, sideActionsLayout]}>
             {/* Creator Avatar + Follow Badge (TikTok pattern — always top of column) */}
             {video.userId && (
               <CreatorAvatarButton
@@ -2159,6 +2164,23 @@ function arePropsEqual(
 // ============================================================================
 // EXPORTS
 // ============================================================================
+
+export function computeSideActionsLayout(
+  itemHeight: number,
+  bottomInset: number,
+  hasCreatorAvatar: boolean,
+): { bottom: number; gap: number } {
+  const isCompactItem = itemHeight < 560;
+  const gap = isCompactItem ? SPACING.xs : SPACING.md;
+  const itemCount = hasCreatorAvatar ? 6 : 5;
+  const estimatedHeight = (hasCreatorAvatar ? 66 : 0) + 250 + (itemCount - 1) * gap;
+  const maxSafeBottom = itemHeight - estimatedHeight - SPACING.md;
+  const bottom = Math.max(
+    bottomInset + SPACING.sm,
+    Math.min(bottomInset + 96, maxSafeBottom),
+  );
+  return { bottom, gap };
+}
 
 export const VideoFeedItem = memo(VideoFeedItemComponent, arePropsEqual);
 export default VideoFeedItem;

@@ -74,6 +74,8 @@ export interface QuickActionsProps {
   onClaimReward?: () => void;
   /** Whether daily reward is available */
   dailyRewardAvailable?: boolean;
+  /** Explicit daily reward status (overrides dailyRewardAvailable when provided) */
+  dailyRewardStatus?: 'available' | 'claimed' | 'unknown' | 'loading';
   /** Number of available questions */
   availableQuestions?: number;
   /** Number of running surveys */
@@ -212,6 +214,7 @@ export function QuickActions({
   onTakeSurvey,
   onClaimReward,
   dailyRewardAvailable = false,
+  dailyRewardStatus,
   availableQuestions = 0,
   runningSurveys = 0,
   actions: customActions,
@@ -220,56 +223,88 @@ export function QuickActions({
   const { colors } = useTheme();
   const { isSmallPhone } = useResponsiveLayout();
   const iconSize = isSmallPhone ? 24 : 28;
+  const rewardState = dailyRewardStatus ?? (dailyRewardAvailable ? 'available' : 'claimed');
 
   // Default actions if not provided — memoized to prevent recreating
   // inline JSX icons and closure refs on every render
-  const defaultActions: QuickAction[] = useMemo(() => [
-    {
-      id: 'answer',
-      icon: <MessageCircleQuestion size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
-      label: 'Answer',
-      sublabel: availableQuestions > 0 ? `${availableQuestions} new` : undefined,
-      colors: ['#667eea', '#764ba2'] as const,
-      onPress: onAnswerQuestion || (() => {}),
-      badge: availableQuestions > 0 ? availableQuestions : undefined,
-      accessibilityHint: 'Answer questions to earn rewards',
-    },
-    {
-      id: 'watch',
-      icon: <Play size={iconSize} color="#FFFFFF" strokeWidth={1.5} fill="#FFFFFF" />,
-      label: 'Watch',
-      sublabel: 'Earn points',
-      colors: ['#FF6B6B', '#FF8E53'] as const,
-      onPress: onWatchVideo || (() => {}),
-      accessibilityHint: 'Watch videos to earn rewards',
-    },
-    {
-      id: 'survey',
-      icon: <ClipboardList size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
-      label: 'Survey',
-      sublabel: runningSurveys > 0 ? `${runningSurveys} live` : undefined,
-      colors: ['#4ECDC4', '#44A08D'] as const,
-      onPress: onTakeSurvey || (() => {}),
-      badge: runningSurveys > 0 ? runningSurveys : undefined,
-      accessibilityHint: 'Take surveys to earn rewards',
-    },
-    {
-      id: 'reward',
-      icon: <Gift size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
-      label: 'Reward',
-      sublabel: dailyRewardAvailable ? 'Claim now!' : 'Claimed',
-      colors: dailyRewardAvailable
-        ? (['#f093fb', '#f5576c'] as const)
-        : ([withAlpha(colors.textMuted, 0.5), withAlpha(colors.textMuted, 0.3)] as const),
-      onPress: onClaimReward || (() => {}),
-      isHighlighted: dailyRewardAvailable,
-      disabled: !dailyRewardAvailable,
-      accessibilityHint: dailyRewardAvailable
-        ? 'Claim your daily reward now'
-        : 'Daily reward already claimed, come back tomorrow',
-    },
-  ], [
-    availableQuestions, runningSurveys, dailyRewardAvailable,
+  const defaultActions: QuickAction[] = useMemo(() => {
+    const rewardConfig =
+      rewardState === 'available'
+        ? {
+            sublabel: 'Claim now!',
+            colors: ['#f093fb', '#f5576c'] as const,
+            isHighlighted: true,
+            disabled: false,
+            accessibilityHint: 'Claim your daily reward now',
+          }
+        : rewardState === 'unknown'
+          ? {
+              sublabel: 'Try claim',
+              colors: ['#f093fb', '#f5576c'] as const,
+              isHighlighted: false,
+              disabled: false,
+              accessibilityHint: 'Check or claim your daily reward',
+            }
+          : rewardState === 'loading'
+            ? {
+                sublabel: 'Checking...',
+                colors: [withAlpha(colors.textMuted, 0.5), withAlpha(colors.textMuted, 0.3)] as const,
+                isHighlighted: false,
+                disabled: true,
+                accessibilityHint: 'Checking daily reward availability',
+              }
+            : {
+                sublabel: 'Claimed',
+                colors: [withAlpha(colors.textMuted, 0.5), withAlpha(colors.textMuted, 0.3)] as const,
+                isHighlighted: false,
+                disabled: true,
+                accessibilityHint: 'Daily reward already claimed, come back tomorrow',
+              };
+
+    return [
+      {
+        id: 'answer',
+        icon: <MessageCircleQuestion size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
+        label: 'Answer',
+        sublabel: availableQuestions > 0 ? `${availableQuestions} new` : undefined,
+        colors: ['#667eea', '#764ba2'] as const,
+        onPress: onAnswerQuestion || (() => {}),
+        badge: availableQuestions > 0 ? availableQuestions : undefined,
+        accessibilityHint: 'Answer questions to earn rewards',
+      },
+      {
+        id: 'watch',
+        icon: <Play size={iconSize} color="#FFFFFF" strokeWidth={1.5} fill="#FFFFFF" />,
+        label: 'Watch',
+        sublabel: 'Earn points',
+        colors: ['#FF6B6B', '#FF8E53'] as const,
+        onPress: onWatchVideo || (() => {}),
+        accessibilityHint: 'Watch videos to earn rewards',
+      },
+      {
+        id: 'survey',
+        icon: <ClipboardList size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
+        label: 'Survey',
+        sublabel: runningSurveys > 0 ? `${runningSurveys} live` : undefined,
+        colors: ['#4ECDC4', '#44A08D'] as const,
+        onPress: onTakeSurvey || (() => {}),
+        badge: runningSurveys > 0 ? runningSurveys : undefined,
+        accessibilityHint: 'Take surveys to earn rewards',
+      },
+      {
+        id: 'reward',
+        icon: <Gift size={iconSize} color="#FFFFFF" strokeWidth={1.5} />,
+        label: 'Reward',
+        sublabel: rewardConfig.sublabel,
+        colors: rewardConfig.colors,
+        onPress: onClaimReward || (() => {}),
+        isHighlighted: rewardConfig.isHighlighted,
+        disabled: rewardConfig.disabled,
+        accessibilityHint: rewardConfig.accessibilityHint,
+      },
+    ];
+  }, [
+    availableQuestions, runningSurveys, rewardState,
     onAnswerQuestion, onWatchVideo, onTakeSurvey, onClaimReward,
     colors.textMuted, iconSize,
   ]);

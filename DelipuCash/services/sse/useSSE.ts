@@ -9,7 +9,7 @@
 
 import { useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { getSSEManager } from './SSEManager';
+import { disconnectSSEIfInitialized, getSSEManager } from './SSEManager';
 import { useSSEStore } from '@/store/SSEStore';
 import { useAuthStore } from '@/utils/auth/store';
 import { queryKeys } from '@/services/hooks';
@@ -40,7 +40,7 @@ export function useSSEConnection(): void {
     // Gate on auth readiness — prevents a wasted connect attempt with a null
     // token before SecureStore has been read on cold start.
     if (!isReady || !auth?.token || !isEnabled) {
-      getSSEManager().disconnect();
+      disconnectSSEIfInitialized(!auth?.token);
       setStatus('disconnected');
       return;
     }

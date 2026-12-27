@@ -1,5 +1,6 @@
 import React from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
 import { renderHook, waitFor, fireEvent, act } from '@testing-library/react-native';
 import {
@@ -10,11 +11,14 @@ import {
 } from '@/test-utils';
 import apis from '@/services/api';
 import { useClaimDailyReward, useDailyReward } from '@/services/hooks';
-import { SSEManager } from '@/services/sse/SSEManager';
+import { SSEManager, SSE_UNAVAILABLE_COOLDOWN_MS } from '@/services/sse/SSEManager';
 import { useAuthStore, type AuthData } from '@/utils/auth/store';
 import { SubscriptionStatus, UserRole } from '@/types';
 import { HeroRewardCard } from '@/components/home/HeroRewardCard';
+import { QuickActions } from '@/components/home/QuickActions';
 import { ProfileUserCard } from '@/components/profile/ProfileUserCard';
+import { SurveyCreationFAB } from '@/components/survey/SurveyCreationFAB';
+import { computeSideActionsLayout } from '@/components/video/VideoFeedItem';
 import NotFoundScreen from '@/app/+not-found';
 import SurveyIndexRoute from '@/app/survey/index';
 import VideoIndexRoute from '@/app/video/index';
@@ -242,15 +246,19 @@ describe('major screens hardening', () => {
     });
   });
 
-  describe('SSEManager permanent unavailability handling', () => {
+  describe('SSEManager cooldown unavailability handling', () => {
     const originalFetch = global.fetch;
     let appStateSpy: jest.SpyInstance;
     let netInfoSpy: jest.SpyInstance;
+    let dateNowSpy: jest.SpyInstance;
     let manager: SSEManager | null = null;
     let appStateListeners: ((state: AppStateStatus) => void)[];
     let netInfoListeners: ((state: { isConnected: boolean }) => void)[];
+    let nowMs: number;
 
     beforeEach(() => {
+      nowMs = 1_700_000_000_000;
+      dateNowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowMs);
       appStateListeners = [];
       netInfoListeners = [];
       appStateSpy = jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, cb) => {
@@ -275,9 +283,35 @@ describe('major screens hardening', () => {
       useAuthStore.getState().setAuth(null);
       appStateSpy?.mockRestore();
       netInfoSpy?.mockRestore();
+      dateNowSpy?.mockRestore();
     });
 
-    it('locks to unavailable after 404 across AppState, NetInfo, and disconnect, and resets on destroy', async () => {
+    it('does not fetch on AppState or NetInfo events before connect() or after disconnect()', async () => {
+      const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockResolvedValue(
+        new Response(null, { status: 404 }),
+      );
+      global.fetch = fetchMock;
+
+      manager = new SSEManager();
+      appStateListeners.forEach((fn) => fn('background'));
+      appStateListeners.forEach((fn) => fn('active'));
+      netInfoListeners.forEach((fn) => fn({ isConnected: false }));
+      netInfoListeners.forEach((fn) => fn({ isConnected: true }));
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      await manager.connect();
+      const callsAfterConnect = fetchMock.mock.calls.length;
+      manager.disconnect();
+      nowMs += SSE_UNAVAILABLE_COOLDOWN_MS + 1;
+
+      appStateListeners.forEach((fn) => fn('background'));
+      appStateListeners.forEach((fn) => fn('active'));
+      netInfoListeners.forEach((fn) => fn({ isConnected: false }));
+      netInfoListeners.forEach((fn) => fn({ isConnected: true }));
+      expect(fetchMock.mock.calls.length).toBe(callsAfterConnect);
+    });
+
+    it('suppresses 404 retries during cooldown and recovers after cooldown expires', async () => {
       const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockResolvedValue(
         new Response(null, { status: 404 }),
       );
@@ -294,17 +328,55 @@ describe('major screens hardening', () => {
       appStateListeners.forEach((fn) => fn('active'));
       netInfoListeners.forEach((fn) => fn({ isConnected: false }));
       netInfoListeners.forEach((fn) => fn({ isConnected: true }));
-      manager.disconnect();
       await manager.connect();
 
       expect(manager.status).toBe('unavailable');
       expect(fetchMock.mock.calls.length).toBe(callsAfterFirst);
 
-      manager.destroy();
+      nowMs += SSE_UNAVAILABLE_COOLDOWN_MS + 1;
+      const mockReader = {
+        read: jest.fn().mockResolvedValueOnce({ done: true, value: undefined }),
+        releaseLock: jest.fn(),
+      };
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        body: { getReader: () => mockReader },
+      } as unknown as Response);
+
+      await manager.connect();
+      expect(fetchMock.mock.calls.length).toBe(callsAfterFirst + 1);
       expect(manager.status).toBe('disconnected');
     });
 
-    it('locks to unavailable when response has no body', async () => {
+    it('ignores in-flight fetch resolution if disconnect() was called before fetch settled', async () => {
+      let resolveFetch!: (value: Response) => void;
+      const pendingFetch = new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      });
+      const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockReturnValue(pendingFetch);
+      global.fetch = fetchMock;
+
+      manager = new SSEManager();
+      const connectPromise = manager.connect();
+      manager.disconnect();
+
+      const mockReader = {
+        read: jest.fn().mockResolvedValue({ done: true, value: undefined }),
+        releaseLock: jest.fn(),
+      };
+      resolveFetch({
+        ok: true,
+        status: 200,
+        body: { getReader: () => mockReader },
+      } as unknown as Response);
+
+      await connectPromise;
+      expect(manager.status).toBe('disconnected');
+      expect(mockReader.read).not.toHaveBeenCalled();
+    });
+
+    it('pauses on missing response body during cooldown and allows retry after resetAvailability', async () => {
       const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockResolvedValue({
         ok: true,
         status: 200,
@@ -318,6 +390,96 @@ describe('major screens hardening', () => {
 
       await manager.connect();
       expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      manager.resetAvailability();
+      await manager.connect();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('QuickActions unknown reward status', () => {
+    it('keeps the Reward button enabled and invokes onClaimReward when status is unknown', () => {
+      const onClaimReward = jest.fn();
+      renderWithProviders(
+        <QuickActions
+          dailyRewardStatus="unknown"
+          onClaimReward={onClaimReward}
+        />,
+      );
+
+      expect(screen.queryByText('Claimed')).toBeNull();
+      expect(screen.getByText('Try claim')).toBeTruthy();
+      const rewardButton = screen.getByRole('button', { name: 'Reward' });
+      expect(rewardButton.props.accessibilityState?.disabled).toBe(false);
+      fireEvent.press(rewardButton);
+      expect(onClaimReward).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('SurveyCreationFAB hint timer gating', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('starts the 4s auto-dismiss timer only once the FAB is enabled and visible', async () => {
+      const getItemSpy = jest.spyOn(AsyncStorage, 'getItem').mockResolvedValue(null);
+      const setItemSpy = jest.spyOn(AsyncStorage, 'setItem').mockResolvedValue();
+
+      const { rerender } = renderWithProviders(
+        <SurveyCreationFAB
+          onSelect={jest.fn()}
+          onPrimaryPress={jest.fn()}
+          disabled={true}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      act(() => {
+        jest.advanceTimersByTime(5000);
+      });
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      rerender(
+        <SurveyCreationFAB
+          onSelect={jest.fn()}
+          onPrimaryPress={jest.fn()}
+          disabled={false}
+        />,
+      );
+
+      expect(screen.getByText('Tap to create, hold for options')).toBeTruthy();
+      act(() => {
+        jest.advanceTimersByTime(3999);
+      });
+      expect(setItemSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(setItemSpy).toHaveBeenCalledWith('@delipucash_survey_fab_hint_seen', '1');
+      expect(screen.queryByText('Tap to create, hold for options')).toBeNull();
+
+      getItemSpy.mockRestore();
+      setItemSpy.mockRestore();
+    });
+  });
+
+  describe('computeSideActionsLayout', () => {
+    it('keeps the avatar action column clear of the top edge on compact feed heights', () => {
+      const compact = computeSideActionsLayout(460, 68, true);
+      const realisticColumnHeight = 66 + 44 + 54 + 54 + 44 + 54 + 5 * compact.gap;
+      expect(compact.bottom).toBeGreaterThanOrEqual(68 + 8);
+      expect(460 - compact.bottom - realisticColumnHeight).toBeGreaterThanOrEqual(12);
+
+      const tall = computeSideActionsLayout(740, 68, true);
+      expect(tall.bottom).toBe(68 + 96);
     });
   });
 

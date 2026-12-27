@@ -156,13 +156,14 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
 }) => {
   const { colors, isDark } = useTheme();
   const [isExpanded, setIsExpanded] = useState(false);
-  const [showHint, setShowHint] = useState(false);
+  const [hintEligible, setHintEligible] = useState(false);
   const reduceMotion = useReducedMotion();
   const longPressTriggeredRef = useRef(false);
   const hintDismissedRef = useRef(false);
   const selectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isHintVisible = hintEligible && !isExpanded && !disabled && Boolean(onPrimaryPress);
 
   const persistHintSeen = useCallback(() => {
     AsyncStorage.setItem(SURVEY_FAB_HINT_STORAGE_KEY, '1').catch((err) => {
@@ -175,7 +176,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
   const dismissHint = useCallback(() => {
     if (hintDismissedRef.current) return;
     hintDismissedRef.current = true;
-    setShowHint(false);
+    setHintEligible(false);
     if (hintTimerRef.current) {
       clearTimeout(hintTimerRef.current);
       hintTimerRef.current = null;
@@ -188,12 +189,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
     AsyncStorage.getItem(SURVEY_FAB_HINT_STORAGE_KEY)
       .then((seen) => {
         if (!mounted || hintDismissedRef.current || seen === '1') return;
-        setShowHint(true);
-        hintTimerRef.current = setTimeout(() => {
-          if (!mounted) return;
-          hintTimerRef.current = null;
-          dismissHint();
-        }, SURVEY_FAB_HINT_DURATION_MS);
+        setHintEligible(true);
       })
       .catch((err) => {
         if (__DEV__) {
@@ -211,12 +207,29 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
         clearTimeout(longPressTimerRef.current);
         longPressTimerRef.current = null;
       }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isHintVisible) {
+      if (hintTimerRef.current) {
+        clearTimeout(hintTimerRef.current);
+        hintTimerRef.current = null;
+      }
+      return;
+    }
+    hintTimerRef.current = setTimeout(() => {
+      hintTimerRef.current = null;
+      dismissHint();
+    }, SURVEY_FAB_HINT_DURATION_MS);
+
+    return () => {
       if (hintTimerRef.current) {
         clearTimeout(hintTimerRef.current);
         hintTimerRef.current = null;
       }
     };
-  }, [dismissHint]);
+  }, [isHintVisible, dismissHint]);
 
   // Shared values (UI thread)
   const fabRotation = useSharedValue(0);
@@ -461,7 +474,7 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
           fabWrapperAnimatedStyle,
         ]}
       >
-        {showHint && !isExpanded && !disabled && !!onPrimaryPress && (
+        {isHintVisible && (
           <View
             accessible={false}
             pointerEvents="none"

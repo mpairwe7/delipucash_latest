@@ -805,31 +805,31 @@ export default function SurveysScreen(): React.ReactElement {
         return (
           <View
             style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}
-            accessible
-            accessibilityRole="summary"
           >
-            <FileText size={48} color={colors.textMuted} strokeWidth={1.5} accessible={false} />
-            <Text
-              style={[styles.emptyTitle, { color: colors.text }]}
-              maxFontSizeMultiplier={FONT_SCALE.heading}
-            >
-              {activeTab === 'my-surveys' ? 'No surveys yet' :
-               activeTab === 'running' ? 'No active surveys' :
-               activeTab === 'upcoming' ? 'No upcoming surveys' :
-               activeTab === 'completed' ? 'No completed surveys' :
-               'No surveys to discover'}
-            </Text>
-            <Text
-              style={[styles.emptySubtitle, { color: colors.textMuted }]}
-              maxFontSizeMultiplier={FONT_SCALE.body}
-            >
-              {activeTab === 'my-surveys'
-                ? 'Create your first survey to start collecting insights'
-                : activeTab === 'completed'
-                ? 'Surveys you have completed will appear here'
-                : 'Check back later for new surveys'
-              }
-            </Text>
+            <View style={styles.emptySummary} accessible accessibilityRole="summary">
+              <FileText size={48} color={colors.textMuted} strokeWidth={1.5} accessible={false} />
+              <Text
+                style={[styles.emptyTitle, { color: colors.text }]}
+                maxFontSizeMultiplier={FONT_SCALE.heading}
+              >
+                {activeTab === 'my-surveys' ? 'No surveys yet' :
+                 activeTab === 'running' ? 'No active surveys' :
+                 activeTab === 'upcoming' ? 'No upcoming surveys' :
+                 activeTab === 'completed' ? 'No completed surveys' :
+                 'No surveys to discover'}
+              </Text>
+              <Text
+                style={[styles.emptySubtitle, { color: colors.textMuted }]}
+                maxFontSizeMultiplier={FONT_SCALE.body}
+              >
+                {activeTab === 'my-surveys'
+                  ? 'Create your first survey to start collecting insights'
+                  : activeTab === 'completed'
+                  ? 'Surveys you have completed will appear here'
+                  : 'Check back later for new surveys'
+                }
+              </Text>
+            </View>
             {activeTab === 'my-surveys' ? (
               <View style={styles.emptyActionsRow}>
                 <Pressable
@@ -1477,6 +1477,9 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.xl,
     borderWidth: 1,
     borderStyle: "dashed",
+  },
+  emptySummary: {
+    alignItems: "center",
   },
   emptyTitle: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
