@@ -1,4 +1,4 @@
-import React, { memo, useCallback } from 'react';
+import React, { memo, useCallback, useEffect } from 'react';
 import {
   Image,
   Pressable,
@@ -56,6 +56,12 @@ export const PaymentProviderCard = memo<PaymentProviderCardProps>(({
   const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
 
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+    }
+  }, [reduceMotion, scale]);
+
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
@@ -67,9 +73,7 @@ export const PaymentProviderCard = memo<PaymentProviderCardProps>(({
   }, [scale, reduceMotion, disabled]);
 
   const handlePressOut = useCallback(() => {
-    if (!reduceMotion) {
-      scale.value = withSpring(1, ANIMATION.spring.snappy);
-    }
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
   }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {

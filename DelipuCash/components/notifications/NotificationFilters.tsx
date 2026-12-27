@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useMemo } from 'react';
+import React, { memo, useCallback, useEffect, useMemo } from 'react';
 import { StyleSheet, View, Pressable, ScrollView } from 'react-native';
 import Animated, {
   FadeIn,
@@ -66,6 +66,12 @@ const FilterChip = memo<FilterChipProps>(({
 }) => {
   const scale = useSharedValue(1);
 
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+    }
+  }, [reduceMotion, scale]);
+
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
@@ -77,9 +83,7 @@ const FilterChip = memo<FilterChipProps>(({
   }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    if (!reduceMotion) {
-      scale.value = withSpring(1, ANIMATION.spring.snappy);
-    }
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
   }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {

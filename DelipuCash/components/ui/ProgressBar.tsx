@@ -106,13 +106,13 @@ function ProgressBarComponent({
   const currentThumbSize = isSeeking ? sizeConfig.activeThumbSize : sizeConfig.thumbSize;
 
   useEffect(() => {
-    if (isSeekingRef.current) return;
+    if (isSeeking || isSeekingRef.current) return;
     if (animated && !reduceMotion) {
       animatedProgress.value = withTiming(clampedProgress, { duration: animationDuration });
     } else {
       animatedProgress.value = clampedProgress;
     }
-  }, [clampedProgress, animated, animationDuration, animatedProgress, reduceMotion]);
+  }, [clampedProgress, animated, animationDuration, animatedProgress, reduceMotion, isSeeking]);
 
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {

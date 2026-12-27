@@ -45,7 +45,7 @@ Divider.displayName = 'Divider';
 const styles = StyleSheet.create({
   horizontal: {
     height: StyleSheet.hairlineWidth,
-    width: '100%',
+    alignSelf: 'stretch',
   },
   vertical: {
     width: StyleSheet.hairlineWidth,

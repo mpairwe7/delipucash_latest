@@ -166,8 +166,8 @@ export const PhoneInput = memo<PhoneInputProps>(({
             },
           ]}
           accessibilityLabel={`${item.country} ${item.code}`}
-          accessibilityRole="radio"
-          accessibilityState={{ checked: isSelected }}
+          accessibilityRole="button"
+          accessibilityState={{ selected: isSelected }}
         >
           <Text style={styles.countryFlag}>{item.flag}</Text>
           <Text

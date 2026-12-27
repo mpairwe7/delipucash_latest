@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, memo } from 'react';
+import React, { useCallback, useEffect, useMemo, memo } from 'react';
 import { StyleSheet, View, Pressable } from 'react-native';
 import Animated, {
   FadeInDown,
@@ -136,6 +136,12 @@ export const NotificationItemComponent: React.FC<NotificationItemProps> = ({
   const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
 
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+    }
+  }, [reduceMotion, scale]);
+
   const iconConfig = useMemo(
     () => getNotificationIcon(notification.category, colors),
     [notification.category, colors],
@@ -152,9 +158,7 @@ export const NotificationItemComponent: React.FC<NotificationItemProps> = ({
   }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    if (!reduceMotion) {
-      scale.value = withSpring(1, ANIMATION.spring.snappy);
-    }
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
   }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {

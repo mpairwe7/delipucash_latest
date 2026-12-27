@@ -74,6 +74,13 @@ describe('Design System Primitives', () => {
     expect(getByLabelText('Hide password')).toBeOnTheScreen();
   });
 
+  it('FormInput appends required suffix to placeholder fallback label', () => {
+    const { getByLabelText } = renderWithProviders(
+      <FormInput required placeholder="Email" />,
+    );
+    expect(getByLabelText('Email, required')).toBeOnTheScreen();
+  });
+
   it('Checkbox exposes explicit accessibilityLabel for custom ReactNode labels', () => {
     const onPress = jest.fn();
     const { getByRole } = renderWithProviders(
@@ -265,5 +272,18 @@ describe('Design System Primitives', () => {
       expect.arrayContaining([expect.objectContaining({ color: LIGHT_COLORS.text })]),
     );
     expect(DARK_COLORS.card).not.toBe(LIGHT_COLORS.card);
+  });
+
+  it('Divider horizontal uses alignSelf stretch so inset does not overflow parent width', () => {
+    const { getByTestId } = renderWithProviders(<Divider inset={16} testID="divider" />);
+    const flatStyle = Object.assign(
+      {},
+      ...(Array.isArray(getByTestId('divider').props.style)
+        ? getByTestId('divider').props.style.flat(Infinity).filter(Boolean)
+        : [getByTestId('divider').props.style]),
+    );
+    expect(flatStyle.alignSelf).toBe('stretch');
+    expect(flatStyle.marginLeft).toBe(16);
+    expect(flatStyle.width).toBeUndefined();
   });
 });

@@ -37,10 +37,21 @@ export const RecordingProgressBar = memo<RecordingProgressBarProps>(({
   const resolvedColor = color ?? colors.error;
 
   useEffect(() => {
+    let intervalId: ReturnType<typeof setInterval> | undefined;
+
     if (isRecording) {
       progress.value = 0;
       if (reduceMotion) {
-        progress.value = 1;
+        const startTime = Date.now();
+        const safeDuration = Math.max(maxDuration, 1);
+        intervalId = setInterval(() => {
+          const next = Math.min(1, (Date.now() - startTime) / safeDuration);
+          progress.value = next;
+          if (next >= 1 && intervalId) {
+            clearInterval(intervalId);
+            intervalId = undefined;
+          }
+        }, 250);
       } else {
         progress.value = withTiming(1, {
           duration: maxDuration,
@@ -53,6 +64,9 @@ export const RecordingProgressBar = memo<RecordingProgressBarProps>(({
     }
 
     return () => {
+      if (intervalId) {
+        clearInterval(intervalId);
+      }
       cancelAnimation(progress);
     };
   }, [isRecording, maxDuration, progress, reduceMotion]);

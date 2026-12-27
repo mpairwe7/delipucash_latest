@@ -102,12 +102,12 @@ const KeyboardAvoidingAnimatedViewComponent = forwardRef<
 
   const animatedStyle = useAnimatedStyle(() => {
     if (behavior === 'height') {
-      if (initialHeight.value <= 0 || bottomHeight.value <= 0) {
+      if (initialHeight.value <= 0) {
         return {};
       }
       return {
         height: Math.max(0, initialHeight.value - bottomHeight.value),
-        flex: 0,
+        flex: bottomHeight.value > 0 ? 0 : undefined,
       };
     }
     if (behavior === 'padding') {

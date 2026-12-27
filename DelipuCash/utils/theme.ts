@@ -517,6 +517,10 @@ export const LIGHT_COLORS: Readonly<ThemeColors> = {
   backdrop: 'rgba(9, 9, 11, 0.48)',
 };
 
+function isThemeMode(value: unknown): value is ThemeMode {
+  return value === 'system' || value === 'light' || value === 'dark';
+}
+
 function resolveSystemIsDark(): boolean {
   if (typeof Appearance?.getColorScheme !== 'function') {
     return true;
@@ -567,6 +571,32 @@ export const useThemeStore = create<ThemeState>()(
           themeMode: state.themeMode,
           isDark: state.isDark,
         }),
+        merge: (persistedState, currentState) => {
+          const persisted = persistedState as Partial<ThemeState> | undefined;
+          if (!persisted) {
+            return currentState;
+          }
+          if (!isThemeMode(persisted.themeMode)) {
+            const nextIsDark =
+              typeof persisted.isDark === 'boolean'
+                ? persisted.isDark
+                : currentState.isDark;
+            return {
+              ...currentState,
+              themeMode: nextIsDark ? 'dark' : 'light',
+              isDark: nextIsDark,
+            };
+          }
+          const nextIsDark =
+            persisted.themeMode === 'system'
+              ? resolveSystemIsDark()
+              : persisted.themeMode === 'dark';
+          return {
+            ...currentState,
+            themeMode: persisted.themeMode,
+            isDark: nextIsDark,
+          };
+        },
         onRehydrateStorage: () => (state) => {
           if (state?.themeMode === 'system') {
             const nextIsDark = resolveSystemIsDark();

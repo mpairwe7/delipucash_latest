@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useMemo } from 'react';
+import React, { memo, useCallback, useEffect, useMemo } from 'react';
 import { StyleSheet, View, Pressable } from 'react-native';
 import Animated, {
   FadeInDown,
@@ -43,6 +43,12 @@ function ProfileSupportCardComponent({
   const router = useRouter();
   const scale = useSharedValue(1);
 
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+    }
+  }, [reduceMotion, scale]);
+
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
@@ -54,9 +60,7 @@ function ProfileSupportCardComponent({
   }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    if (!reduceMotion) {
-      scale.value = withSpring(1, ANIMATION.spring.snappy);
-    }
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
   }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {

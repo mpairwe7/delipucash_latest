@@ -1,4 +1,4 @@
-import React, { memo, useCallback } from 'react';
+import React, { memo, useCallback, useEffect } from 'react';
 import { StyleSheet, View, Pressable } from 'react-native';
 import Animated, {
   FadeInDown,
@@ -40,6 +40,12 @@ function ProfileNotificationCardComponent({
   const scale = useSharedValue(1);
   const { data: unreadCount = 0 } = useUnreadNotificationCount();
 
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+    }
+  }, [reduceMotion, scale]);
+
   const animatedStyle = useAnimatedStyle(() => ({
     transform: [{ scale: scale.value }],
   }));
@@ -51,9 +57,7 @@ function ProfileNotificationCardComponent({
   }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    if (!reduceMotion) {
-      scale.value = withSpring(1, ANIMATION.spring.snappy);
-    }
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
   }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {

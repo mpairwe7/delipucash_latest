@@ -28,7 +28,7 @@ import {
   RADIUS,
   SHADOWS,
 } from '@/utils/theme';
-import { Skeleton } from '@/components/ui/Skeleton';
+import { Skeleton, SkeletonGroup } from '@/components/ui/Skeleton';
 
 // ============================================================================
 // SHIMMER WRAPPER
@@ -144,11 +144,11 @@ function QuestionFeedSkeletonComponent({
   variant = "default",
 }: QuestionFeedSkeletonProps): React.ReactElement {
   return (
-    <View accessibilityLabel={`Loading ${count} questions`}>
+    <SkeletonGroup label={`Loading ${count} questions`}>
       {Array.from({ length: count }).map((_, index) => (
         <QuestionFeedSkeletonItem key={index} variant={variant} />
       ))}
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -174,7 +174,7 @@ function GamificationSkeletonComponent({
   const { colors } = useTheme();
 
   return (
-    <View style={styles.gamificationContainer}>
+    <SkeletonGroup label="Loading gamification" style={styles.gamificationContainer}>
       {/* Header row - streak and points */}
       {(showStreak || showPoints) && (
         <View style={styles.gamificationHeaderRow}>
@@ -227,7 +227,7 @@ function GamificationSkeletonComponent({
           ))}
         </View>
       )}
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -239,12 +239,12 @@ export const GamificationSkeleton = memo(GamificationSkeletonComponent);
 
 function FeedTabsSkeletonComponent(): React.ReactElement {
   return (
-    <View style={styles.tabsContainer}>
+    <SkeletonGroup label="Loading feed tabs" style={styles.tabsContainer}>
       <Shimmer width={70} height={36} borderRadius={RADIUS.full} />
       <Shimmer width={60} height={36} borderRadius={RADIUS.full} />
       <Shimmer width={90} height={36} borderRadius={RADIUS.full} />
       <Shimmer width={70} height={36} borderRadius={RADIUS.full} />
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -258,7 +258,7 @@ function StatsRowSkeletonComponent(): React.ReactElement {
   const { colors } = useTheme();
 
   return (
-    <View style={styles.statsRowContainer}>
+    <SkeletonGroup label="Loading statistics" style={styles.statsRowContainer}>
       <View style={[styles.statCard, { backgroundColor: colors.card }]}>
         <Shimmer width={36} height={36} borderRadius={RADIUS.md} />
         <Shimmer width={60} height={20} />
@@ -269,7 +269,7 @@ function StatsRowSkeletonComponent(): React.ReactElement {
         <Shimmer width={70} height={20} />
         <Shimmer width={90} height={12} />
       </View>
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -283,7 +283,8 @@ function ActionCardSkeletonComponent(): React.ReactElement {
   const { colors } = useTheme();
 
   return (
-    <View 
+    <SkeletonGroup
+      label="Loading action card"
       style={[
         styles.actionCardSkeleton,
         { backgroundColor: colors.card },
@@ -299,7 +300,7 @@ function ActionCardSkeletonComponent(): React.ReactElement {
         </View>
       </View>
       <Shimmer width={70} height={36} borderRadius={RADIUS.md} />
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -311,7 +312,7 @@ export const ActionCardSkeleton = memo(ActionCardSkeletonComponent);
 
 function SectionHeaderSkeletonComponent(): React.ReactElement {
   return (
-    <View style={styles.sectionHeaderSkeleton}>
+    <SkeletonGroup label="Loading section header" style={styles.sectionHeaderSkeleton}>
       <View style={styles.sectionHeaderLeft}>
         <Shimmer width={18} height={18} borderRadius={RADIUS.sm} />
         <View>
@@ -320,7 +321,7 @@ function SectionHeaderSkeletonComponent(): React.ReactElement {
         </View>
       </View>
       <Shimmer width={60} height={14} />
-    </View>
+    </SkeletonGroup>
   );
 }
 
@@ -348,7 +349,7 @@ function FeedSkeletonComponent({
   questionCount = 5,
 }: FeedSkeletonProps): React.ReactElement {
   return (
-    <View style={styles.feedSkeleton}>
+    <SkeletonGroup label="Loading feed" style={styles.feedSkeleton}>
       {/* Header */}
       {showHeader && (
         <View style={styles.headerSkeleton}>
@@ -388,7 +389,7 @@ function FeedSkeletonComponent({
 
       {/* Questions */}
       <QuestionFeedSkeleton count={questionCount} />
-    </View>
+    </SkeletonGroup>
   );
 }
 

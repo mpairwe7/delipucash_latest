@@ -1,4 +1,4 @@
-import React, { useCallback, memo } from 'react';
+import React, { useCallback, useEffect, memo } from 'react';
 import {
   View,
   Text,
@@ -75,6 +75,12 @@ function RecentQuestionCardComponent({
   const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
 
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+    }
+  }, [reduceMotion, scale]);
+
   const handlePressIn = useCallback(() => {
     if (!reduceMotion) {
       scale.value = withSpring(0.98, ANIMATION.spring.snappy);
@@ -82,9 +88,7 @@ function RecentQuestionCardComponent({
   }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    if (!reduceMotion) {
-      scale.value = withSpring(1, ANIMATION.spring.snappy);
-    }
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
   }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {

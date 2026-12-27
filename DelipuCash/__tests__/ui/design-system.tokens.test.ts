@@ -13,6 +13,23 @@ import {
   useThemeStore,
 } from '@/utils/theme';
 import { checkColorContrast } from '@/utils/accessibility';
+import { SUBTLE_BADGE_TEXT } from '@/components/ui/Badge';
+
+function compositeOverHex(overlay: string, baseHex: string): string {
+  const match = overlay.match(/^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/);
+  if (!match) return overlay;
+  const [, rStr, gStr, bStr, aStr] = match;
+  const a = Number(aStr);
+  const bg = baseHex.replace('#', '');
+  const bgR = parseInt(bg.substring(0, 2), 16);
+  const bgG = parseInt(bg.substring(2, 4), 16);
+  const bgB = parseInt(bg.substring(4, 6), 16);
+  const toHex = (fg: number, b: number) =>
+    Math.round(fg * a + b * (1 - a))
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(Number(rStr), bgR)}${toHex(Number(gStr), bgG)}${toHex(Number(bStr), bgB)}`;
+}
 
 const AA_TEXT_PAIRS: readonly (readonly [keyof typeof DARK_COLORS, keyof typeof DARK_COLORS])[] = [
   ['text', 'background'],
@@ -137,6 +154,41 @@ describe('Design System Tokens (WCAG 2.2 AA & W3C DTCG)', () => {
     expect(useThemeStore.getState().themeMode).toBe('system');
     expect(useThemeStore.getState().isDark).toBe(false);
     expect(listener).toHaveBeenCalled();
+  });
+
+  it('migrates legacy persisted theme state missing themeMode', async () => {
+    (AsyncStorage.getItem as jest.Mock).mockResolvedValueOnce(
+      JSON.stringify({ state: { isDark: false }, version: 0 }),
+    );
+
+    await useThemeStore.persist.rehydrate();
+
+    expect(useThemeStore.getState().themeMode).toBe('light');
+    expect(useThemeStore.getState().isDark).toBe(false);
+  });
+
+  it('passes WCAG 2.2 AA (>= 4.5:1) for subtle Badge text composited over translucent tints', () => {
+    const tones = ['primary', 'success', 'warning', 'error', 'info'] as const;
+    const bases = ['background', 'card', 'surfaceSubtle'] as const;
+    const subtleBgKeys = {
+      primary: 'primarySubtle',
+      success: 'successSubtle',
+      warning: 'warningSubtle',
+      error: 'errorSubtle',
+      info: 'infoSubtle',
+    } as const;
+
+    for (const mode of ['light', 'dark'] as const) {
+      const colors = mode === 'dark' ? DARK_COLORS : LIGHT_COLORS;
+      const textMap = SUBTLE_BADGE_TEXT[mode];
+      for (const tone of tones) {
+        for (const base of bases) {
+          const compositedBg = compositeOverHex(colors[subtleBgKeys[tone]], colors[base]);
+          const result = checkColorContrast(textMap[tone], compositedBg);
+          expect({ mode, tone, base, compositedBg, ...result }).toMatchObject({ passes: true });
+        }
+      }
+    }
   });
 
   it('computes hitSlop to guarantee >= 48dp interactive target area', () => {

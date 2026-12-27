@@ -32,10 +32,28 @@ export interface BadgeProps {
   testID?: string;
 }
 
+export const SUBTLE_BADGE_TEXT = {
+  light: {
+    primary: '#2E2ED4',
+    success: '#0A5C2E',
+    warning: '#7A4200',
+    error: '#B91C1C',
+    info: '#1E40AF',
+  },
+  dark: {
+    primary: '#A5A5FF',
+    success: '#4ADE80',
+    warning: '#FCD34D',
+    error: '#FCA5A5',
+    info: '#93C5FD',
+  },
+} as const;
+
 function getToneColors(
   tone: BadgeTone,
   variant: BadgeVariant,
   colors: ThemeColors,
+  isDark: boolean,
 ): { backgroundColor: string; textColor: string; borderColor: string } {
   if (variant === 'solid') {
     switch (tone) {
@@ -79,35 +97,37 @@ function getToneColors(
     }
   }
 
+  const subtleText = isDark ? SUBTLE_BADGE_TEXT.dark : SUBTLE_BADGE_TEXT.light;
+
   switch (tone) {
     case 'primary':
       return {
         backgroundColor: colors.primarySubtle,
-        textColor: colors.primaryAccent,
+        textColor: subtleText.primary,
         borderColor: 'transparent',
       };
     case 'success':
       return {
         backgroundColor: colors.successSubtle,
-        textColor: colors.success,
+        textColor: subtleText.success,
         borderColor: 'transparent',
       };
     case 'warning':
       return {
         backgroundColor: colors.warningSubtle,
-        textColor: colors.warning,
+        textColor: subtleText.warning,
         borderColor: 'transparent',
       };
     case 'error':
       return {
         backgroundColor: colors.errorSubtle,
-        textColor: colors.error,
+        textColor: subtleText.error,
         borderColor: 'transparent',
       };
     case 'info':
       return {
         backgroundColor: colors.infoSubtle,
-        textColor: colors.info,
+        textColor: subtleText.info,
         borderColor: 'transparent',
       };
     case 'neutral':
@@ -131,8 +151,8 @@ export const Badge = memo<BadgeProps>(({
   accessibilityLabel,
   testID,
 }) => {
-  const { colors } = useTheme();
-  const palette = getToneColors(tone, variant, colors);
+  const { colors, isDark } = useTheme();
+  const palette = getToneColors(tone, variant, colors, isDark);
 
   return (
     <View

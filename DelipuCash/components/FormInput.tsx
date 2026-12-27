@@ -115,8 +115,10 @@ export const FormInput = memo(
         };
       });
 
+      const fallbackLabel = label ?? placeholder;
       const resolvedLabel =
-        accessibilityLabel ?? (label ? (required ? `${label}, required` : label) : placeholder);
+        accessibilityLabel ??
+        (fallbackLabel ? (required ? `${fallbackLabel}, required` : fallbackLabel) : undefined);
 
       return (
         <View style={[styles.container, style]} testID={testID}>

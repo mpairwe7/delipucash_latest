@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import {
   View,
   Text,
@@ -60,6 +60,13 @@ export function ExploreCard({
   const scale = useSharedValue(1);
   const pressed = useSharedValue(0);
 
+  useEffect(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+      pressed.value = 0;
+    }
+  }, [reduceMotion, scale, pressed]);
+
   const handlePressIn = useCallback(() => {
     if (reduceMotion) return;
     scale.value = withSpring(0.95, ANIMATION.spring.snappy);
@@ -67,9 +74,8 @@ export function ExploreCard({
   }, [scale, pressed, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    if (reduceMotion) return;
-    scale.value = withSpring(1, ANIMATION.spring.snappy);
-    pressed.value = withSpring(0, ANIMATION.spring.snappy);
+    scale.value = reduceMotion ? 1 : withSpring(1, ANIMATION.spring.snappy);
+    pressed.value = reduceMotion ? 0 : withSpring(0, ANIMATION.spring.snappy);
   }, [scale, pressed, reduceMotion]);
 
   const handlePress = useCallback(() => {
