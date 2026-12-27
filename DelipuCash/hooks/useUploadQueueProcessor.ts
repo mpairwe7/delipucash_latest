@@ -32,7 +32,10 @@ export function useUploadQueueProcessor() {
   const processingRef = useRef<Set<string>>(new Set());
   const isProcessingRef = useRef(false);
   const showToastRef = useRef(showToast);
-  showToastRef.current = showToast;
+
+  useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
 
   useEffect(() => {
     const processQueue = async () => {

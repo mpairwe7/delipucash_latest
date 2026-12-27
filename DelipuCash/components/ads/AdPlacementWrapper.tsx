@@ -760,7 +760,7 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
   if (!bypassFrequencyCap && !smartPlacement.canShowAd) {
     // Log blocked reason for analytics (only if not initializing)
     if (smartPlacement.blockedReason !== 'initializing') {
-      console.log(`[AdPlacement] Blocked: ${smartPlacement.blockedReason} for ad ${ad?.id}`);
+      if (__DEV__) console.log(`[AdPlacement] Blocked: ${smartPlacement.blockedReason} for ad ${ad?.id}`);
     }
     return null;
   }

@@ -133,8 +133,7 @@ const ConfettiParticle: React.FC<{
     x.value = withDelay(d, withTiming(seed.dx, { duration: 1200, easing: Easing.out(Easing.quad) }));
     rotate.value = withDelay(d, withTiming(360 * seed.rotDir, { duration: 1200 }));
     opacity.value = withDelay(d + 800, withTiming(0, { duration: 400 }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [index, opacity, rotate, scale, seed.dx, seed.rotDir, seed.speed, x, y]);
 
   const style = useAnimatedStyle(() => ({
     transform: [
@@ -266,7 +265,8 @@ export const SurveyCompletionOverlay: React.FC<SurveyCompletionOverlayProps> = (
       : `Earn ${pointsToGo} more points to cash out.`;
     const cashMsg = displayCash > 0 ? `, approximately ${formatMoneyForAccessibility(displayCash)}` : '';
     const msg = `Survey completed! You earned ${displayPoints} points${cashMsg}. Your balance is ${userPoints} points. ${balanceMsg}`;
-    setTimeout(() => announce(msg), 400);
+    const timer = setTimeout(() => announce(msg), 400);
+    return () => clearTimeout(timer);
   }, [visible, displayPoints, displayCash, userPoints, canWithdraw, pointsToGo]);
 
   // Navigation handlers (guarded against double-tap)

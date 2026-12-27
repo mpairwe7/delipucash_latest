@@ -30,7 +30,8 @@
  * ```
  */
 
-import React, { memo, useCallback, useState, useEffect } from 'react';
+import React, { memo, useCallback, useState, useEffect, useRef } from 'react';
+import { LEGAL_URLS } from '@/utils/share';
 import {
   View,
   Text,
@@ -232,6 +233,24 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
     setSelectedFeedback(type);
   }, []);
 
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isVisibleRef = useRef(visible);
+
+  useEffect(() => {
+    isVisibleRef.current = visible;
+    if (!visible && closeTimerRef.current) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    return () => {
+      isVisibleRef.current = false;
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+    };
+  }, [visible]);
+
   const handleSubmit = useCallback(async () => {
     if (!selectedFeedback) return;
 
@@ -263,7 +282,13 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
       setShowConfirmation(true);
       
       // Auto-close after delay
-      setTimeout(() => {
+      if (!isVisibleRef.current) return;
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+      }
+      closeTimerRef.current = setTimeout(() => {
+        closeTimerRef.current = null;
+        if (!isVisibleRef.current) return;
         onClose();
       }, 1500);
     } catch (error) {
@@ -275,13 +300,16 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
   }, [selectedFeedback, ad, hideAdvertiser, blockAdvertiser, onFeedback, onClose]);
 
   const handleOpenPrivacyPolicy = useCallback(() => {
-    // Replace with actual privacy policy URL
-    Linking.openURL('https://delipucash.com/privacy').catch(console.error);
+    Linking.openURL(LEGAL_URLS.privacy).catch(() => {
+      Alert.alert('Unable to open link', 'Please try again later.');
+    });
   }, []);
 
   const handleOpenAdSettings = useCallback(() => {
-    // Navigate to in-app ad settings
-    Alert.alert('Ad Settings', 'Ad personalization settings would open here.');
+    Alert.alert(
+      'Ad Personalization',
+      'Ad personalization controls are not available yet. You can block individual advertisers from the Feedback tab.',
+    );
   }, []);
 
   // ========== ANIMATED STYLES ==========

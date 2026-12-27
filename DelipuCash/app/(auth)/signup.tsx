@@ -6,6 +6,7 @@ import { PrimaryButton } from "@/components/PrimaryButton";
 import { AuthErrorMessage } from "@/components/ui/AuthErrorMessage";
 import { useToast } from "@/components/ui/Toast";
 import { useAuth } from "@/utils/auth";
+import { LEGAL_URLS } from "@/utils/share";
 import { triggerHaptic } from "@/utils/quiz-utils";
 import {
     SPACING,
@@ -439,14 +440,14 @@ export default function SignupScreen(): React.ReactElement {
                   I agree to the{" "}
                   <Text
                     style={{ color: colors.primary }}
-                    onPress={() => openLink("https://mpairwe7.github.io/delipucash_latest/terms.html")}
+                    onPress={() => openLink(LEGAL_URLS.terms)}
                   >
                     Terms of Service
                   </Text>{" "}
                   and{" "}
                   <Text
                     style={{ color: colors.primary }}
-                    onPress={() => openLink("https://mpairwe7.github.io/delipucash_latest/privacy.html")}
+                    onPress={() => openLink(LEGAL_URLS.privacy)}
                   >
                     Privacy Policy
                   </Text>

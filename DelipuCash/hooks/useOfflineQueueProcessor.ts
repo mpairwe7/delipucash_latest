@@ -27,11 +27,16 @@ export function useOfflineQueueProcessor() {
   const queryClient = useQueryClient();
   const processingRef = useRef<Set<string>>(new Set());
   const isProcessingRef = useRef(false);
-  // Capture refs so the subscription callback always sees the latest
   const showToastRef = useRef(showToast);
-  showToastRef.current = showToast;
   const queryClientRef = useRef(queryClient);
-  queryClientRef.current = queryClient;
+
+  useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
+
+  useEffect(() => {
+    queryClientRef.current = queryClient;
+  }, [queryClient]);
 
   useEffect(() => {
     const processQueue = async () => {

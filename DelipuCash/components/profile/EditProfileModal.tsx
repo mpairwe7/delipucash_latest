@@ -381,6 +381,23 @@ export function EditProfileModal({
   const lastNameRef = useRef<TextInput | null>(null);
   const phoneRef = useRef<TextInput | null>(null);
   const scrollRef = useRef<ScrollView>(null);
+  const saveCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isVisibleRef = useRef(visible);
+
+  useEffect(() => {
+    isVisibleRef.current = visible;
+    if (!visible && saveCloseTimerRef.current) {
+      clearTimeout(saveCloseTimerRef.current);
+      saveCloseTimerRef.current = null;
+    }
+    return () => {
+      isVisibleRef.current = false;
+      if (saveCloseTimerRef.current) {
+        clearTimeout(saveCloseTimerRef.current);
+        saveCloseTimerRef.current = null;
+      }
+    };
+  }, [visible]);
 
   // Form state
   const [formData, setFormData] = useState<EditProfileData>({
@@ -422,10 +439,10 @@ export function EditProfileModal({
       setShowSuccessCheck(false);
       headerOpacity.value = withTiming(1, { duration: 300 });
 
-      // Focus first name field after modal animation
-      setTimeout(() => {
+      const focusTimer = setTimeout(() => {
         firstNameRef.current?.focus();
       }, 500);
+      return () => clearTimeout(focusTimer);
     }
     if (!visible) {
       // Reset dirty flag on close so next open gets fresh data
@@ -434,16 +451,17 @@ export function EditProfileModal({
     }
   }, [visible, hasUser, userFirstName, userLastName, userEmail, userTelephone, userAvatarUri, isDirty, headerOpacity]);
 
-  // Check if form has changes
-  const hasChanges = useMemo(() => {
-    if (!user) return false;
-    return (
-      formData.firstName !== (user.firstName || '') ||
-      formData.lastName !== (user.lastName || '') ||
-      formData.telephone !== (user.telephone || '') ||
-      formData.avatarUri !== user.avatarUri
-    );
+  const changedFieldCount = useMemo(() => {
+    if (!user) return 0;
+    let count = 0;
+    if (formData.firstName.trim() !== (user.firstName ?? '').trim()) count++;
+    if (formData.lastName.trim() !== (user.lastName ?? '').trim()) count++;
+    if (formData.telephone.trim() !== (user.telephone ?? '').trim()) count++;
+    if (formData.avatarUri !== user.avatarUri) count++;
+    return count;
   }, [formData, user]);
+
+  const hasChanges = changedFieldCount > 0;
 
   // Validate individual field
   const validateField = useCallback((field: keyof FormErrors, value: string): string | undefined => {
@@ -581,7 +599,13 @@ export function EditProfileModal({
       setShowSuccessCheck(true);
       AccessibilityInfo.announceForAccessibility('Profile updated successfully.');
 
-      setTimeout(() => {
+      if (!isVisibleRef.current) return;
+      if (saveCloseTimerRef.current) {
+        clearTimeout(saveCloseTimerRef.current);
+      }
+      saveCloseTimerRef.current = setTimeout(() => {
+        saveCloseTimerRef.current = null;
+        if (!isVisibleRef.current) return;
         setShowSuccessCheck(false);
         onClose();
       }, 1200);
@@ -635,17 +659,6 @@ export function EditProfileModal({
     if (formData.email) return formData.email.charAt(0).toUpperCase();
     return 'U';
   }, [formData.firstName, formData.lastName, formData.email]);
-
-  // Count dirty fields for save button context
-  const changedFieldCount = useMemo(() => {
-    if (!user) return 0;
-    let count = 0;
-    if (formData.firstName !== (user.firstName || '')) count++;
-    if (formData.lastName !== (user.lastName || '')) count++;
-    if (formData.telephone !== (user.telephone || '')) count++;
-    if (formData.avatarUri !== user.avatarUri) count++;
-    return count;
-  }, [formData, user]);
 
   return (
     <Modal

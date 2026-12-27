@@ -373,7 +373,7 @@ class AdFrequencyManagerClass {
 
     // 1. Check global session limit
     if (this.state.sessionAdCount >= this.config.global.maxAdsPerSession) {
-      console.log('[AdFrequencyManager] Session limit reached');
+      if (__DEV__) console.log('[AdFrequencyManager] Session limit reached');
       return false;
     }
 
@@ -383,7 +383,7 @@ class AdFrequencyManagerClass {
       (imp) => imp.timestamp > hourAgo
     );
     if (hourlyImpressions.length >= this.config.global.maxAdsPerHour) {
-      console.log('[AdFrequencyManager] Hourly limit reached');
+      if (__DEV__) console.log('[AdFrequencyManager] Hourly limit reached');
       return false;
     }
 
@@ -392,7 +392,7 @@ class AdFrequencyManagerClass {
       (imp) => imp.placement === placement && imp.timestamp > now - activeRule.windowMs
     );
     if (placementImpressions.length >= activeRule.maxImpressions) {
-      console.log(`[AdFrequencyManager] Placement limit reached for ${placement}`);
+      if (__DEV__) console.log(`[AdFrequencyManager] Placement limit reached for ${placement}`);
       return false;
     }
 
@@ -403,7 +403,7 @@ class AdFrequencyManagerClass {
         .sort((a, b) => b.timestamp - a.timestamp)[0];
 
       if (lastImpression && now - lastImpression.timestamp < activeRule.cooldownMs) {
-        console.log(`[AdFrequencyManager] Cooldown active for ${placement}`);
+        if (__DEV__) console.log(`[AdFrequencyManager] Cooldown active for ${placement}`);
         return false;
       }
     }
@@ -412,7 +412,7 @@ class AdFrequencyManagerClass {
     if (placement === 'interstitial') {
       const interstitialCooldown = this.config.placements.interstitial.cooldownMs || 0;
       if (now - this.state.lastInterstitialTime < interstitialCooldown) {
-        console.log('[AdFrequencyManager] Interstitial cooldown active');
+        if (__DEV__) console.log('[AdFrequencyManager] Interstitial cooldown active');
         return false;
       }
     }
@@ -420,14 +420,14 @@ class AdFrequencyManagerClass {
     // 6. Check if ad was dismissed/reported
     if (adId) {
       if (this.state.dismissedAds.includes(adId) || this.state.reportedAds.includes(adId)) {
-        console.log('[AdFrequencyManager] Ad was dismissed/reported by user');
+        if (__DEV__) console.log('[AdFrequencyManager] Ad was dismissed/reported by user');
         return false;
       }
     }
 
     // 7. Check user fatigue
     if (this.isUserFatigued()) {
-      console.log('[AdFrequencyManager] User fatigue detected');
+      if (__DEV__) console.log('[AdFrequencyManager] User fatigue detected');
       return false;
     }
 
@@ -556,7 +556,7 @@ class AdFrequencyManagerClass {
     }
 
     // Here you would also send to analytics
-    console.log(`[AdFrequencyManager] Ad reported: ${adId}, reason: ${reason}`);
+    if (__DEV__) console.log(`[AdFrequencyManager] Ad reported: ${adId}, reason: ${reason}`);
   }
 
   // ========== VIEWABILITY TRACKING (IAB Standards) ==========
@@ -629,7 +629,7 @@ class AdFrequencyManagerClass {
   }
 
   private onViewableImpression(adId: string): void {
-    console.log(`[AdFrequencyManager] Viewable impression: ${adId}`);
+    if (__DEV__) console.log(`[AdFrequencyManager] Viewable impression: ${adId}`);
     // Here you would send viewable impression to analytics
   }
 

@@ -180,6 +180,8 @@ export const AnswerResultOverlay: React.FC<AnswerResultOverlayProps> = ({
 }) => {
   const { colors } = useTheme();
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const translateY = useSharedValue(-80);
   const opacity = useSharedValue(0);
@@ -194,12 +196,24 @@ export const AnswerResultOverlay: React.FC<AnswerResultOverlayProps> = ({
       const msg = isCorrect
         ? `Correct! You earned ${earnedAmount} Ugandan shillings${pointsMsg}.${streakCount >= 2 ? ` ${streakCount} answer streak!` : ''}`
         : 'Incorrect answer. Keep going!';
-      setTimeout(() => AccessibilityInfo.announceForAccessibility(msg), 300);
+      if (announceTimerRef.current) {
+        clearTimeout(announceTimerRef.current);
+      }
+      announceTimerRef.current = setTimeout(() => {
+        announceTimerRef.current = null;
+        AccessibilityInfo.announceForAccessibility(msg);
+      }, 300);
 
-      // Auto-dismiss after 1.8s
       timerRef.current = setTimeout(() => {
+        timerRef.current = null;
         opacity.value = withTiming(0, { duration: 180 });
-        setTimeout(onDismiss, 200);
+        if (dismissTimerRef.current) {
+          clearTimeout(dismissTimerRef.current);
+        }
+        dismissTimerRef.current = setTimeout(() => {
+          dismissTimerRef.current = null;
+          onDismiss();
+        }, 200);
       }, 1800);
     } else {
       translateY.value = -80;
@@ -208,12 +222,28 @@ export const AnswerResultOverlay: React.FC<AnswerResultOverlayProps> = ({
         clearTimeout(timerRef.current);
         timerRef.current = null;
       }
+      if (announceTimerRef.current) {
+        clearTimeout(announceTimerRef.current);
+        announceTimerRef.current = null;
+      }
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
+      }
     }
 
     return () => {
       if (timerRef.current) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
+      }
+      if (announceTimerRef.current) {
+        clearTimeout(announceTimerRef.current);
+        announceTimerRef.current = null;
+      }
+      if (dismissTimerRef.current) {
+        clearTimeout(dismissTimerRef.current);
+        dismissTimerRef.current = null;
       }
     };
   }, [visible, isCorrect, earnedAmount, earnedPoints, streakCount, onDismiss, opacity, translateY]);
@@ -228,8 +258,18 @@ export const AnswerResultOverlay: React.FC<AnswerResultOverlayProps> = ({
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    if (announceTimerRef.current) {
+      clearTimeout(announceTimerRef.current);
+      announceTimerRef.current = null;
+    }
+    if (dismissTimerRef.current) {
+      clearTimeout(dismissTimerRef.current);
+    }
     opacity.value = withTiming(0, { duration: 150 });
-    setTimeout(onDismiss, 170);
+    dismissTimerRef.current = setTimeout(() => {
+      dismissTimerRef.current = null;
+      onDismiss();
+    }, 170);
   };
 
   if (!visible) return null;

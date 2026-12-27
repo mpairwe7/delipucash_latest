@@ -24,6 +24,7 @@ import Feather from '@expo/vector-icons/Feather';
 
 import { NotificationProvider } from '@/utils/usePushNotifications';
 import { ToastProvider } from '@/components/ui/Toast';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 
 import {
@@ -32,6 +33,7 @@ import {
   QUERY_PERSIST_MAX_AGE,
 } from '@/services/queryClient';
 import { useAuthStore, initializeAuth } from '@/utils/auth/store';
+import { isTokenExpiringSoon } from '@/utils/auth/jwt';
 import { silentRefresh } from '@/services/tokenRefresh';
 import { useTheme } from '@/utils/theme';
 import { purchasesService } from '@/services/purchasesService';
@@ -250,18 +252,9 @@ function RootLayoutInner() {
         const currentAuth = useAuthStore.getState().auth;
         if (!currentAuth?.token) return;
 
-        // Decode JWT and check if access token is expired or about to expire (< 2min buffer)
-        try {
-          const payload = JSON.parse(atob(currentAuth.token.split('.')[1]));
-          const expiresAt = (payload.exp || 0) * 1000;
-          const bufferMs = 2 * 60 * 1000; // 2 minutes before expiry
-          if (expiresAt - Date.now() < bufferMs) {
-            silentRefresh().catch(() => {
-              // Refresh failed — 401 interceptor will handle it on next API call
-            });
-          }
-        } catch {
-          // Token decode failed — let 401 interceptor handle it
+        const bufferMs = 2 * 60 * 1000;
+        if (isTokenExpiringSoon(currentAuth.token, bufferMs)) {
+          silentRefresh().catch(() => {});
         }
       }
     });
@@ -285,16 +278,14 @@ function RootLayoutInner() {
     const isNowAuthenticated = !!auth;
     wasAuthenticatedRef.current = isNowAuthenticated;
 
-    // Only redirect on transition from authenticated → unauthenticated
     if (wasAuthenticated && !isNowAuthenticated && isReady) {
-      // Small delay to let state settle (avoids navigation during render)
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         try {
           router.replace('/(auth)/login');
         } catch {
-          // Navigation may not be ready yet — index.tsx will handle it
         }
       }, 50);
+      return () => clearTimeout(timer);
     }
   }, [auth, isReady]);
 
@@ -356,6 +347,7 @@ function RootLayoutInner() {
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
+      <ErrorBoundary screenName="DelipuCash">
       <PersistQueryClientProvider
         client={queryClient}
         persistOptions={{ persister: asyncStoragePersister, maxAge: QUERY_PERSIST_MAX_AGE }}
@@ -398,6 +390,7 @@ function RootLayoutInner() {
         </NotificationProvider>
         </SSEProvider>
       </PersistQueryClientProvider>
+      </ErrorBoundary>
     </GestureHandlerRootView>
   );
 }

@@ -713,6 +713,7 @@ function VideoFeedItemComponent({
   const isActiveRef = useRef(isActive);
   const indexRef = useRef(index);
   const activeVideoIdRef = useRef<string | null>(null);
+  const activeVideoIndexRef = useRef<number>(index);
   useEffect(() => { isActiveRef.current = isActive; }, [isActive]);
   useEffect(() => { indexRef.current = index; }, [index]);
 
@@ -811,10 +812,19 @@ function VideoFeedItemComponent({
 
     if (isActive) {
       const t = telemetryRef.current;
-      if (activeVideoIdRef.current !== video.id) {
+      const prevVideoId = activeVideoIdRef.current;
+      if (prevVideoId !== video.id) {
+        if (prevVideoId && t.viewportEnterTime > 0) {
+          const dwellMs = Date.now() - t.viewportEnterTime;
+          telemetry.track({ videoId: prevVideoId, eventType: 'dwell', videoIndex: activeVideoIndexRef.current, payload: { dwellMs } });
+          if (!t.milestones['3s']) {
+            telemetry.track({ videoId: prevVideoId, eventType: 'skip', videoIndex: activeVideoIndexRef.current, payload: { dwellMs } });
+          }
+        }
         hasEndedRef.current = false;
         userPausedRef.current = false;
         activeVideoIdRef.current = video.id;
+        activeVideoIndexRef.current = indexRef.current;
         t.impressionSent = false;
       }
 

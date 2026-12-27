@@ -155,6 +155,19 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
   const [isExpanded, setIsExpanded] = useState(false);
   const reduceMotion = useReducedMotion();
   const longPressTriggeredRef = useRef(false);
+  const selectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (selectTimerRef.current) {
+        clearTimeout(selectTimerRef.current);
+      }
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+      }
+    };
+  }, []);
 
   // Shared values (UI thread)
   const fabRotation = useSharedValue(0);
@@ -253,7 +266,13 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
     });
 
     // Callback after collapse animation settles
-    setTimeout(() => onSelect(mode), 160);
+    if (selectTimerRef.current) {
+      clearTimeout(selectTimerRef.current);
+    }
+    selectTimerRef.current = setTimeout(() => {
+      selectTimerRef.current = null;
+      onSelect(mode);
+    }, 160);
   }, [onSelect, scaleAnim, fabRotation, backdropOpacity, optionAnimations]);
 
   const triggerPrimaryAction = useCallback(() => {
@@ -281,7 +300,11 @@ export const SurveyCreationFAB: React.FC<SurveyCreationFABProps> = ({
   const handlePrimaryLongPress = useCallback(() => {
     if (disabled) return;
     longPressTriggeredRef.current = true;
-    setTimeout(() => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+    }
+    longPressTimerRef.current = setTimeout(() => {
+      longPressTimerRef.current = null;
       longPressTriggeredRef.current = false;
     }, 350);
     if (!isExpanded) {

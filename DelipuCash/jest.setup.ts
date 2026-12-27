@@ -16,7 +16,26 @@
 // NOTE: reanimated 4's mock imports runtime values from the real index, which needs
 // react-native-worklets' createSerializable at load time — so worklets is intentionally
 // NOT mocked here (the real JS implementation provides it without native bindings).
-jest.mock('react-native-reanimated', () => require('react-native-reanimated/mock'));
+jest.mock('react-native-reanimated', () => {
+  const React = require('react');
+  const mock = require('react-native-reanimated/mock');
+  const createSharedValue = mock.useSharedValue;
+  const useStableSharedValue = <T,>(init: T) => {
+    const ref = React.useRef(null);
+    if (ref.current === null) {
+      ref.current = createSharedValue(init);
+    }
+    return ref.current;
+  };
+  return {
+    ...mock,
+    useSharedValue: useStableSharedValue,
+    default: {
+      ...mock.default,
+      useSharedValue: useStableSharedValue,
+    },
+  };
+});
 
 // NetInfo — official jest mock (useNetInfo/fetch/addEventListener); the real module
 // dereferences a native interface at import time and crashes under jest.

@@ -434,7 +434,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
   const handleFullscreen = useCallback(() => {
     // This would trigger fullscreen mode
     // Implementation depends on navigation/modal system
-    console.log('Fullscreen requested');
+    if (__DEV__) console.log('Fullscreen requested');
   }, []);
 
   const handleReplay = useCallback(() => {

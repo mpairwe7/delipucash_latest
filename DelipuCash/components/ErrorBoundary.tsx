@@ -102,10 +102,7 @@ function DefaultErrorFallback({
   const { modalMaxWidth, isTablet } = useResponsiveLayout();
 
   return (
-    <View
-      style={[styles.container, { backgroundColor: colors.background }]}
-      accessibilityRole="alert"
-    >
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
       <View style={[styles.content, isTablet && { maxWidth: modalMaxWidth }]}>
         <AlertTriangle size={48} color={colors.error} strokeWidth={1.5} />
         <Text
@@ -119,6 +116,9 @@ function DefaultErrorFallback({
         <Text
           allowFontScaling
           maxFontSizeMultiplier={FONT_SCALE.body}
+          accessible
+          accessibilityRole="alert"
+          accessibilityLiveRegion="assertive"
           style={[styles.message, { color: colors.textMuted }]}
         >
           {screenName ? `Error in ${screenName}. ` : ''}

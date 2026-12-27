@@ -854,7 +854,8 @@ export const RewardSessionSummary: React.FC<RewardSessionSummaryProps> = ({
       if (showStreak) {
         msg += ` Best streak: ${maxStreak} in a row.`;
       }
-      setTimeout(() => AccessibilityInfo.announceForAccessibility(msg), 600);
+      const timer = setTimeout(() => AccessibilityInfo.announceForAccessibility(msg), 600);
+      return () => clearTimeout(timer);
     }
   }, [visible, correctAnswers, totalQuestions, accuracy, tier.label, totalEarned, sessionPoints, showStreak, maxStreak]);
 

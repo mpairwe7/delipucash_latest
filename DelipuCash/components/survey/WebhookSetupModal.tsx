@@ -10,7 +10,7 @@
  * - List existing webhooks with edit/delete
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -81,6 +81,15 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
   const deleteMutation = useDeleteWebhook(surveyId);
   const updateMutation = useUpdateWebhook(surveyId);
   const testMutation = useTestWebhook(surveyId);
+  const resultTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    const timers = resultTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
 
   // Form state
   const [showAddForm, setShowAddForm] = useState(false);
@@ -146,16 +155,34 @@ export const WebhookSetupModal: React.FC<WebhookSetupModalProps> = ({
   }, [updateMutation]);
 
   const handleTest = useCallback((webhookId: string) => {
+    const existing = resultTimersRef.current.get(webhookId);
+    if (existing) {
+      clearTimeout(existing);
+      resultTimersRef.current.delete(webhookId);
+    }
     setTestResults((prev) => ({ ...prev, [webhookId]: 'loading' }));
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    const scheduleClear = () => {
+      const existing = resultTimersRef.current.get(webhookId);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        resultTimersRef.current.delete(webhookId);
+        setTestResults((prev) => {
+          const next = { ...prev };
+          delete next[webhookId];
+          return next;
+        });
+      }, 3000);
+      resultTimersRef.current.set(webhookId, timer);
+    };
     testMutation.mutate(webhookId, {
       onSuccess: (result) => {
         setTestResults((prev) => ({ ...prev, [webhookId]: result.success ? 'success' : 'error' }));
-        setTimeout(() => setTestResults((prev) => { const next = { ...prev }; delete next[webhookId]; return next; }), 3000);
+        scheduleClear();
       },
       onError: () => {
         setTestResults((prev) => ({ ...prev, [webhookId]: 'error' }));
-        setTimeout(() => setTestResults((prev) => { const next = { ...prev }; delete next[webhookId]; return next; }), 3000);
+        scheduleClear();
       },
     });
   }, [testMutation]);

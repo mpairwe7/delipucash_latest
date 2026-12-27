@@ -377,6 +377,7 @@ export default function QuizSessionScreen({
 
   // Timer
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Current question — from store's filtered+normalized questions (not raw TanStack Query data)
   // This ensures currentIndex aligns with the store's unattempted question list
@@ -440,7 +441,11 @@ export default function QuizSessionScreen({
     if (timeRemaining === 0 && (sessionState === 'DISPLAYING_QUESTION' || sessionState === 'ANSWER_SELECTED')) {
       triggerHaptic('warning');
       setToast({ visible: true, message: "Time's up!", type: 'error' });
-      setTimeout(() => setToast((prev) => ({ ...prev, visible: false })), 2500);
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = setTimeout(() => {
+        toastTimerRef.current = null;
+        setToast((prev) => ({ ...prev, visible: false }));
+      }, 2500);
       // Force check answer as timeout
       storeRevealAnswer();
     }
@@ -451,6 +456,9 @@ export default function QuizSessionScreen({
     return () => {
       if (timerRef.current) {
         clearInterval(timerRef.current);
+      }
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
       }
     };
   }, []);
@@ -473,7 +481,11 @@ export default function QuizSessionScreen({
 
   const showToast = (message: string, type: 'success' | 'error' | 'info') => {
     setToast({ visible: true, message, type });
-    setTimeout(() => setToast((prev) => ({ ...prev, visible: false })), 2500);
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast((prev) => ({ ...prev, visible: false }));
+    }, 2500);
   };
 
   // ===========================================

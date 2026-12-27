@@ -13,7 +13,8 @@
  * - Full accessibility support
  */
 
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useRef, useEffect } from 'react';
+import { generateSurveyShareUrl } from '@/utils/share';
 import { WebhookSetupModal } from './WebhookSetupModal';
 import {
   View,
@@ -188,11 +189,17 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
     allowAnonymous: true,
   });
 
-  // Generate share URL
-  const baseUrl = 'https://delipu.cash'; // Replace with actual domain
-  const shareUrl = useMemo(() => {
-    return `${baseUrl}/survey/${surveyId}`;
-  }, [surveyId]);
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const shareUrl = useMemo(() => generateSurveyShareUrl(surveyId), [surveyId]);
 
   // Copy to clipboard
   const handleCopyLink = useCallback(async () => {
@@ -201,7 +208,13 @@ export const SurveyShareModal: React.FC<ShareModalProps> = ({
       setCopied(true);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       AccessibilityInfo.announceForAccessibility('Link copied to clipboard');
-      setTimeout(() => setCopied(false), 2000);
+      if (copiedTimerRef.current) {
+        clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       Alert.alert('Error', 'Failed to copy link');
     }

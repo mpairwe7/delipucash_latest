@@ -20,7 +20,7 @@
  * ```
  */
 
-import React, { memo, useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -267,14 +267,29 @@ export function HeroRewardCard({
     opacity: glowOpacity.value,
   }));
 
+  const confettiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confettiTimerRef.current) {
+        clearTimeout(confettiTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleClaim = useCallback(() => {
     if (!isAvailable || isLoading) return;
     
     triggerHaptic('success');
     setShowConfetti(true);
-    
-    // Hide confetti after animation
-    setTimeout(() => setShowConfetti(false), 1500);
+
+    if (confettiTimerRef.current) {
+      clearTimeout(confettiTimerRef.current);
+    }
+    confettiTimerRef.current = setTimeout(() => {
+      confettiTimerRef.current = null;
+      setShowConfetti(false);
+    }, 1500);
     
     onClaim?.();
   }, [isAvailable, isLoading, onClaim]);

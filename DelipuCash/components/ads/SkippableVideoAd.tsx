@@ -219,14 +219,19 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
   useEffect(() => {
     if (!player) return;
 
+    let thumbnailTimer: ReturnType<typeof setTimeout> | null = null;
+
     const statusSub = player.addListener('statusChange', (event) => {
       if (event.status === 'readyToPlay') {
         setIsBuffering(false);
         setHasError(false);
         setDuration(player.duration || 0);
-        
-        // Fade out thumbnail
-        setTimeout(() => setShowThumbnail(false), 300);
+
+        if (thumbnailTimer) clearTimeout(thumbnailTimer);
+        thumbnailTimer = setTimeout(() => {
+          thumbnailTimer = null;
+          setShowThumbnail(false);
+        }, 300);
       } else if (event.status === 'loading') {
         setIsBuffering(true);
       } else if (event.status === 'error') {
@@ -241,6 +246,7 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
     });
 
     return () => {
+      if (thumbnailTimer) clearTimeout(thumbnailTimer);
       statusSub.remove();
       playingSub.remove();
     };

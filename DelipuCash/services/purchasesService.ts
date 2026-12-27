@@ -117,7 +117,7 @@ class PurchasesService {
    */
   async initialize(): Promise<void> {
     if (this.isInitialized) {
-      console.log('[Purchases] Already initialized');
+      if (__DEV__) console.log('[Purchases] Already initialized');
       return;
     }
 
@@ -140,7 +140,7 @@ class PurchasesService {
       await Purchases.configure({ apiKey });
       
       this.isInitialized = true;
-      console.log('[Purchases] RevenueCat initialized successfully');
+      if (__DEV__) console.log('[Purchases] RevenueCat initialized successfully');
     } catch (error) {
       console.error('[Purchases] Failed to initialize RevenueCat:', error);
       throw error;
@@ -165,7 +165,7 @@ class PurchasesService {
 
     try {
       const { customerInfo } = await Purchases.logIn(userId);
-      console.log('[Purchases] User logged in:', userId);
+      if (__DEV__) console.log('[Purchases] User logged in:', userId);
       return customerInfo;
     } catch (error) {
       console.error('[Purchases] Login failed:', error);
@@ -183,7 +183,7 @@ class PurchasesService {
 
     try {
       const customerInfo = await Purchases.logOut();
-      console.log('[Purchases] User logged out');
+      if (__DEV__) console.log('[Purchases] User logged out');
       return customerInfo;
     } catch (error) {
       console.error('[Purchases] Logout failed:', error);
@@ -202,7 +202,7 @@ class PurchasesService {
 
     try {
       const offerings = await Purchases.getOfferings();
-      console.log('[Purchases] Fetched offerings:', Object.keys(offerings.all));
+      if (__DEV__) console.log('[Purchases] Fetched offerings:', Object.keys(offerings.all));
       
       return {
         current: offerings.current,
@@ -279,7 +279,7 @@ class PurchasesService {
     try {
       const { customerInfo } = await Purchases.purchasePackage(packageToBuy);
       
-      console.log('[Purchases] Purchase successful:', packageToBuy.identifier);
+      if (__DEV__) console.log('[Purchases] Purchase successful:', packageToBuy.identifier);
       
       return {
         success: true,
@@ -290,7 +290,7 @@ class PurchasesService {
       
       // User cancelled the purchase
       if (purchaseError.code === PURCHASES_ERROR_CODE.PURCHASE_CANCELLED_ERROR) {
-        console.log('[Purchases] Purchase cancelled by user');
+        if (__DEV__) console.log('[Purchases] Purchase cancelled by user');
         return {
           success: false,
           userCancelled: true,
@@ -301,7 +301,7 @@ class PurchasesService {
 
       // Payment pending (e.g., waiting for mobile money confirmation)
       if (purchaseError.code === PURCHASES_ERROR_CODE.PAYMENT_PENDING_ERROR) {
-        console.log('[Purchases] Payment pending');
+        if (__DEV__) console.log('[Purchases] Payment pending');
         return {
           success: false,
           error: 'Payment is pending. Please complete the transaction on your phone.',
@@ -309,9 +309,8 @@ class PurchasesService {
         };
       }
 
-      // Product already owned — treat as success since they already have it
       if (purchaseError.code === PURCHASES_ERROR_CODE.PRODUCT_ALREADY_PURCHASED_ERROR) {
-        console.log('[Purchases] Product already owned');
+        if (__DEV__) console.log('[Purchases] Product already owned');
         return {
           success: false,
           error: 'You already have an active subscription.',
@@ -338,7 +337,7 @@ class PurchasesService {
 
     try {
       const customerInfo = await Purchases.restorePurchases();
-      console.log('[Purchases] Purchases restored');
+      if (__DEV__) console.log('[Purchases] Purchases restored');
       return customerInfo;
     } catch (error) {
       console.error('[Purchases] Failed to restore purchases:', error);
@@ -397,7 +396,7 @@ class PurchasesService {
 
     try {
       await Purchases.syncPurchases();
-      console.log('[Purchases] Purchases synced');
+      if (__DEV__) console.log('[Purchases] Purchases synced');
     } catch (error) {
       console.error('[Purchases] Failed to sync purchases:', error);
       throw error;

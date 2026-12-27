@@ -41,6 +41,7 @@ import {
   AccessibilityInfo,
   Share,
 } from 'react-native';
+import { generateReferralShareUrl } from '@/utils/share';
 import { StatusBar } from 'expo-status-bar';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStatusBar } from '@/hooks/useStatusBar';
@@ -380,10 +381,10 @@ const ReferralSection = memo(function ReferralSection({
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
       await Share.share({
-        message: `Join DelipuCash and earn rewards! Use my referral code ${referralCode} when you sign up to get ${bonusPerReferral} bonus points. Download now: https://delipucash.app`,
+        message: `Join DelipuCash and earn rewards! Use my referral code ${referralCode} when you sign up to get ${bonusPerReferral} bonus points. Download now: ${generateReferralShareUrl(referralCode)}`,
       });
-    } catch {
-      // User cancelled share
+    } catch (error) {
+      if (__DEV__) console.warn('[Profile] Referral share failed:', error);
     }
   }, [referralCode, bonusPerReferral]);
 

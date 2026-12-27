@@ -2,7 +2,8 @@ import type { AppUser } from "@/types";
 import * as SecureStore from "expo-secure-store";
 import { create } from "zustand";
 import { devtools } from 'zustand/middleware';
-import { silentRefresh } from '@/services/tokenRefresh';
+import { registerAuthStore, silentRefresh } from '@/services/tokenRefresh';
+import { isTokenExpiringSoon } from '@/utils/auth/jwt';
 
 /**
  * Authentication key for secure storage
@@ -147,6 +148,11 @@ export const useAuthStore = create<AuthState>()(
   )
 );
 
+registerAuthStore({
+  getAuth: () => useAuthStore.getState().auth,
+  setAuth: (next) => useAuthStore.getState().setAuth(next),
+});
+
 /**
  * Authentication modal state store
  * 
@@ -204,19 +210,9 @@ export function initializeAuth(): void {
       try {
         const parsed = JSON.parse(authString) as AuthData;
 
-        // Basic JWT expiry check (decode payload, check exp claim)
-        let accessExpired = false;
-        if (parsed.token) {
-          try {
-            const payload = JSON.parse(atob(parsed.token.split('.')[1]));
-            if (payload.exp && payload.exp * 1000 < Date.now()) {
-              accessExpired = true;
-            }
-          } catch {
-            // Token decode failed — treat as expired, let refresh handle it
-            accessExpired = true;
-          }
-        }
+        const accessExpired = parsed.token
+          ? isTokenExpiringSoon(parsed.token, 0)
+          : false;
 
         if (accessExpired) {
           if (parsed.refreshToken) {
@@ -224,7 +220,7 @@ export function initializeAuth(): void {
             // then proactively refresh the token in the background.
             // This saves one round-trip vs waiting for the first 401.
             useAuthStore.setState({ auth: parsed, isReady: true });
-            proactiveRefresh(parsed.refreshToken);
+            silentRefresh().catch(() => {});
           } else {
             // No refresh token — can't recover, force re-login
             SecureStore.deleteItemAsync(authKey).catch(() => {});
@@ -245,25 +241,6 @@ export function initializeAuth(): void {
       console.error('[Auth] Init error:', err instanceof Error ? err.message : 'SecureStore read failed');
       useAuthStore.setState({ auth: null, isReady: true });
     });
-}
-
-/**
- * Proactively refresh an expired access token in the background.
- * Called during initializeAuth() when we detect the JWT has expired but a
- * refresh token exists.  The UI is already rendering with stale user data;
- * this just swaps in a fresh access token so the first API call succeeds
- * without the extra 401 → refresh → retry round-trip.
- *
- * 2026 fix: delegates to the shared silentRefresh() so that the cold-start
- * refresh and the 401 interceptor share the same coalescing promise. This
- * eliminates the race condition where both paths fire simultaneously, causing
- * double token rotation and family revocation on the server.
- */
-function proactiveRefresh(_refreshToken: string): void {
-  silentRefresh().catch(() => {
-    // Network failure on startup — keep stale auth, the 401 interceptor
-    // will retry later when connectivity returns.
-  });
 }
 
 // ============================================================================
