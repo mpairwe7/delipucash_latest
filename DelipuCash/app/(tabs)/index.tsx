@@ -115,10 +115,19 @@ export default function HomePage(): React.ReactElement {
   const { data: upcomingSurveys, refetch: refetchUpcomingSurveys } = useUpcomingSurveys();
   const {
     data: dailyReward,
+    dataUpdatedAt: dailyRewardUpdatedAt,
     isError: dailyRewardError,
     isFetching: dailyRewardFetching,
     refetch: refetchDailyReward,
   } = useDailyReward();
+  const isDailyRewardStaleDay = Boolean(
+    dailyReward &&
+      !dailyReward.isAvailable &&
+      dailyRewardUpdatedAt > 0 &&
+      new Date(dailyRewardUpdatedAt).toISOString().slice(0, 10) !==
+        new Date().toISOString().slice(0, 10),
+  );
+  const effectiveDailyReward = isDailyRewardStaleDay ? undefined : dailyReward;
   const { data: dashboardStats, refetch: refetchStats } = useDashboardStats();
   const { data: unreadCount } = useUnreadNotificationCount();
   const claimDailyReward = useClaimDailyReward();
@@ -240,7 +249,7 @@ export default function HomePage(): React.ReactElement {
     setClaimFeedback(null);
     try {
       const result = await claimDailyReward.mutateAsync();
-      if (!dailyReward) {
+      if (!effectiveDailyReward) {
         setClaimFeedback(result.message || "Daily reward claimed!");
       }
     } catch (error) {
@@ -250,7 +259,7 @@ export default function HomePage(): React.ReactElement {
         refetchDailyReward();
       }
     }
-  }, [claimDailyReward, dailyReward, refetchDailyReward]);
+  }, [claimDailyReward, effectiveDailyReward, refetchDailyReward]);
 
   // Handle search submission and navigation
   const handleSearchSubmit = useCallback((query: string) => {
@@ -419,17 +428,17 @@ export default function HomePage(): React.ReactElement {
         )}
 
         {/* Daily Rewards Card */}
-        {dailyReward ? (
+        {effectiveDailyReward ? (
           <DailyRewardCard
-            isAvailable={dailyReward.isAvailable}
-            nextRewardIn={dailyReward.nextRewardIn}
-            currentStreak={dailyReward.currentStreak}
-            todayReward={dailyReward.todayReward}
-            streakBonus={dailyReward.streakBonus}
+            isAvailable={effectiveDailyReward.isAvailable}
+            nextRewardIn={effectiveDailyReward.nextRewardIn}
+            currentStreak={effectiveDailyReward.currentStreak}
+            todayReward={effectiveDailyReward.todayReward}
+            streakBonus={effectiveDailyReward.streakBonus}
             onClaim={handleClaimDailyReward}
             isLoading={claimDailyReward.isPending}
           />
-        ) : dailyRewardError ? (
+        ) : dailyRewardError || isDailyRewardStaleDay ? (
           <View
             style={[
               styles.rewardFallbackCard,

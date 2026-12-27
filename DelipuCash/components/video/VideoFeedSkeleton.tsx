@@ -17,6 +17,7 @@ import {
 } from '@/utils/theme';
 import { useReducedMotion } from '@/utils/accessibility';
 import { SkeletonGroup } from '@/components/ui/Skeleton';
+import { computeSideActionsLayout } from './sideActionsLayout';
 
 const SHIMMER_DURATION = 1200;
 
@@ -78,12 +79,7 @@ ShimmerOverlay.displayName = 'ShimmerOverlay';
 const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: number; bottomInset?: number }) => {
   const { width: screenWidth } = useWindowDimensions();
   const bgColor = withAlpha(DARK_COLORS.skeleton, 0.9);
-  const sideGap = itemHeight < 560 ? SPACING.xs : SPACING.md;
-  const sideHeight = 250 + 4 * sideGap;
-  const sideBottom = Math.max(
-    bottomInset + SPACING.sm,
-    Math.min(bottomInset + 96, itemHeight - sideHeight - SPACING.md),
-  );
+  const sideActionsLayout = computeSideActionsLayout(itemHeight, bottomInset, true);
 
   return (
     <View
@@ -113,8 +109,9 @@ const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: numbe
         <View style={[styles.iconButton, { backgroundColor: bgColor }]} />
       </View>
 
-      {/* Side actions skeleton — 2026: includes gift button */}
-      <View style={[styles.sideActions, { bottom: sideBottom, gap: sideGap }]}>
+      {/* Side actions skeleton — matches loaded creator-bearing column geometry */}
+      <View style={[styles.sideActions, sideActionsLayout]}>
+        <View style={[styles.sideAvatar, { backgroundColor: bgColor }]} />
         {[1, 2, 3, 4, 5].map((i) => (
           <View key={i} style={styles.actionButton}>
             <View style={[styles.actionIcon, { backgroundColor: i === 5 ? withAlpha('#FFD700', 0.2) : bgColor }]} />
@@ -217,6 +214,12 @@ const styles = StyleSheet.create({
     right: SPACING.sm,
     alignItems: 'center',
     gap: SPACING.md,
+  },
+  sideAvatar: {
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    marginBottom: 16,
   },
   actionButton: {
     alignItems: 'center',

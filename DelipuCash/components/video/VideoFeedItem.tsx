@@ -58,6 +58,7 @@ import {
   GestureDetector,
 } from 'react-native-gesture-handler';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { computeSideActionsLayout } from './sideActionsLayout';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   Heart,
@@ -495,9 +496,9 @@ const VideoProgressBar = memo(({
   if (!isVisible) return null;
 
   return (
-    <View style={[styles.progressWrapper, { bottom: bottomInset }]}>
+    <View style={[styles.progressWrapper, { bottom: bottomInset }]} pointerEvents="box-none">
       {/* Duration + speed text — always visible */}
-      <View style={styles.durationRow}>
+      <View style={styles.durationRow} pointerEvents="box-none">
         <Text style={styles.durationText}>
           {formatDuration(scrubbing ? displayTime : currentTime)}
           {' / '}
@@ -1559,7 +1560,9 @@ function VideoFeedItemComponent({
                   strokeWidth={isLiked ? 0 : 2}
                 />
               </Animated.View>
-              <Text style={styles.actionCount}>{formatViews(video.likes || 0)}</Text>
+              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>
+                {formatViews(video.likes || 0)}
+              </Text>
             </Pressable>
 
             {/* Comment */}
@@ -1574,7 +1577,9 @@ function VideoFeedItemComponent({
               accessibilityLabel={`Comment on video. ${formatViews(video.commentsCount || 0)} comments`}
             >
               <MessageCircle size={28} color="#FFFFFF" strokeWidth={2} />
-              <Text style={styles.actionCount}>{formatViews(video.commentsCount || 0)}</Text>
+              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>
+                {formatViews(video.commentsCount || 0)}
+              </Text>
             </Pressable>
 
             {/* Bookmark — Spring scale animation */}
@@ -1615,7 +1620,7 @@ function VideoFeedItemComponent({
               accessibilityLabel="Share video"
             >
               <Share2 size={26} color="#FFFFFF" strokeWidth={2} />
-              <Text style={styles.actionCount}>Share</Text>
+              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>Share</Text>
             </Pressable>
           </View>
 
@@ -2165,22 +2170,7 @@ function arePropsEqual(
 // EXPORTS
 // ============================================================================
 
-export function computeSideActionsLayout(
-  itemHeight: number,
-  bottomInset: number,
-  hasCreatorAvatar: boolean,
-): { bottom: number; gap: number } {
-  const isCompactItem = itemHeight < 560;
-  const gap = isCompactItem ? SPACING.xs : SPACING.md;
-  const itemCount = hasCreatorAvatar ? 6 : 5;
-  const estimatedHeight = (hasCreatorAvatar ? 66 : 0) + 250 + (itemCount - 1) * gap;
-  const maxSafeBottom = itemHeight - estimatedHeight - SPACING.md;
-  const bottom = Math.max(
-    bottomInset + SPACING.sm,
-    Math.min(bottomInset + 96, maxSafeBottom),
-  );
-  return { bottom, gap };
-}
+export { computeSideActionsLayout };
 
 export const VideoFeedItem = memo(VideoFeedItemComponent, arePropsEqual);
 export default VideoFeedItem;

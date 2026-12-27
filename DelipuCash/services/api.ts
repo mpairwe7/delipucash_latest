@@ -139,7 +139,11 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<ApiRespon
     const json = looksJson ? await response.json() : { message: await response.text() };
 
     if (!response.ok) {
-      return { success: false, data: json as T, error: json?.message || "Request failed" };
+      const errorMessage =
+        (typeof json?.message === 'string' && json.message) ||
+        (typeof json?.error === 'string' && json.error) ||
+        "Request failed";
+      return { success: false, data: json as T, error: errorMessage };
     }
 
     return { success: true, data: json as T };

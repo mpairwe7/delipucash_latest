@@ -192,6 +192,28 @@ describe('major screens hardening', () => {
 
       expect(claimed).toEqual({ points: 35, message: 'Daily reward claimed!' });
     });
+
+    it('preserves server json.error message when POST /api/rewards/daily returns 400 without message', async () => {
+      const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: false,
+            error: 'Daily reward already claimed today.',
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+      global.fetch = fetchMock;
+
+      const queryClient = createTestQueryClient();
+      const { result } = renderHook(() => useClaimDailyReward(), {
+        wrapper: createProvidersWrapper(queryClient),
+      });
+
+      await expect(result.current.mutateAsync()).rejects.toThrow(
+        'Daily reward already claimed today.',
+      );
+    });
   });
 
   describe('HeroRewardCard', () => {
@@ -472,11 +494,14 @@ describe('major screens hardening', () => {
   });
 
   describe('computeSideActionsLayout', () => {
-    it('keeps the avatar action column clear of the top edge on compact feed heights', () => {
+    it('reserves the 36dp seek hit area and preserves top clearance across compact and tall heights', () => {
+      const tight = computeSideActionsLayout(424, 68, true);
+      expect(tight.bottom).toBeGreaterThanOrEqual(68 + 36);
+      expect(424 - tight.bottom - (66 + 229 + 5 * tight.gap)).toBeGreaterThanOrEqual(12);
+
       const compact = computeSideActionsLayout(460, 68, true);
-      const realisticColumnHeight = 66 + 44 + 54 + 54 + 44 + 54 + 5 * compact.gap;
-      expect(compact.bottom).toBeGreaterThanOrEqual(68 + 8);
-      expect(460 - compact.bottom - realisticColumnHeight).toBeGreaterThanOrEqual(12);
+      expect(compact.bottom).toBeGreaterThanOrEqual(68 + 36);
+      expect(460 - compact.bottom - (66 + 229 + 5 * compact.gap)).toBeGreaterThanOrEqual(12);
 
       const tall = computeSideActionsLayout(740, 68, true);
       expect(tall.bottom).toBe(68 + 96);

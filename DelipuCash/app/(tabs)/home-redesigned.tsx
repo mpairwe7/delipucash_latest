@@ -311,10 +311,19 @@ export default function HomePage(): React.ReactElement {
   } = useUpcomingSurveys();
   const {
     data: dailyReward,
+    dataUpdatedAt: dailyRewardUpdatedAt,
     isError: dailyRewardError,
     isFetching: dailyRewardFetching,
     refetch: refetchDailyReward,
   } = useDailyReward();
+  const isDailyRewardStaleDay = Boolean(
+    dailyReward &&
+      !dailyReward.isAvailable &&
+      dailyRewardUpdatedAt > 0 &&
+      new Date(dailyRewardUpdatedAt).toISOString().slice(0, 10) !==
+        new Date().toISOString().slice(0, 10),
+  );
+  const effectiveDailyReward = isDailyRewardStaleDay ? undefined : dailyReward;
   const { data: dashboardStats, refetch: refetchStats } = useDashboardStats();
   const { data: unreadCount, refetch: refetchUnreadCount } = useUnreadNotificationCount();
   const claimDailyReward = useClaimDailyReward();
@@ -486,7 +495,7 @@ export default function HomePage(): React.ReactElement {
       showToast({ message: 'Please log in to claim rewards.', type: 'warning', action: 'Login', onAction: () => router.push('/(auth)/login') });
       return;
     }
-    if (dailyReward && !dailyReward.isAvailable) {
+    if (effectiveDailyReward && !effectiveDailyReward.isAvailable) {
       showToast({ message: 'Daily reward already claimed. Come back tomorrow!', type: 'info' });
       return;
     }
@@ -494,7 +503,7 @@ export default function HomePage(): React.ReactElement {
       const result = await claimDailyReward.mutateAsync();
       triggerHaptic('success');
       AccessibilityInfo.announceForAccessibility("Daily reward claimed successfully!");
-      if (!dailyReward) {
+      if (!effectiveDailyReward) {
         showToast({ message: result.message || 'Daily reward claimed!', type: 'success' });
       }
     } catch (err) {
@@ -508,7 +517,7 @@ export default function HomePage(): React.ReactElement {
         showToast({ message: msg, type: 'error' });
       }
     }
-  }, [claimDailyReward, user, dailyReward, refetchDailyReward, showToast]);
+  }, [claimDailyReward, user, effectiveDailyReward, refetchDailyReward, showToast]);
 
   // Quick action handlers
   const handleAnswerQuestion = useCallback(() => {
@@ -654,7 +663,7 @@ export default function HomePage(): React.ReactElement {
     ({ item, index }) => {
       switch (item.type) {
         case "hero-reward":
-          if (!dailyReward && dailyRewardError) {
+          if (!effectiveDailyReward && (dailyRewardError || isDailyRewardStaleDay)) {
             return (
               <View style={styles.sectionContainer}>
                 <View
@@ -721,7 +730,7 @@ export default function HomePage(): React.ReactElement {
               </View>
             );
           }
-          if (!dailyReward) {
+          if (!effectiveDailyReward) {
             return (
               <View style={styles.sectionContainer}>
                 <HeroCardSkeleton />
@@ -731,11 +740,11 @@ export default function HomePage(): React.ReactElement {
           return (
             <View style={styles.sectionContainer}>
               <HeroRewardCard
-                isAvailable={dailyReward.isAvailable}
-                nextRewardIn={dailyReward.nextRewardIn}
-                currentStreak={dailyReward.currentStreak}
-                todayReward={dailyReward.todayReward}
-                streakBonus={dailyReward.streakBonus}
+                isAvailable={effectiveDailyReward.isAvailable}
+                nextRewardIn={effectiveDailyReward.nextRewardIn}
+                currentStreak={effectiveDailyReward.currentStreak}
+                todayReward={effectiveDailyReward.todayReward}
+                streakBonus={effectiveDailyReward.streakBonus}
                 onClaim={handleClaimDailyReward}
                 isLoading={claimDailyReward.isPending}
               />
@@ -751,13 +760,15 @@ export default function HomePage(): React.ReactElement {
                 onTakeSurvey={handleTakeSurvey}
                 onClaimReward={handleClaimDailyReward}
                 dailyRewardStatus={
-                  dailyReward
-                    ? dailyReward.isAvailable
-                      ? 'available'
-                      : 'claimed'
-                    : dailyRewardError
-                      ? 'unknown'
-                      : 'loading'
+                  claimDailyReward.isPending
+                    ? 'loading'
+                    : effectiveDailyReward
+                      ? effectiveDailyReward.isAvailable
+                        ? 'available'
+                        : 'claimed'
+                      : dailyRewardError || isDailyRewardStaleDay
+                        ? 'unknown'
+                        : 'loading'
                 }
                 availableQuestions={recentQuestions?.length || 0}
                 runningSurveys={runningSurveys?.length || 0}
@@ -1206,8 +1217,9 @@ export default function HomePage(): React.ReactElement {
     [
       colors,
       user,
-      dailyReward,
+      effectiveDailyReward,
       dailyRewardError,
+      isDailyRewardStaleDay,
       dailyRewardFetching,
       refetchDailyReward,
       dashboardStats,
