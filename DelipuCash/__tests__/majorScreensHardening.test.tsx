@@ -10,7 +10,7 @@ import {
   createTestQueryClient,
 } from '@/test-utils';
 import apis from '@/services/api';
-import { useClaimDailyReward, useDailyReward } from '@/services/hooks';
+import { queryKeys, useClaimDailyReward, useDailyReward } from '@/services/hooks';
 import { SSEManager, SSE_UNAVAILABLE_COOLDOWN_MS } from '@/services/sse/SSEManager';
 import { useAuthStore, type AuthData } from '@/utils/auth/store';
 import { SubscriptionStatus, UserRole } from '@/types';
@@ -213,6 +213,40 @@ describe('major screens hardening', () => {
       await expect(result.current.mutateAsync()).rejects.toThrow(
         'Daily reward already claimed today.',
       );
+    });
+
+    it('preserves previous dataUpdatedAt on optimistic update and rollback when claim fails', async () => {
+      const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>().mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Server error' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      global.fetch = fetchMock;
+
+      const yesterdayMs = Date.now() - 24 * 60 * 60 * 1000;
+      const queryClient = createTestQueryClient();
+      queryClient.setQueryData(
+        queryKeys.dailyReward,
+        {
+          isAvailable: false,
+          nextRewardIn: 4,
+          currentStreak: 2,
+          todayReward: 0,
+          streakBonus: 0,
+        },
+        { updatedAt: yesterdayMs },
+      );
+
+      const { result } = renderHook(() => useClaimDailyReward(), {
+        wrapper: createProvidersWrapper(queryClient),
+      });
+
+      await act(async () => {
+        await expect(result.current.mutateAsync()).rejects.toThrow('Server error');
+      });
+
+      expect(queryClient.getQueryState(queryKeys.dailyReward)?.dataUpdatedAt).toBe(yesterdayMs);
     });
   });
 

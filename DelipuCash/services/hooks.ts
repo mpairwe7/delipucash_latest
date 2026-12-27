@@ -1837,19 +1837,26 @@ export function useClaimDailyReward(): UseMutationResult<{ points: number; messa
       return { points: d?.reward ?? 0, message: d?.message ?? 'Daily reward claimed!' };
     },
     onMutate: async () => {
-      // Cancel outgoing dailyReward queries to avoid overwriting optimistic update
       await queryClient.cancelQueries({ queryKey: queryKeys.dailyReward });
-      // Snapshot previous data for rollback
-      const previousDailyReward = queryClient.getQueryData(queryKeys.dailyReward);
-      // Optimistically mark daily reward as unavailable
-      queryClient.setQueryData(queryKeys.dailyReward, (old: any) =>
-        old ? { ...old, isAvailable: false } : old
-      );
-      return { previousDailyReward };
+      const previousDailyReward = queryClient.getQueryData<DailyRewardData>(queryKeys.dailyReward);
+      const previousUpdatedAt = queryClient.getQueryState(queryKeys.dailyReward)?.dataUpdatedAt;
+      if (previousDailyReward) {
+        queryClient.setQueryData<DailyRewardData>(
+          queryKeys.dailyReward,
+          { ...previousDailyReward, isAvailable: false },
+          previousUpdatedAt ? { updatedAt: previousUpdatedAt } : undefined,
+        );
+      }
+      return { previousDailyReward, previousUpdatedAt };
     },
     onError: (_error, _variables, context) => {
-      // Rollback to previous daily reward state
-      queryClient.setQueryData(queryKeys.dailyReward, context?.previousDailyReward);
+      if (context?.previousDailyReward !== undefined) {
+        queryClient.setQueryData<DailyRewardData>(
+          queryKeys.dailyReward,
+          context.previousDailyReward,
+          context.previousUpdatedAt ? { updatedAt: context.previousUpdatedAt } : undefined,
+        );
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.dailyReward });
