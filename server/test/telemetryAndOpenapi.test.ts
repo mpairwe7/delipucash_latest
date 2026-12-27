@@ -58,6 +58,9 @@ test('buildOpenApiDocument emits valid OpenAPI 3.1.0 with security schemes, Zod 
     '/api/attestation/challenge',
     '/api/attestation/apple/register',
     '/api/internal/jobs/payout',
+    '/api/support/faqs',
+    '/api/support/tickets',
+    '/api/support/feedback',
     '/api/openapi.json',
   ]) {
     assert.ok(requiredPath in doc.paths, `missing path ${requiredPath}`);

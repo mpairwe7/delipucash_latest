@@ -220,3 +220,17 @@ export const healthReadyLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   limit: 30,
 });
+
+export const supportWriteLimiter = createRateLimiter({
+  prefix: 'support-write',
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  keyByUser: true,
+});
+
+export const supportFaqRateLimiter = createRateLimiter({
+  prefix: 'support-faq-rate',
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  keyByUser: true,
+});

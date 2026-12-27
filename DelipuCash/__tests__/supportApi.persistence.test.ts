@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   SUPPORT_EMAIL,
   buildSupportMailtoUrl,
+  fetchContactMethods,
   fetchFAQs,
   flushPendingSupportSubmissions,
   getPendingSupportSubmissions,
@@ -10,6 +11,7 @@ import {
   submitSupportTicket,
 } from '@/services/supportApi';
 import { useAuthStore } from '@/utils/auth/store';
+import * as tawkConfig from '@/utils/tawkConfig';
 
 describe('services/supportApi persistence and API-first fallback', () => {
   const originalFetch = global.fetch;
@@ -97,6 +99,10 @@ describe('services/supportApi persistence and API-first fallback', () => {
     const pending = await getPendingSupportSubmissions();
     expect(pending).toHaveLength(2);
     expect(pending.map((p) => p.kind)).toEqual(['feedback', 'ticket']);
+
+    const fetchCalls = (global.fetch as jest.Mock).mock.calls;
+    expect((fetchCalls[0][1].headers as Headers).get('X-Idempotency-Key')).toBe(pending[0].id);
+    expect((fetchCalls[1][1].headers as Headers).get('X-Idempotency-Key')).toBe(pending[1].id);
 
     await Promise.all(
       Array.from({ length: 55 }, (_, i) =>
@@ -356,5 +362,59 @@ describe('services/supportApi persistence and API-first fallback', () => {
       json: async () => ({}),
     }) as unknown as typeof fetch;
     expect((await fetchFAQs()).find((f) => f.id === 'faq_1')!.helpful).toBe(baseline - 1);
+  });
+
+  it('clamps remote live chat contact availability to client Tawk configuration', async () => {
+    const spy = jest.spyOn(tawkConfig, 'isTawkConfigured').mockReturnValue(false);
+
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'contact_1',
+            type: 'email',
+            label: 'Email Support',
+            value: SUPPORT_EMAIL,
+            available: true,
+            workingHours: '24/7',
+          },
+          {
+            id: 'contact_4',
+            type: 'chat',
+            label: 'Live Chat',
+            value: 'in-app',
+            available: true,
+            workingHours: '24/7 - AI + Human agents',
+          },
+        ],
+      }),
+    }) as unknown as typeof fetch;
+
+    try {
+      const contacts = await fetchContactMethods();
+      expect(contacts).toEqual([
+        {
+          id: 'contact_1',
+          type: 'email',
+          label: 'Email Support',
+          value: SUPPORT_EMAIL,
+          available: true,
+          workingHours: '24/7',
+        },
+        {
+          id: 'contact_4',
+          type: 'chat',
+          label: 'Live Chat',
+          value: 'in-app',
+          available: false,
+          workingHours: 'Currently unavailable',
+        },
+      ]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

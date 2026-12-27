@@ -758,10 +758,22 @@ export const rateFAQ = async (
 export const fetchContactMethods = async (): Promise<ContactMethod[]> => {
   if (__DEV__) console.log('[SupportAPI] Fetching contact methods');
 
-  const remote = await trySupportRequest<ContactMethod[]>('/api/support/contacts');
-  if (remote.kind === 'ok' && Array.isArray(remote.data)) return remote.data;
-
   const tawkReady = isTawkConfigured();
+  const remote = await trySupportRequest<ContactMethod[]>('/api/support/contacts');
+  if (remote.kind === 'ok' && Array.isArray(remote.data)) {
+    return remote.data.map((method) => {
+      if (method.type !== 'chat') return method;
+      const available = Boolean(method.available) && tawkReady;
+      return {
+        ...method,
+        available,
+        workingHours: available
+          ? (method.workingHours || '24/7 - AI + Human agents')
+          : 'Currently unavailable',
+      };
+    });
+  }
+
   return CURATED_CONTACT_METHODS.map((method) =>
     method.type === 'chat'
       ? {
@@ -808,8 +820,10 @@ export const submitSupportTicket = async (
 ): Promise<SupportTicket & { synced: boolean }> => {
   if (__DEV__) console.log('[SupportAPI] Submitting support ticket:', data.subject);
 
+  const localId = makeLocalId('ticket');
   const remote = await trySupportRequest<SupportTicket>('/api/support/tickets', {
     method: 'POST',
+    headers: { 'X-Idempotency-Key': localId },
     body: JSON.stringify(data),
   });
   if (remote.kind === 'rejected') {
@@ -822,7 +836,7 @@ export const submitSupportTicket = async (
   const now = new Date().toISOString();
   const ticket: SupportTicket = {
     ...data,
-    id: makeLocalId('ticket'),
+    id: localId,
     status: 'open',
     createdAt: now,
     updatedAt: now,
@@ -847,10 +861,12 @@ export const submitFeedback = async (
 ): Promise<{ success: boolean; message: string; ticketId?: string; synced: boolean }> => {
   if (__DEV__) console.log('[SupportAPI] Submitting feedback:', feedback.category, feedback.rating);
 
+  const ticketId = makeLocalId('feedback');
   const remote = await trySupportRequest<{ success: boolean; message: string; ticketId?: string }>(
     '/api/support/feedback',
     {
       method: 'POST',
+      headers: { 'X-Idempotency-Key': ticketId },
       body: JSON.stringify(feedback),
     },
   );
@@ -865,7 +881,6 @@ export const submitFeedback = async (
   }
 
   const now = new Date().toISOString();
-  const ticketId = makeLocalId('feedback');
   await enqueuePendingSubmission({
     kind: 'feedback',
     id: ticketId,

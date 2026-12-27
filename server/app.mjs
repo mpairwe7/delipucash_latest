@@ -47,6 +47,7 @@ import transactionRoutes from './routes/transactionRoutes.mjs';
 import ledgerRoutes from './routes/ledgerRoutes.ts';
 import internalJobRoutes from './routes/internalJobRoutes.ts';
 import deviceAttestationRoutes from './routes/deviceAttestationRoutes.ts';
+import supportRoutes from './routes/supportRoutes.ts';
 import openapiRoutes from './routes/openapiRoutes.ts';
 import {
   resetPasswordRedirect,
@@ -185,6 +186,7 @@ export function createApp() {
   app.use('/api/ledger', ledgerRoutes);
   app.use('/api/internal/jobs', internalJobRoutes);
   app.use('/api/attestation', deviceAttestationRoutes);
+  app.use('/api/support', supportRoutes);
   app.use('/api/openapi.json', openapiRoutes);
 
   // Express 5 404 handler (avoids path-to-regexp v8 '/api/*' PathError)

@@ -7,6 +7,9 @@ import {
   httpUrlSchema,
   registerAppleSchema,
   jobPayloadSchema,
+  supportFaqRateSchema,
+  supportFeedbackCreateSchema,
+  supportTicketCreateSchema,
 } from './validation.ts';
 
 function toSchema(schema: z.ZodType): Record<string, unknown> {
@@ -170,6 +173,9 @@ export function buildOpenApiDocument() {
     VideoCreateRequest: toSchema(videoCreateSchema),
     AdCreateRequest: toSchema(adCreateSchema),
     R2PresignUploadRequest: toSchema(r2PresignUploadSchema),
+    SupportFaqRateRequest: toSchema(supportFaqRateSchema),
+    SupportTicketCreateRequest: toSchema(supportTicketCreateSchema),
+    SupportFeedbackCreateRequest: toSchema(supportFeedbackCreateSchema),
   };
 
   return {
@@ -474,6 +480,78 @@ export function buildOpenApiDocument() {
           summary: 'Admin-only update of reward bounds and exchange ratio',
           security: [{ bearerAuth: [] }],
           responses: { '200': { description: 'Updated' }, '403': errResponses['403'] },
+        },
+      },
+      '/api/support/faqs': {
+        get: {
+          tags: ['Support'],
+          summary: 'List curated FAQs merged with persisted helpfulness ratings',
+          responses: { '200': { description: 'FAQ items list' }, '400': errResponses['400'] },
+        },
+      },
+      '/api/support/faqs/search': {
+        get: {
+          tags: ['Support'],
+          summary: 'Search FAQs by query string',
+          responses: { '200': { description: 'Matching FAQ items list' }, '400': errResponses['400'] },
+        },
+      },
+      '/api/support/faqs/{id}/rate': {
+        post: {
+          tags: ['Support'],
+          summary: 'Increment helpful/notHelpful rating counter for a curated FAQ',
+          requestBody: { required: true, ...jsonRef('SupportFaqRateRequest') },
+          responses: { '200': { description: 'Updated rating totals' }, '400': errResponses['400'], '401': errResponses['401'], '403': errResponses['403'], '503': { description: 'Support storage initializing' } },
+        },
+      },
+      '/api/support/faq-categories': {
+        get: {
+          tags: ['Support'],
+          summary: 'List FAQ categories with item counts',
+          responses: { '200': { description: 'FAQ category counts' } },
+        },
+      },
+      '/api/support/contacts': {
+        get: {
+          tags: ['Support'],
+          summary: 'List support contact methods with Tawk availability flag',
+          responses: { '200': { description: 'Contact methods list' } },
+        },
+      },
+      '/api/support/quick-actions': {
+        get: {
+          tags: ['Support'],
+          summary: 'List support quick actions',
+          responses: { '200': { description: 'Quick actions list' } },
+        },
+      },
+      '/api/support/tutorials': {
+        get: {
+          tags: ['Support'],
+          summary: 'List support tutorials with optional category filter',
+          responses: { '200': { description: 'Tutorials list' }, '400': errResponses['400'] },
+        },
+      },
+      '/api/support/tickets': {
+        get: {
+          tags: ['Support'],
+          summary: 'List caller support tickets (latest 50)',
+          security: [{ bearerAuth: [] }],
+          responses: { '200': { description: 'Caller tickets list' }, '401': errResponses['401'] },
+        },
+        post: {
+          tags: ['Support'],
+          summary: 'Create support ticket (optional auth; supports actor-scoped X-Idempotency-Key)',
+          requestBody: { required: true, ...jsonRef('SupportTicketCreateRequest') },
+          responses: { '200': { description: 'Idempotent replay' }, '201': { description: 'Ticket created' }, '400': errResponses['400'], '401': errResponses['401'], '403': errResponses['403'], '503': { description: 'Support storage initializing' } },
+        },
+      },
+      '/api/support/feedback': {
+        post: {
+          tags: ['Support'],
+          summary: 'Submit app feedback (optional auth; supports actor-scoped X-Idempotency-Key)',
+          requestBody: { required: true, ...jsonRef('SupportFeedbackCreateRequest') },
+          responses: { '200': { description: 'Idempotent replay' }, '201': { description: 'Feedback saved' }, '400': errResponses['400'], '401': errResponses['401'], '403': errResponses['403'], '503': { description: 'Support storage initializing' } },
         },
       },
     },

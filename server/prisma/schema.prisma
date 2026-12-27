@@ -105,6 +105,8 @@ model AppUser {
 
   livestreams              Livestream[]
   ledgerAccounts           LedgerAccount[]
+  supportTickets           SupportTicket[]
+  supportFeedback          SupportFeedback[]
 
   @@index([deletedAt])
   @@index([expoPushToken])
@@ -1166,4 +1168,44 @@ model PayoutJob {
 
   @@unique([kind, targetId])
   @@index([status, scheduledFor])
+}
+
+model SupportFaqRating {
+  faqId      String   @id
+  helpful    Int      @default(0)
+  notHelpful Int      @default(0)
+  updatedAt  DateTime @updatedAt
+}
+
+model SupportTicket {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String?  @db.Uuid
+  idempotencyKey String?  @unique
+  subject        String
+  description    String
+  category       String
+  priority       String   @default("medium")
+  status         String   @default("open")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user AppUser? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model SupportFeedback {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String?  @db.Uuid
+  idempotencyKey String?  @unique
+  rating         Int
+  comment        String
+  category       String
+  createdAt      DateTime @default(now())
+
+  user AppUser? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([category, createdAt])
 }
