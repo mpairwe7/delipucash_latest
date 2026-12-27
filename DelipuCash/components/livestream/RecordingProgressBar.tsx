@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect } from 'react';
+import React, { memo, useCallback, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -33,6 +33,7 @@ export const RecordingProgressBar = memo<RecordingProgressBarProps>(({
   const reduceMotion = useReducedMotion();
   const progress = useSharedValue(0);
   const trackWidth = useSharedValue(0);
+  const startTimeRef = useRef<number | null>(null);
 
   const resolvedColor = color ?? colors.error;
 
@@ -40,25 +41,34 @@ export const RecordingProgressBar = memo<RecordingProgressBarProps>(({
     let intervalId: ReturnType<typeof setInterval> | undefined;
 
     if (isRecording) {
-      progress.value = 0;
-      if (reduceMotion) {
-        const startTime = Date.now();
-        const safeDuration = Math.max(maxDuration, 1);
-        intervalId = setInterval(() => {
-          const next = Math.min(1, (Date.now() - startTime) / safeDuration);
-          progress.value = next;
-          if (next >= 1 && intervalId) {
-            clearInterval(intervalId);
-            intervalId = undefined;
-          }
-        }, 250);
-      } else {
-        progress.value = withTiming(1, {
-          duration: maxDuration,
-          easing: Easing.linear,
-        });
+      if (startTimeRef.current === null) {
+        startTimeRef.current = Date.now();
+      }
+      const startTime = startTimeRef.current;
+      const safeDuration = Math.max(maxDuration, 1);
+      const elapsed = Math.max(0, Date.now() - startTime);
+      const initialProgress = Math.min(1, elapsed / safeDuration);
+      progress.value = initialProgress;
+
+      if (initialProgress < 1) {
+        if (reduceMotion) {
+          intervalId = setInterval(() => {
+            const next = Math.min(1, (Date.now() - startTime) / safeDuration);
+            progress.value = next;
+            if (next >= 1 && intervalId) {
+              clearInterval(intervalId);
+              intervalId = undefined;
+            }
+          }, 250);
+        } else {
+          progress.value = withTiming(1, {
+            duration: Math.max(0, safeDuration - elapsed),
+            easing: Easing.linear,
+          });
+        }
       }
     } else {
+      startTimeRef.current = null;
       cancelAnimation(progress);
       progress.value = 0;
     }
