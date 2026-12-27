@@ -7,11 +7,13 @@ import { EditProfileModal } from '@/components/profile/EditProfileModal';
 import { BottomControls } from '@/components/livestream/BottomControls';
 import { RedemptionModal } from '@/components/quiz/RedemptionModal';
 import { SupportSubmissionModal } from '@/components/support/SupportSubmissionModal';
+import { ContactCard } from '@/components/support/ContactCard';
 import VideoAdComponent from '@/components/ads/VideoAdComponent';
 import ApiTestScreen from '@/app/api-test';
 import appConfig from '@/app.json';
 import pkg from '@/package.json';
 import * as configHooks from '@/services/configHooks';
+import * as tawkConfig from '@/utils/tawkConfig';
 import type { Ad } from '@/types';
 import {
   LEGAL_URLS,
@@ -431,6 +433,34 @@ describe('components/support/SupportSubmissionModal backdrop dismiss', () => {
     );
     fireEvent.press(screen.getByTestId('support-modal-backdrop'));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('components/support/ContactCard live chat availability guard', () => {
+  it('does not navigate to /live-chat when contact.available is false even if Tawk is configured', () => {
+    const tawkSpy = jest.spyOn(tawkConfig, 'isTawkConfigured').mockReturnValue(true);
+    (router.push as jest.Mock).mockClear();
+
+    try {
+      renderWithProviders(
+        <ContactCard
+          contact={{
+            id: 'contact_4',
+            type: 'chat',
+            label: 'Live Chat',
+            value: 'in-app',
+            available: false,
+            workingHours: '24/7 maintenance',
+          }}
+        />,
+      );
+      const card = screen.getByRole('button', { name: /Live Chat/ });
+      expect(card.props.accessibilityHint).toBe('Live chat is currently unavailable');
+      fireEvent.press(card);
+      expect(router.push).not.toHaveBeenCalled();
+    } finally {
+      tawkSpy.mockRestore();
+    }
   });
 });
 

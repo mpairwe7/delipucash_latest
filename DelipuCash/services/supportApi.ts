@@ -499,16 +499,19 @@ async function trySupportRequest<T>(
   }
 
   const refreshedAuth = await silentRefresh();
-  const liveUserId = useAuthStore.getState().auth?.user?.id;
+  const liveAuth = useAuthStore.getState().auth;
+  if (!refreshedAuth?.token) {
+    if (liveAuth) {
+      return { kind: 'unavailable' };
+    }
+    return { kind: 'rejected', status: 401, message: 'Session expired. Please sign in again.' };
+  }
   if (
     expectedUserId &&
-    (liveUserId !== expectedUserId ||
-      (refreshedAuth?.user?.id && refreshedAuth.user.id !== expectedUserId))
+    (liveAuth?.user?.id !== expectedUserId ||
+      (refreshedAuth.user?.id && refreshedAuth.user.id !== expectedUserId))
   ) {
     return { kind: 'unavailable' };
-  }
-  if (!refreshedAuth?.token) {
-    return { kind: 'rejected', status: 401, message: 'Request failed (401)' };
   }
 
   const retryAttempt = await executeTimedSupportAttempt<T>(
@@ -797,10 +800,15 @@ export const searchFAQs = async (query: string): Promise<FAQItem[]> => {
 export const rateFAQ = async (
   faqId: string,
   helpful: boolean,
-): Promise<{ success: boolean; message: string }> => {
+): Promise<{ success: boolean; message: string; helpful?: number; notHelpful?: number }> => {
   if (__DEV__) console.log('[SupportAPI] Rating FAQ:', faqId, helpful ? 'helpful' : 'not helpful');
 
-  const remote = await trySupportRequest<{ success: boolean; message: string }>(
+  const remote = await trySupportRequest<{
+    success: boolean;
+    message: string;
+    helpful?: number;
+    notHelpful?: number;
+  }>(
     `/api/support/faqs/${encodeURIComponent(faqId)}/rate`,
     {
       method: 'POST',

@@ -177,11 +177,8 @@ export const ContactCard = memo<ContactCardProps>(
           break;
         }
         case 'chat':
-          // FIX: Only navigate to live chat if Tawk.to is properly configured.
-          // When env vars are missing (e.g. EAS build without secrets), show
-          // a toast instead of navigating to a screen that will always fail.
-          if (isTawkConfigured()) {
-            router.push('/live-chat' as any);
+          if (contact.available && isTawkConfigured()) {
+            router.push('/live-chat');
           } else {
             showToast({
               message: 'Live chat is currently unavailable. Try WhatsApp instead.',
@@ -223,9 +220,8 @@ export const ContactCard = memo<ContactCardProps>(
 
     const Icon = getContactIcon(contact.type);
 
-    const isAvailable =
-      contact.available ||
-      contact.workingHours?.toLowerCase().includes('24/7');
+    const effectiveAvailable =
+      contact.type === 'chat' ? contact.available && isTawkConfigured() : contact.available;
 
     return (
       <Animated.View
@@ -237,7 +233,7 @@ export const ContactCard = memo<ContactCardProps>(
           style={[
             styles.container,
             animatedStyle,
-            contact.available && styles.containerAvailable,
+            effectiveAvailable && styles.containerAvailable,
           ]}
           onPress={handlePress}
           onPressIn={handlePressIn}
@@ -247,20 +243,22 @@ export const ContactCard = memo<ContactCardProps>(
           accessibilityLabel={`${contact.label}, ${contact.value}${contact.workingHours ? `, ${contact.workingHours}` : ''}`}
           accessibilityHint={
             contact.type === 'chat'
-              ? 'Double tap to open live chat'
+              ? effectiveAvailable
+                ? 'Double tap to open live chat'
+                : 'Live chat is currently unavailable'
               : `Double tap to contact via ${contact.type}. Long press to copy.`
           }
         >
           <View
             style={[
               styles.iconContainer,
-              contact.available && styles.iconContainerAvailable,
+              effectiveAvailable && styles.iconContainerAvailable,
             ]}
           >
             <Icon
               size={ICON_SIZE.md}
               color={
-                contact.available ? colors.primary : colors.textSecondary
+                effectiveAvailable ? colors.primary : colors.textSecondary
               }
             />
           </View>
@@ -268,7 +266,7 @@ export const ContactCard = memo<ContactCardProps>(
           <View style={styles.contentContainer}>
             <View style={styles.titleRow}>
               <ThemedText style={styles.title}>{contact.label}</ThemedText>
-              {contact.available && (
+              {effectiveAvailable && (
                 <View style={styles.primaryBadge}>
                   <ThemedText style={styles.primaryBadgeText}>
                     Available
@@ -285,7 +283,7 @@ export const ContactCard = memo<ContactCardProps>(
                   style={[
                     styles.availabilityDot,
                     {
-                      backgroundColor: isAvailable
+                      backgroundColor: effectiveAvailable
                         ? colors.success
                         : colors.warning,
                     },

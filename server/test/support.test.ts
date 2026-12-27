@@ -220,6 +220,9 @@ let authHeader: Record<string, string> = {};
 let otherAuthHeader: Record<string, string> = {};
 const prevTawkProperty = process.env.TAWK_PROPERTY_ID;
 const prevTawkWidget = process.env.TAWK_WIDGET_ID;
+const prevExpoTawkProperty = process.env.EXPO_PUBLIC_TAWK_PROPERTY_ID;
+const prevExpoTawkWidget = process.env.EXPO_PUBLIC_TAWK_WIDGET_ID;
+const prevSupportEmail = process.env.SUPPORT_EMAIL;
 
 before(async () => {
   const app = createApp();
@@ -239,6 +242,12 @@ after(async () => {
   else process.env.TAWK_PROPERTY_ID = prevTawkProperty;
   if (prevTawkWidget === undefined) delete process.env.TAWK_WIDGET_ID;
   else process.env.TAWK_WIDGET_ID = prevTawkWidget;
+  if (prevExpoTawkProperty === undefined) delete process.env.EXPO_PUBLIC_TAWK_PROPERTY_ID;
+  else process.env.EXPO_PUBLIC_TAWK_PROPERTY_ID = prevExpoTawkProperty;
+  if (prevExpoTawkWidget === undefined) delete process.env.EXPO_PUBLIC_TAWK_WIDGET_ID;
+  else process.env.EXPO_PUBLIC_TAWK_WIDGET_ID = prevExpoTawkWidget;
+  if (prevSupportEmail === undefined) delete process.env.SUPPORT_EMAIL;
+  else process.env.SUPPORT_EMAIL = prevSupportEmail;
   if (server) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -253,6 +262,9 @@ beforeEach(() => {
   feedbackRaceOnce = false;
   delete process.env.TAWK_PROPERTY_ID;
   delete process.env.TAWK_WIDGET_ID;
+  delete process.env.EXPO_PUBLIC_TAWK_PROPERTY_ID;
+  delete process.env.EXPO_PUBLIC_TAWK_WIDGET_ID;
+  delete process.env.SUPPORT_EMAIL;
 });
 
 test('GET /api/support/faqs lists, filters, merges ratings, validates category, and degrades on P2021', async () => {
@@ -603,4 +615,83 @@ test('POST /api/support/feedback handles auth/anon, idempotency, race recovery, 
     body: JSON.stringify({ rating: 4, comment: 'Retry later', category: 'app' }),
   });
   assert.equal(missingTableRes.status, 503);
+});
+
+test('GET /api/support/contacts and /faqs honor EXPO_PUBLIC_TAWK fallback, default sentinel, and SUPPORT_EMAIL', async () => {
+  process.env.TAWK_PROPERTY_ID = '   ';
+  process.env.EXPO_PUBLIC_TAWK_PROPERTY_ID = 'expo_prop';
+  process.env.EXPO_PUBLIC_TAWK_WIDGET_ID = 'expo_wid';
+  process.env.SUPPORT_EMAIL = 'helpdesk@example.com';
+
+  const contactsRes = await fetch(`${baseUrl}/api/support/contacts`);
+  assert.equal(contactsRes.status, 200);
+  const contacts = (await contactsRes.json()) as {
+    data: Array<{ type: string; value: string; available: boolean }>;
+  };
+  assert.equal(contacts.data.find((c) => c.type === 'chat')?.available, true);
+  assert.equal(contacts.data.find((c) => c.type === 'email')?.value, 'helpdesk@example.com');
+
+  const faqsRes = await fetch(`${baseUrl}/api/support/faqs`);
+  const faqs = (await faqsRes.json()) as { data: Array<{ id: string; answer: string }> };
+  assert.ok(faqs.data.find((f) => f.id === 'faq_9')?.answer.includes('helpdesk@example.com'));
+
+  const searchCustomRes = await fetch(`${baseUrl}/api/support/faqs/search?q=helpdesk@example.com`);
+  const searchCustom = (await searchCustomRes.json()) as { data: Array<{ id: string }> };
+  assert.ok(searchCustom.data.some((f) => f.id === 'faq_9'));
+
+  const searchOldRes = await fetch(`${baseUrl}/api/support/faqs/search?q=mpairwelauben75@gmail.com`);
+  const searchOld = (await searchOldRes.json()) as { data: Array<{ id: string }> };
+  assert.equal(searchOld.data.some((f) => f.id === 'faq_9'), false);
+
+  simulateMissingTable = true;
+  const fallbackSearchRes = await fetch(`${baseUrl}/api/support/faqs/search?q=helpdesk@example.com`);
+  const fallbackSearch = (await fallbackSearchRes.json()) as { data: Array<{ id: string; answer: string }> };
+  assert.ok(fallbackSearch.data.find((f) => f.id === 'faq_9')?.answer.includes('helpdesk@example.com'));
+
+  process.env.TAWK_PROPERTY_ID = 'own_prop_only';
+  const mixedEnvRes = await fetch(`${baseUrl}/api/support/contacts`);
+  const mixedEnv = (await mixedEnvRes.json()) as { data: Array<{ type: string; available: boolean }> };
+  assert.equal(mixedEnv.data.find((c) => c.type === 'chat')?.available, false);
+  delete process.env.TAWK_PROPERTY_ID;
+
+  process.env.EXPO_PUBLIC_TAWK_WIDGET_ID = 'default';
+  const defaultSentinelRes = await fetch(`${baseUrl}/api/support/contacts`);
+  const sentinelContacts = (await defaultSentinelRes.json()) as {
+    data: Array<{ type: string; available: boolean }>;
+  };
+  assert.equal(sentinelContacts.data.find((c) => c.type === 'chat')?.available, false);
+});
+
+test('anonymous X-Idempotency-Key is isolated across client IPs', async () => {
+  const ip1Res = await fetch(`${baseUrl}/api/support/tickets`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Forwarded-For': '198.51.100.1',
+      'X-Idempotency-Key': 'anon-shared-key',
+    },
+    body: JSON.stringify({
+      subject: 'First IP',
+      description: 'Submitted from IP 1',
+      category: 'general',
+    }),
+  });
+  const ip2Res = await fetch(`${baseUrl}/api/support/tickets`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Forwarded-For': '198.51.100.2',
+      'X-Idempotency-Key': 'anon-shared-key',
+    },
+    body: JSON.stringify({
+      subject: 'Second IP',
+      description: 'Submitted from IP 2',
+      category: 'general',
+    }),
+  });
+  assert.equal(ip1Res.status, 201);
+  assert.equal(ip2Res.status, 201);
+  const t1 = (await ip1Res.json()) as { data: { id: string } };
+  const t2 = (await ip2Res.json()) as { data: { id: string } };
+  assert.notEqual(t1.data.id, t2.data.id);
 });

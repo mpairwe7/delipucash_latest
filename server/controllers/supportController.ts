@@ -328,7 +328,22 @@ function serializeTicket(row: SupportTicketRow) {
   };
 }
 
-async function mergePersistedFaqRatings(items: readonly FAQItem[]): Promise<FAQItem[]> {
+function getSupportEmail(): string {
+  return (process.env.SUPPORT_EMAIL ?? '').trim() || SUPPORT_EMAIL;
+}
+
+function resolveFaqItem(faq: FAQItem, supportEmail: string): FAQItem {
+  if (faq.id !== 'faq_9') return { ...faq };
+  return {
+    ...faq,
+    answer: `You can reach our support team via: 1) In-app chat (when available), 2) Email at ${supportEmail}, 3) WhatsApp at +256773336896, 4) Phone at +256773336896 (9am-6pm EAT). Average response time is under 2 hours.`,
+  };
+}
+
+async function mergePersistedFaqRatings(
+  items: readonly FAQItem[],
+  supportEmail: string = getSupportEmail(),
+): Promise<FAQItem[]> {
   if (items.length === 0) return [];
   let rows: SupportFaqRatingRow[];
   try {
@@ -339,19 +354,20 @@ async function mergePersistedFaqRatings(items: readonly FAQItem[]): Promise<FAQI
   } catch (err) {
     if (getPrismaErrorCode(err) === 'P2021') {
       logger.warn('support_faq_rating_table_missing');
-      return items.map((faq) => ({ ...faq }));
+      return items.map((faq) => resolveFaqItem(faq, supportEmail));
     }
     throw err;
   }
 
   const deltaById = new Map<string, SupportFaqRatingRow>(rows.map((row) => [row.faqId, row]));
   return items.map((faq) => {
+    const resolved = resolveFaqItem(faq, supportEmail);
     const delta = deltaById.get(faq.id);
-    if (!delta) return { ...faq };
+    if (!delta) return resolved;
     return {
-      ...faq,
-      helpful: faq.helpful + delta.helpful,
-      notHelpful: faq.notHelpful + delta.notHelpful,
+      ...resolved,
+      helpful: resolved.helpful + delta.helpful,
+      notHelpful: resolved.notHelpful + delta.notHelpful,
     };
   });
 }
@@ -396,16 +412,18 @@ export const searchFaqs: RequestHandler = async (req, res) => {
     return;
   }
 
+  const supportEmail = getSupportEmail();
+  const resolvedFaqs = CURATED_FAQS.map((faq) => resolveFaqItem(faq, supportEmail));
   const lower = query.toLowerCase();
   const matches = lower
-    ? CURATED_FAQS.filter(
+    ? resolvedFaqs.filter(
         (faq) =>
           faq.question.toLowerCase().includes(lower) ||
           faq.answer.toLowerCase().includes(lower),
       )
-    : CURATED_FAQS;
+    : resolvedFaqs;
 
-  const data = await mergePersistedFaqRatings(matches);
+  const data = await mergePersistedFaqRatings(matches, supportEmail);
   res.json({ success: true, data });
 };
 
@@ -419,15 +437,22 @@ export const getFaqCategories: RequestHandler = (_req, res) => {
 };
 
 export const getContacts: RequestHandler = (_req, res) => {
-  const tawkPropertyId = (process.env.TAWK_PROPERTY_ID ?? '').trim();
-  const tawkWidgetId = (process.env.TAWK_WIDGET_ID ?? '').trim();
+  const ownPropertyId = (process.env.TAWK_PROPERTY_ID ?? '').trim();
+  const ownWidgetId = (process.env.TAWK_WIDGET_ID ?? '').trim();
+  const useOwnPair = Boolean(ownPropertyId || ownWidgetId);
+  const tawkPropertyId = useOwnPair
+    ? ownPropertyId
+    : (process.env.EXPO_PUBLIC_TAWK_PROPERTY_ID ?? '').trim();
+  const tawkWidgetId = useOwnPair
+    ? ownWidgetId
+    : (process.env.EXPO_PUBLIC_TAWK_WIDGET_ID ?? '').trim();
   const chatAvailable = Boolean(tawkPropertyId && tawkWidgetId && tawkWidgetId !== 'default');
   const data: ContactMethod[] = [
     {
       id: 'contact_1',
       type: 'email',
       label: 'Email Support',
-      value: SUPPORT_EMAIL,
+      value: getSupportEmail(),
       available: true,
       workingHours: '24/7 - Response within 2 hours',
     },

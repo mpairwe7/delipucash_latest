@@ -161,13 +161,11 @@ const applyRating = (faqs: FAQItem[] | undefined, { faqId, helpful }: RateFAQPar
  * Rate an FAQ as helpful / not helpful.
  *
  * Optimistically increments the visible counter in the FAQ list cache and
- * every cached search result, rolling back on error. No onSettled
- * invalidation: the current backend acknowledges but doesn't persist
- * ratings, so a refetch would wipe the increment — add
- * `invalidateQueries(supportQueryKeys.faqs())` once it does.
+ * every cached search result, reconciles authoritative server totals when
+ * returned, and rolls back on error.
  */
 export function useRateFAQ(): UseMutationResult<
-  { success: boolean; message: string },
+  { success: boolean; message: string; helpful?: number; notHelpful?: number },
   Error,
   RateFAQParams,
   RateFAQContext
@@ -178,11 +176,9 @@ export function useRateFAQ(): UseMutationResult<
     mutationKey: ['support', 'rateFAQ'],
     mutationFn: ({ faqId, helpful }) => rateFAQ(faqId, helpful),
     onMutate: async (params) => {
-      // Cancel in-flight FAQ fetches so they don't overwrite the optimistic bump
       await queryClient.cancelQueries({ queryKey: supportQueryKeys.faqs() });
       await queryClient.cancelQueries({ queryKey: supportQueryKeys.faqSearches() });
 
-      // Snapshot every FAQ-bearing cache (list + all search terms) for rollback
       const previousFaqs = [
         ...queryClient.getQueriesData<FAQItem[]>({ queryKey: supportQueryKeys.faqs() }),
         ...queryClient.getQueriesData<FAQItem[]>({ queryKey: supportQueryKeys.faqSearches() }),
@@ -198,6 +194,29 @@ export function useRateFAQ(): UseMutationResult<
       );
 
       return { previousFaqs };
+    },
+    onSuccess: (data, { faqId }) => {
+      const { helpful, notHelpful } = data;
+      if (
+        typeof helpful !== 'number' ||
+        !Number.isFinite(helpful) ||
+        typeof notHelpful !== 'number' ||
+        !Number.isFinite(notHelpful)
+      ) {
+        return;
+      }
+      const applyServerTotals = (faqs: FAQItem[] | undefined) =>
+        faqs?.map((faq) =>
+          faq.id === faqId ? { ...faq, helpful, notHelpful } : faq,
+        );
+      queryClient.setQueriesData<FAQItem[]>(
+        { queryKey: supportQueryKeys.faqs() },
+        applyServerTotals,
+      );
+      queryClient.setQueriesData<FAQItem[]>(
+        { queryKey: supportQueryKeys.faqSearches() },
+        applyServerTotals,
+      );
     },
     onError: (_err, _params, context) => {
       context?.previousFaqs.forEach(([queryKey, data]) => {

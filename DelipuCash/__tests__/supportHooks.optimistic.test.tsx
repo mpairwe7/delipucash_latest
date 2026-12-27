@@ -1,14 +1,3 @@
-/**
- * Tests for the new support hooks (services/supportHooks.ts):
- *
- * - useRateFAQ applies the helpful/notHelpful bump optimistically (before the
- *   request resolves) to BOTH the FAQ list cache and every cached search
- *   result, keeps it on success (no invalidation — the backend doesn't
- *   persist ratings yet), and rolls every cache back on failure.
- * - useSearchFAQs stays idle until the term is meaningful (> 2 chars) and
- *   fetches with the normalized (trimmed/lowercased) term so equivalent
- *   spellings share one cache entry.
- */
 import { renderHook, act, waitFor } from '@testing-library/react-native';
 import { createProvidersWrapper, createTestQueryClient } from '@/test-utils';
 import {
@@ -80,6 +69,34 @@ describe('useRateFAQ', () => {
     // No invalidation-triggered reset — the bump survives settlement
     expect(faqsIn(queryClient)[0].helpful).toBe(11);
     expect(rateSpy).toHaveBeenCalledWith('faq_1', true);
+  });
+
+  it('reconciles authoritative server totals into list and search caches on success', async () => {
+    rateSpy = jest.spyOn(supportApi, 'rateFAQ').mockResolvedValue({
+      success: true,
+      message: 'Thanks!',
+      helpful: 25,
+      notHelpful: 4,
+    });
+
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData(supportQueryKeys.faqs(), [faq('faq_1', 10, 2)]);
+    queryClient.setQueryData(supportQueryKeys.faqSearch('payment'), [faq('faq_1', 10, 2)]);
+
+    const { result } = renderHook(() => useRateFAQ(), {
+      wrapper: createProvidersWrapper(queryClient),
+    });
+
+    await act(async () => {
+      result.current.mutate({ faqId: 'faq_1', helpful: true });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(faqsIn(queryClient)[0].helpful).toBe(25);
+    expect(faqsIn(queryClient)[0].notHelpful).toBe(4);
+    expect(searchIn(queryClient, 'payment')[0].helpful).toBe(25);
+    expect(searchIn(queryClient, 'payment')[0].notHelpful).toBe(4);
   });
 
   it('rolls back every cache when the request fails', async () => {

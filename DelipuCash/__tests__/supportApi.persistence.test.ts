@@ -12,6 +12,7 @@ import {
 } from '@/services/supportApi';
 import { useAuthStore } from '@/utils/auth/store';
 import * as tawkConfig from '@/utils/tawkConfig';
+import * as tokenRefresh from '@/services/tokenRefresh';
 
 describe('services/supportApi persistence and API-first fallback', () => {
   const originalFetch = global.fetch;
@@ -498,6 +499,216 @@ describe('services/supportApi persistence and API-first fallback', () => {
       expect(await getPendingSupportSubmissions()).toHaveLength(1);
     } finally {
       jest.useRealTimers();
+    }
+  });
+
+  it('retries once after 401 when silentRefresh returns a new token for the same user', async () => {
+    const refreshSpy = jest.spyOn(tokenRefresh, 'silentRefresh').mockResolvedValue({
+      token: 'jwt-refreshed',
+      refreshToken: 'rt-1',
+      user: { id: 'u1' },
+    } as NonNullable<Awaited<ReturnType<typeof tokenRefresh.silentRefresh>>>);
+
+    const fetchMock = jest.fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ message: 'Token expired' }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, message: 'Saved', ticketId: 'fb-refreshed' }),
+      });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const result = await submitFeedback({
+        rating: 5,
+        category: 'app',
+        comment: 'Refreshed cleanly',
+        userId: 'u1',
+      });
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect((fetchMock.mock.calls[1][1].headers as Headers).get('Authorization')).toBe('Bearer jwt-refreshed');
+      expect(result).toEqual({
+        success: true,
+        message: 'Saved',
+        ticketId: 'fb-refreshed',
+        synced: true,
+      });
+      expect(await getPendingSupportSubmissions()).toHaveLength(0);
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  it('queues locally on transient silentRefresh failure when auth is preserved', async () => {
+    const refreshSpy = jest.spyOn(tokenRefresh, 'silentRefresh').mockResolvedValue(null);
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ message: 'Token expired' }),
+    }) as unknown as typeof fetch;
+
+    try {
+      const result = await submitFeedback({
+        rating: 4,
+        category: 'feature',
+        comment: 'Refresh network blip',
+        userId: 'u1',
+      });
+      expect(result.synced).toBe(false);
+      expect(await getPendingSupportSubmissions()).toHaveLength(1);
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  it('throws 401 without queueing when silentRefresh clears auth', async () => {
+    const baseAuth = useAuthStore.getState();
+    let currentAuth: ReturnType<typeof useAuthStore.getState>['auth'] = {
+      token: 'jwt-test-token',
+      user: { id: 'u1' },
+    } as NonNullable<ReturnType<typeof useAuthStore.getState>['auth']>;
+    jest.spyOn(useAuthStore, 'getState').mockImplementation(() => ({
+      ...baseAuth,
+      isReady: true,
+      auth: currentAuth,
+    }));
+    const refreshSpy = jest.spyOn(tokenRefresh, 'silentRefresh').mockImplementation(async () => {
+      currentAuth = null;
+      return null;
+    });
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ message: 'Token expired' }),
+    }) as unknown as typeof fetch;
+
+    try {
+      await expect(
+        submitFeedback({
+          rating: 3,
+          category: 'bug',
+          comment: 'Revoked session',
+          userId: 'u1',
+        }),
+      ).rejects.toThrow('Session expired. Please sign in again.');
+      expect(await getPendingSupportSubmissions()).toHaveLength(0);
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  it('queues locally on HTTP 503 and halts flushPendingSupportSubmissions', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ message: 'Support storage initializing; please retry' }),
+    }) as unknown as typeof fetch;
+
+    const first = await submitFeedback({
+      rating: 5,
+      category: 'app',
+      comment: 'During migration',
+      userId: 'u1',
+    });
+    const second = await submitFeedback({
+      rating: 4,
+      category: 'feature',
+      comment: 'Second queued item',
+      userId: 'u1',
+    });
+    expect(first.synced).toBe(false);
+    expect(second.synced).toBe(false);
+
+    const flushFetch = jest.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({ message: 'Support storage initializing; please retry' }),
+    });
+    global.fetch = flushFetch as unknown as typeof fetch;
+
+    const result = await flushPendingSupportSubmissions();
+    expect(result).toEqual({ synced: 0, dropped: 0, remaining: 2 });
+    expect(flushFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues locally without retrying under u2 token when silentRefresh switches account', async () => {
+    const refreshSpy = jest.spyOn(tokenRefresh, 'silentRefresh').mockResolvedValue({
+      token: 'jwt-u2',
+      refreshToken: 'rt-2',
+      user: { id: 'u2' },
+    } as NonNullable<Awaited<ReturnType<typeof tokenRefresh.silentRefresh>>>);
+    const fetchMock = jest.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ message: 'Token expired' }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    try {
+      const result = await submitFeedback({
+        rating: 5,
+        category: 'app',
+        comment: 'Must stay under u1',
+        userId: 'u1',
+      });
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(result.synced).toBe(false);
+      const pending = await getPendingSupportSubmissions();
+      expect(pending).toHaveLength(1);
+      expect(pending[0].payload.userId).toBe('u1');
+    } finally {
+      refreshSpy.mockRestore();
+    }
+  });
+
+  it('retains queued entry during flush when silentRefresh clears a revoked session', async () => {
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 404,
+      json: async () => ({}),
+    }) as unknown as typeof fetch;
+
+    await submitFeedback({
+      rating: 4,
+      category: 'bug',
+      comment: 'Survives revoked flush',
+      userId: 'u1',
+    });
+
+    const baseAuth = useAuthStore.getState();
+    let currentAuth: ReturnType<typeof useAuthStore.getState>['auth'] = {
+      token: 'jwt-u1',
+      user: { id: 'u1' },
+    } as NonNullable<ReturnType<typeof useAuthStore.getState>['auth']>;
+    jest.spyOn(useAuthStore, 'getState').mockImplementation(() => ({
+      ...baseAuth,
+      isReady: true,
+      auth: currentAuth,
+    }));
+    const refreshSpy = jest.spyOn(tokenRefresh, 'silentRefresh').mockImplementation(async () => {
+      currentAuth = null;
+      return null;
+    });
+    const flushFetch = jest.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 401,
+      json: async () => ({ message: 'Token expired' }),
+    });
+    global.fetch = flushFetch as unknown as typeof fetch;
+
+    try {
+      const result = await flushPendingSupportSubmissions();
+      expect(result).toEqual({ synced: 0, dropped: 0, remaining: 1 });
+      expect(flushFetch).toHaveBeenCalledTimes(1);
+      expect(await getPendingSupportSubmissions()).toHaveLength(1);
+    } finally {
+      refreshSpy.mockRestore();
     }
   });
 });
