@@ -559,36 +559,68 @@ export async function getPresignedUploadUrl(
   mimeType: string,
   userId: string,
   type: 'video' | 'thumbnail' = 'video',
-  fileSize?: number
+  fileSize?: number,
+  signal?: AbortSignal
 ): Promise<ApiResponse<PresignedUploadResult>> {
+  if (signal?.aborted) {
+    return {
+      success: false,
+      data: {} as PresignedUploadResult,
+      error: 'Upload was cancelled',
+    };
+  }
   try {
-    const response = await fetch(`${API_BASE_URL}/api/r2/presign/upload`, {
-      method: 'POST',
-      headers: authHeaders(),
-      body: JSON.stringify({
-        fileName,
-        mimeType,
-        userId,
-        type,
-        fileSize,
-      }),
-    });
-    
-    const data = await response.json();
-    
+    const doRequest = () =>
+      fetch(`${API_BASE_URL}/api/r2/presign/upload`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          fileName,
+          mimeType,
+          userId,
+          type,
+          fileSize,
+        }),
+        signal,
+      });
+
+    let response = await doRequest();
+    if (isTokenExpiredResponse(response.status)) {
+      const refreshed = await silentRefresh();
+      if (signal?.aborted) {
+        return {
+          success: false,
+          data: {} as PresignedUploadResult,
+          error: 'Upload was cancelled',
+        };
+      }
+      if (refreshed) {
+        response = await doRequest();
+      }
+    }
+
+    const data = await safeParseJSON(response);
+
     if (!response.ok) {
       return {
         success: false,
         data: data as PresignedUploadResult,
-        error: data.message,
+        error: data.message || data.error || 'Failed to get upload URL',
       };
     }
-    
+
     return {
       success: true,
       data: data as PresignedUploadResult,
     };
   } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      return {
+        success: false,
+        data: {} as PresignedUploadResult,
+        error: 'Upload was cancelled',
+      };
+    }
     return {
       success: false,
       data: {} as PresignedUploadResult,
@@ -704,14 +736,22 @@ async function uploadFileWithFreshPresign(
   mimeType: string,
   userId: string,
   type: 'video' | 'thumbnail',
-  options: UploadOptions = {}
+  options: UploadOptions = {},
+  fileSize?: number
 ): Promise<{ key: string; publicUrl: string }> {
   let lastError = new Error('Upload failed');
 
   for (let attempt = 1; attempt <= UPLOAD_MAX_ATTEMPTS; attempt++) {
     if (options.signal?.aborted) throw new Error('Upload was cancelled');
     try {
-      const presignResult = await getPresignedUploadUrl(fileName, mimeType, userId, type);
+      const presignResult = await getPresignedUploadUrl(
+        fileName,
+        mimeType,
+        userId,
+        type,
+        fileSize,
+        options.signal
+      );
       if (!presignResult.success) {
         throw new Error(presignResult.error || 'Failed to get upload URL');
       }
@@ -1118,6 +1158,56 @@ export interface AdMediaUploadResult {
   mimeType: string;
   type: 'image' | 'video';
   etag?: string;
+}
+
+/**
+ * Upload an ad video directly to R2 via presigned URL without creating a Video DB record.
+ */
+export async function uploadAdVideoViaPresignedUrl(
+  mediaUri: string,
+  userId: string,
+  metadata: {
+    fileName?: string;
+    mimeType?: string;
+    size?: number;
+  } = {},
+  options: UploadOptions = {}
+): Promise<ApiResponse<AdMediaUploadResult>> {
+  try {
+    const fileName = metadata.fileName || mediaUri.split('/').pop() || 'ad-video.mp4';
+    const mimeType = metadata.mimeType || 'video/mp4';
+
+    const { key, publicUrl } = await uploadFileWithFreshPresign(
+      mediaUri,
+      fileName,
+      mimeType,
+      userId,
+      'video',
+      options,
+      metadata.size
+    );
+
+    options.onComplete?.();
+
+    return {
+      success: true,
+      data: {
+        url: publicUrl,
+        key,
+        size: metadata.size ?? 0,
+        mimeType,
+        type: 'video',
+      },
+    };
+  } catch (error) {
+    const err = error instanceof Error ? error : new Error('Video upload failed');
+    options.onError?.(err);
+    return {
+      success: false,
+      data: {} as AdMediaUploadResult,
+      error: err.message,
+    };
+  }
 }
 
 /**

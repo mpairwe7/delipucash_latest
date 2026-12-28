@@ -113,3 +113,24 @@ test('getAllAds filters to active + approved + in-window', async () => {
   assert.equal(whereCaptured.status, 'approved');
   assert.equal(Array.isArray(whereCaptured.AND), true);
 });
+
+test('getAllAds clamps limit/offset and rejects invalid type or placement', async () => {
+  let argsCaptured;
+  prismaMock.ad.findMany = mock.fn(async (args) => { argsCaptured = args; return []; });
+
+  const badType = makeRes();
+  await getAllAds({ query: { type: 'video' } }, badType, () => {});
+  assert.equal(badType.statusCode, 400);
+
+  const badPlacement = makeRes();
+  await getAllAds({ query: { placement: 'mars' } }, badPlacement, () => {});
+  assert.equal(badPlacement.statusCode, 400);
+
+  const clamped = makeRes();
+  await getAllAds({ query: { limit: '999', offset: '-10' } }, clamped, () => {});
+  assert.equal(clamped.statusCode, 200);
+  assert.equal(argsCaptured.take, 100);
+  assert.equal(argsCaptured.skip, 0);
+  assert.equal(clamped.body.pagination.limit, 100);
+  assert.equal(clamped.body.pagination.offset, 0);
+});

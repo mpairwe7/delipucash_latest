@@ -18,8 +18,8 @@ import { useQuery, useMutation, useQueryClient, UseQueryResult } from '@tanstack
 import { useCallback, useEffect, useRef } from 'react';
 import { Platform, AppState, AppStateStatus } from 'react-native';
 import type { Ad } from '../types';
-import type { AdType } from '../store/AdStore';
-import { adApi, type AdFilters, type CreateAdPayload, type UpdateAdPayload } from './adApi';
+import { adApi, type AdFilters, type AdType, type CreateAdPayload, type UpdateAdPayload } from './adApi';
+import { AdFrequencyManager } from './adFrequencyManager';
 import { useAuthStore } from '../utils/auth/store';
 
 // Import UI store for client-side interactions (NOT for caching server data)
@@ -217,12 +217,14 @@ export function useRandomAd(
   });
 }
 
-/**
- * Consolidated ad data for a screen — fetches feed, banner, and featured
- * ads in a single query to avoid 3 parallel requests on mount.
- */
 export interface ScreenAdsData {
   feedAds: Ad[];
+  bannerAds: Ad[];
+  featuredAds: Ad[];
+}
+
+interface ScreenAdsPool {
+  placementAds: Ad[];
   bannerAds: Ad[];
   featuredAds: Ad[];
 }
@@ -232,42 +234,62 @@ export function useScreenAds(
   options?: { feedLimit?: number; bannerLimit?: number; featuredLimit?: number; enabled?: boolean }
 ): UseQueryResult<ScreenAdsData, Error> {
   const { feedLimit = 5, bannerLimit = 3, featuredLimit = 2, enabled = true } = options ?? {};
+  const blockedAdvertisers = useAdUIStore(useShallow((s) => s.preferences.blockedAdvertisers));
+  const dismissedAdIds = useAdUIStore(useShallow((s) => s.dismissedAdIds));
 
-  return useQuery({
-    queryKey: [...adQueryKeys.all, 'screen', placement, feedLimit, bannerLimit, featuredLimit],
-    queryFn: async (): Promise<ScreenAdsData> => {
-      const [feedAds, bannerAds, featuredAds] = await Promise.all([
-        adApi.fetchAdsForPlacement(placement, feedLimit).catch(() => []),
-        adApi.fetchBannerAds(bannerLimit).catch(() => []),
-        adApi.fetchFeaturedAds(featuredLimit).catch(() => []),
+  const filterEligible = useCallback(
+    (ads: Ad[]): Ad[] =>
+      ads.filter(
+        (ad) =>
+          !blockedAdvertisers.includes(ad.userId) &&
+          !dismissedAdIds.includes(ad.id) &&
+          !AdFrequencyManager.isAdvertiserBlocked(ad.userId) &&
+          !AdFrequencyManager.isDismissedOrReported(ad.id)
+      ),
+    [blockedAdvertisers, dismissedAdIds]
+  );
+
+  const selectScreenAds = useCallback(
+    (pool: ScreenAdsPool): ScreenAdsData => ({
+      feedAds: filterEligible(pool.placementAds).slice(0, feedLimit),
+      bannerAds: filterEligible(pool.bannerAds).slice(0, bannerLimit),
+      featuredAds: filterEligible(pool.featuredAds).slice(0, featuredLimit),
+    }),
+    [filterEligible, feedLimit, bannerLimit, featuredLimit]
+  );
+
+  const fetchFeedLimit = Math.max(feedLimit * 3, 20);
+  const fetchBannerLimit = Math.max(bannerLimit * 3, 15);
+  const fetchFeaturedLimit = Math.max(featuredLimit * 3, 15);
+
+  return useQuery<ScreenAdsPool, Error, ScreenAdsData>({
+    queryKey: [...adQueryKeys.lists(), 'screenPool', placement, fetchFeedLimit, fetchBannerLimit, fetchFeaturedLimit],
+    queryFn: async (): Promise<ScreenAdsPool> => {
+      const [placementRes, bannerAds, featuredAds] = await Promise.all([
+        adApi.fetchAds({ placement, limit: fetchFeedLimit }),
+        adApi.fetchBannerAds(fetchBannerLimit),
+        adApi.fetchFeaturedAds(fetchFeaturedLimit),
       ]);
-      const result = {
-        feedAds: feedAds ?? [],
-        bannerAds: bannerAds ?? [],
-        featuredAds: featuredAds ?? [],
+      return {
+        placementAds: placementRes.data?.all ?? placementRes.data?.ads ?? [],
+        bannerAds,
+        featuredAds,
       };
-      if (__DEV__) {
-        console.log(`[useScreenAds] ${placement}: feed=${result.feedAds.length}, banner=${result.bannerAds.length}, featured=${result.featuredAds.length}`);
-      }
-      return result;
     },
+    select: selectScreenAds,
     enabled,
     staleTime: STALE_TIME,
     gcTime: GC_TIME,
-    retry: 1, // Retry once for transient network errors
+    retry: 1,
   });
 }
 
-/**
- * Hook to fetch user's created ads (for advertisers)
- */
 export function useUserAds(userId: string, filters?: AdFilters): UseQueryResult<AdsListData, Error> {
   return useQuery({
     queryKey: adQueryKeys.userAds(userId, filters),
     queryFn: async (): Promise<AdsListData> => {
       const response = await adApi.fetchUserAds(userId, filters);
-      // response.data is { ads, featuredAd, bannerAd, all } — unwrap correctly
-      const adsList = response.data?.all ?? response.data?.ads ?? [];
+      const adsList = Array.isArray(response.data) ? response.data : [];
       return { ads: adsList, total: response.pagination?.total ?? adsList.length };
     },
     staleTime: STALE_TIME,
@@ -317,9 +339,9 @@ export function useCreateAd() {
     mutationKey: ['ads', 'create'],
     mutationFn: (payload: CreateAdPayload) => adApi.createAd(payload),
     onSuccess: () => {
-      // Invalidate all ad lists
       queryClient.invalidateQueries({ queryKey: adQueryKeys.lists() });
       queryClient.invalidateQueries({ queryKey: adQueryKeys.userAdsList() });
+      queryClient.invalidateQueries({ queryKey: adQueryKeys.pending() });
     },
   });
 }
@@ -429,19 +451,27 @@ export function useRecordAdClick() {
       eventId?: string;
       deviceInfo?: { platform: string; version: string };
     }) => {
-      // Record locally in UI store
       recordClick(payload.adId);
 
-      // Send to server (idempotency key dedups retries server-side)
+      const startGen = useAdEventQueueStore.getState().generation;
       const eventId = payload.eventId ?? generateEventId();
       const fullPayload = { ...payload, eventId, timestamp: new Date().toISOString() };
-      const result = await adApi.recordAdClick(fullPayload);
-      // On failure (offline / network), queue it for replay on reconnect. The eventId
-      // makes the replay idempotent, so it counts at most once.
-      if (!result?.success) {
-        useAdEventQueueStore.getState().enqueue({ kind: 'click', eventId, payload: fullPayload });
+      try {
+        const result = await adApi.recordAdClick(fullPayload);
+        if (
+          !result?.success &&
+          result?.retryable !== false &&
+          useAdEventQueueStore.getState().generation === startGen
+        ) {
+          useAdEventQueueStore.getState().enqueue({ kind: 'click', eventId, payload: fullPayload });
+        }
+        return result;
+      } catch (err) {
+        if (useAdEventQueueStore.getState().generation === startGen) {
+          useAdEventQueueStore.getState().enqueue({ kind: 'click', eventId, payload: fullPayload });
+        }
+        throw err;
       }
-      return result;
     },
     // No in-mutation retry — the offline queue handles re-sends.
     retry: false,
@@ -465,7 +495,6 @@ export function useRecordAdImpression() {
       wasVisible?: boolean;
       viewportPercentage?: number;
     }) => {
-      // Record locally in UI store
       recordImpression({
         adId: payload.adId,
         placement: payload.placement,
@@ -474,7 +503,7 @@ export function useRecordAdImpression() {
         wasCompleted: false,
       });
 
-      // Send to server (idempotency key dedups retries server-side)
+      const startGen = useAdEventQueueStore.getState().generation;
       const eventId = payload.eventId ?? generateEventId();
       const fullPayload = {
         ...payload,
@@ -483,12 +512,22 @@ export function useRecordAdImpression() {
         wasVisible: payload.wasVisible ?? true,
         viewportPercentage: payload.viewportPercentage ?? 100,
       };
-      const result = await adApi.recordAdImpression(fullPayload);
-      // On failure (offline / network), queue it for replay on reconnect (idempotent via eventId).
-      if (!result?.success) {
-        useAdEventQueueStore.getState().enqueue({ kind: 'impression', eventId, payload: fullPayload });
+      try {
+        const result = await adApi.recordAdImpression(fullPayload);
+        if (
+          !result?.success &&
+          result?.retryable !== false &&
+          useAdEventQueueStore.getState().generation === startGen
+        ) {
+          useAdEventQueueStore.getState().enqueue({ kind: 'impression', eventId, payload: fullPayload });
+        }
+        return result;
+      } catch (err) {
+        if (useAdEventQueueStore.getState().generation === startGen) {
+          useAdEventQueueStore.getState().enqueue({ kind: 'impression', eventId, payload: fullPayload });
+        }
+        throw err;
       }
-      return result;
     },
     retry: false,
   });
@@ -529,71 +568,82 @@ export function useRecordVideoProgress() {
 // UTILITY HOOKS
 // ============================================================================
 
-/**
- * Hook to track ad visibility and automatically record impressions.
- *
- * Records EXACTLY ONE impression per view: on the visible→invisible transition, or on
- * unmount while still visible. The previous version fired in BOTH the invisible branch
- * AND the effect cleanup, so scrolling an ad out of view double-counted it (and the
- * cleanup re-ran on every dependency change, risking mid-view fires). A `firedRef` guard
- * + a separate unmount-only effect make it idempotent per view; each view carries its own
- * `eventId` so the server can dedup a re-send.
- *
- * @param viewportPercentage measured visible percentage (defaults to 100 when not measured)
- */
+const IAB_VIEWABLE_PERCENT = 50;
+const IAB_DISPLAY_MIN_MS = 1000;
+const IAB_VIDEO_MIN_MS = 2000;
+
+interface ActiveAdView {
+  ad: Ad;
+  placement: AdPlacement;
+  viewportPercentage: number;
+  startTime: number;
+  eventId: string;
+}
+
 export function useAdImpressionTracker(
   ad: Ad | null,
   placement: AdPlacement,
   isVisible: boolean,
   viewportPercentage: number = 100
 ) {
-  const viewStartTime = useRef<number | null>(null);
-  const firedRef = useRef(false);
+  const activeViewRef = useRef<ActiveAdView | null>(null);
+  const lastRecordedAdIdRef = useRef<string | null>(null);
   const { mutate: recordImpression } = useRecordAdImpression();
 
-  // Latest values in a ref so the unmount-only effect needn't depend on them.
-  const latest = useRef({ ad, placement, viewportPercentage });
-  latest.current = { ad, placement, viewportPercentage };
+  const flush = useCallback(() => {
+    const view = activeViewRef.current;
+    if (!view) return;
+    activeViewRef.current = null;
 
-  // Fire the impression at most once for the current view.
-  const fire = useCallback(() => {
-    const { ad: a, placement: p, viewportPercentage: vp } = latest.current;
-    if (!a || firedRef.current || viewStartTime.current == null) return;
-    firedRef.current = true;
-    const duration = Date.now() - viewStartTime.current;
-    viewStartTime.current = null;
+    const duration = Date.now() - view.startTime;
+    const minDurationMs = view.ad.videoUrl ? IAB_VIDEO_MIN_MS : IAB_DISPLAY_MIN_MS;
+    if (duration < minDurationMs) return;
+
+    lastRecordedAdIdRef.current = view.ad.id;
     recordImpression({
-      adId: a.id,
-      placement: p,
+      adId: view.ad.id,
+      placement: view.placement,
       duration,
       wasVisible: true,
-      viewportPercentage: vp,
-      eventId: generateEventId(),
+      viewportPercentage: view.viewportPercentage,
+      eventId: view.eventId,
     });
   }, [recordImpression]);
 
-  // Visibility transitions: start timing when visible, record once when hidden.
   useEffect(() => {
+    const active = activeViewRef.current;
+    const meetsViewport = isVisible && viewportPercentage >= IAB_VIEWABLE_PERCENT;
+
     if (!ad) {
-      viewStartTime.current = null;
-      firedRef.current = false;
+      flush();
       return;
     }
-    if (isVisible) {
-      if (viewStartTime.current == null) {
-        viewStartTime.current = Date.now();
-        firedRef.current = false; // a fresh view
+
+    if (active && active.ad.id !== ad.id) {
+      flush();
+    }
+
+    if (meetsViewport) {
+      if (!activeViewRef.current || activeViewRef.current.ad.id !== ad.id) {
+        activeViewRef.current = {
+          ad,
+          placement,
+          viewportPercentage,
+          startTime: Date.now(),
+          eventId: generateEventId(),
+        };
+      } else {
+        activeViewRef.current.placement = placement;
+        activeViewRef.current.viewportPercentage = viewportPercentage;
       }
     } else {
-      fire();
+      flush();
     }
-  }, [ad, isVisible, fire]);
+  }, [ad, placement, isVisible, viewportPercentage, flush]);
 
-  // Unmount-only: record once if still mid-view. `fire` is stable, so this does NOT
-  // re-run on re-renders (which is what caused the old mid-view double-fire).
-  useEffect(() => () => fire(), [fire]);
+  useEffect(() => () => flush(), [flush]);
 
-  return { impressionRecorded: firedRef.current };
+  return { impressionRecorded: ad != null && lastRecordedAdIdRef.current === ad.id };
 }
 
 /**
@@ -609,7 +659,7 @@ export function useAdClickHandler(placement: AdPlacement) {
         placement,
         deviceInfo: {
           platform: Platform.OS,
-          version: Platform.Version.toString(),
+          version: String(Platform.Version ?? 'unknown'),
         },
       });
     },

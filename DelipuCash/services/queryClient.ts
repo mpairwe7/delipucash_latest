@@ -23,6 +23,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
 
 import { useAuthStore } from '@/utils/auth/store';
+import { useAdEventQueueStore } from '@/store/AdEventQueueStore';
+import { useAdUIStore } from '@/store/AdUIStore';
+import { AdFrequencyManager } from '@/services/adFrequencyManager';
+import { resetQuizAdCounter } from '@/hooks/useQuizAdPlacement';
 
 /** AsyncStorage key holding the persisted query cache. */
 export const QUERY_PERSIST_KEY = 'REACT_QUERY_OFFLINE_CACHE';
@@ -107,11 +111,12 @@ let previousAuthState: boolean = false; // tracks "was authenticated"
 useAuthStore.subscribe((state) => {
   const isNowAuthenticated = !!state.auth;
   if (previousAuthState && !isNowAuthenticated) {
-    // Auth transitioned from non-null → null (passive logout)
     queryClient.clear();
-    // Also clear the persisted offline cache so stale user data
-    // doesn't rehydrate for a different user on next cold start.
     AsyncStorage.removeItem(QUERY_PERSIST_KEY).catch(() => {});
+    useAdEventQueueStore.getState().clear();
+    useAdUIStore.getState().reset();
+    AdFrequencyManager.reset().catch(() => {});
+    resetQuizAdCounter();
   }
   previousAuthState = isNowAuthenticated;
 });

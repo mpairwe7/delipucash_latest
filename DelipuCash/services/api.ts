@@ -142,10 +142,10 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<ApiRespon
     }
 
     if (!response.ok) {
-      return { success: false, data: json as T, error: errorMessage };
+      return { success: false, data: json as T, error: errorMessage, status: response.status };
     }
 
-    return { success: true, data: json as T };
+    return { success: true, data: json as T, status: response.status };
   } catch (error) {
     return { success: false, data: {} as T, error: error instanceof Error ? error.message : "Network error" };
   }
@@ -154,6 +154,14 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<ApiRespon
 // ===========================================
 // HTTP Client (axios-like interface)
 // ===========================================
+function createHttpError(message: string, status?: number): Error & { status?: number } {
+  const err = new Error(message) as Error & { status?: number };
+  if (typeof status === 'number') {
+    err.status = status;
+  }
+  return err;
+}
+
 export const api = {
   async get<T = any>(url: string, config?: { params?: Record<string, string> }): Promise<{ data: T }> {
     let fullUrl = url;
@@ -163,7 +171,7 @@ export const api = {
     }
     const response = await fetchJson<T>(fullUrl);
     if (!response.success) {
-      throw new Error(response.error || 'Request failed');
+      throw createHttpError(response.error || 'Request failed', response.status);
     }
     return { data: response.data };
   },
@@ -174,7 +182,7 @@ export const api = {
       body: data ? JSON.stringify(data) : undefined,
     });
     if (!response.success) {
-      throw new Error(response.error || 'Request failed');
+      throw createHttpError(response.error || 'Request failed', response.status);
     }
     return { data: response.data };
   },
@@ -185,7 +193,7 @@ export const api = {
       body: data ? JSON.stringify(data) : undefined,
     });
     if (!response.success) {
-      throw new Error(response.error || 'Request failed');
+      throw createHttpError(response.error || 'Request failed', response.status);
     }
     return { data: response.data };
   },
@@ -196,7 +204,7 @@ export const api = {
       body: data ? JSON.stringify(data) : undefined,
     });
     if (!response.success) {
-      throw new Error(response.error || 'Request failed');
+      throw createHttpError(response.error || 'Request failed', response.status);
     }
     return { data: response.data };
   },
@@ -206,7 +214,7 @@ export const api = {
       method: 'DELETE',
     });
     if (!response.success) {
-      throw new Error(response.error || 'Request failed');
+      throw createHttpError(response.error || 'Request failed', response.status);
     }
     return { data: response.data };
   },

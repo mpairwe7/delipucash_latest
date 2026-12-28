@@ -24,24 +24,37 @@ export interface QueuedAdEvent {
 
 /** Cap the queue so a long offline period can't grow it without bound (keep most recent). */
 export const MAX_AD_EVENT_QUEUE = 200;
+export const MAX_AD_EVENT_AGE_MS = 24 * 60 * 60 * 1000;
 
 interface AdEventQueueState {
   pending: QueuedAdEvent[];
+  generation: number;
   enqueue: (e: { kind: QueuedAdEventKind; eventId: string; payload: AdImpressionPayload | AdClickPayload }) => void;
   remove: (eventId: string) => void;
   bumpRetry: (eventId: string) => void;
+  pruneExpired: () => void;
   clear: () => void;
 }
+
+const filterFreshEvents = (pending: QueuedAdEvent[], now: number): QueuedAdEvent[] =>
+  pending.filter((e) => now - e.enqueuedAt < MAX_AD_EVENT_AGE_MS);
 
 export const useAdEventQueueStore = create<AdEventQueueState>()(
   persist(
     (set, get) => ({
       pending: [],
+      generation: 0,
 
       enqueue: ({ kind, eventId, payload }) => {
-        const pending = get().pending;
-        if (pending.some((e) => e.eventId === eventId)) return; // already queued
-        const next = [...pending, { kind, eventId, payload, enqueuedAt: Date.now(), retries: 0 }];
+        const now = Date.now();
+        const fresh = filterFreshEvents(get().pending, now);
+        if (fresh.some((e) => e.eventId === eventId)) {
+          if (fresh.length !== get().pending.length) {
+            set({ pending: fresh });
+          }
+          return;
+        }
+        const next = [...fresh, { kind, eventId, payload, enqueuedAt: now, retries: 0 }];
         set({ pending: next.length > MAX_AD_EVENT_QUEUE ? next.slice(next.length - MAX_AD_EVENT_QUEUE) : next });
       },
 
@@ -52,8 +65,20 @@ export const useAdEventQueueStore = create<AdEventQueueState>()(
           pending: get().pending.map((e) => (e.eventId === eventId ? { ...e, retries: e.retries + 1 } : e)),
         }),
 
-      clear: () => set({ pending: [] }),
+      pruneExpired: () => {
+        const current = get().pending;
+        const fresh = filterFreshEvents(current, Date.now());
+        if (fresh.length !== current.length) {
+          set({ pending: fresh });
+        }
+      },
+
+      clear: () => set({ pending: [], generation: get().generation + 1 }),
     }),
-    { name: 'ad-event-queue', storage: createJSONStorage(() => AsyncStorage) }
+    {
+      name: 'ad-event-queue',
+      storage: createJSONStorage(() => AsyncStorage),
+      partialize: (state) => ({ pending: state.pending }),
+    }
   )
 );

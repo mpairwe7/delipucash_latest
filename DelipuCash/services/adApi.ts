@@ -7,7 +7,40 @@
 
 import { api } from './api';
 import type { Ad } from '../types';
-import type { AdPlacement, AdType } from '../store/AdStore';
+
+export type AdType = Ad['type'];
+export type AdPlacement = Ad['placement'];
+
+export interface AdTrackingResult {
+  success: boolean;
+  retryable?: boolean;
+}
+
+const NON_RETRYABLE_TRACKING_MSG = /budget exhausted|not servable|invalid ad id|ad not found|completed|rejected|paused/i;
+
+function isRetryableTrackingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return true;
+  const err = error as { status?: number; message?: string };
+  const message = typeof err.message === 'string' ? err.message : '';
+  if (NON_RETRYABLE_TRACKING_MSG.test(message)) return false;
+  if (typeof err.status === 'number') {
+    if (err.status === 408 || err.status >= 500) return true;
+    if (err.status >= 400 && err.status < 500) return false;
+  }
+  return true;
+}
+
+function normalizeTrackingResponse(data: unknown): AdTrackingResult {
+  if (data && typeof data === 'object') {
+    const body = data as { success?: boolean; message?: string; budgetExhausted?: boolean };
+    if (body.success === false) {
+      const retryable = !body.budgetExhausted && !NON_RETRYABLE_TRACKING_MSG.test(body.message ?? '');
+      return { success: false, retryable };
+    }
+    return { success: Boolean(body.success) };
+  }
+  return { success: false, retryable: true };
+}
 
 // ============================================================================
 // TYPES - Industry Standard Ad Configuration
@@ -177,6 +210,18 @@ export interface AdsListResponse {
   message?: string;
 }
 
+export interface UserAdsResponse {
+  success: boolean;
+  data: Ad[];
+  pagination?: {
+    total: number;
+    limit: number;
+    offset: number;
+    hasMore: boolean;
+  };
+  message?: string;
+}
+
 export interface PendingAdsResponse {
   success: boolean;
   data: Ad[];
@@ -256,7 +301,6 @@ const AD_ENDPOINTS = {
   // Legacy endpoints (for backward compatibility) - Updated to use /all with filters
   featured: '/api/ads/all?type=featured',
   banners: '/api/ads/all?type=banner',
-  videos: '/api/ads/all?type=video',
   forPlacement: (placement: string) => `/api/ads/all?placement=${placement}`,
 };
 
@@ -268,126 +312,96 @@ const AD_ENDPOINTS = {
  * Fetch all ads with optional filters
  */
 export const fetchAds = async (filters?: AdFilters): Promise<AdsListResponse> => {
-  try {
-    const params = new URLSearchParams();
-    if (filters?.type) params.append('type', filters.type);
-    if (filters?.placement) params.append('placement', filters.placement);
-    if (filters?.isActive !== undefined) params.append('isActive', String(filters.isActive));
-    if (filters?.sponsored !== undefined) params.append('sponsored', String(filters.sponsored));
-    if (filters?.limit) params.append('limit', String(filters.limit));
-    if (filters?.offset) params.append('offset', String(filters.offset));
+  const params = new URLSearchParams();
+  const isVideoFilter = filters?.type === 'video';
+  if (filters?.type && !isVideoFilter) params.append('type', filters.type);
+  if (filters?.placement) params.append('placement', filters.placement);
+  if (filters?.isActive !== undefined) params.append('isActive', String(filters.isActive));
+  if (filters?.sponsored !== undefined) params.append('sponsored', String(filters.sponsored));
+  if (filters?.limit && !isVideoFilter) params.append('limit', String(filters.limit));
+  if (filters?.offset && !isVideoFilter) params.append('offset', String(filters.offset));
 
-    const queryString = params.toString();
-    const url = queryString ? `${AD_ENDPOINTS.list}?${queryString}` : AD_ENDPOINTS.list;
-    
-    const response = await api.get(url);
-    return response.data;
-  } catch (error) {
-    console.warn('[AdAPI] fetchAds failed:', error instanceof Error ? error.message : error);
-    return { success: false, data: { ads: [], featuredAd: null, bannerAd: null, all: [] }, pagination: { total: 0, limit: 0, offset: 0, hasMore: false } } as any;
+  const queryString = params.toString();
+  const url = queryString ? `${AD_ENDPOINTS.list}?${queryString}` : AD_ENDPOINTS.list;
+
+  const response = await api.get(url);
+  const body = response.data as AdsListResponse;
+  if (isVideoFilter && body?.success && Array.isArray(body.data?.all)) {
+    const filtered = body.data.all.filter((ad) => Boolean(ad.videoUrl));
+    const sliced = filters?.limit ? filtered.slice(0, filters.limit) : filtered;
+    return {
+      ...body,
+      data: { ...body.data, ads: sliced, all: sliced },
+    };
   }
+  return body;
 };
 
-/**
- * Fetch featured ads
- * Returns empty array on failure instead of throwing to prevent
- * cascading errors in consolidated hooks like useScreenAds.
- */
 export const fetchFeaturedAds = async (limit?: number): Promise<Ad[]> => {
-  try {
-    const url = limit ? `${AD_ENDPOINTS.featured}&limit=${limit}` : AD_ENDPOINTS.featured;
-    const response = await api.get(url);
-    
-    // Return featured ads from the response
-    if (response.data.success && response.data.data) {
-      // Return featuredAd if available, otherwise return all featured type ads
-      const featuredAds = response.data.data.featuredAd ? [response.data.data.featuredAd] :
-                         Array.isArray(response.data.data.all)
-                           ? response.data.data.all.filter((ad: Ad) => ad.type === 'featured')
-                           : [];
-      if (__DEV__ && featuredAds.length === 0) {
-        console.warn('[AdAPI] fetchFeaturedAds: API returned 0 featured ads');
-      }
-      return featuredAds;
-    }
+  const url = limit ? `${AD_ENDPOINTS.featured}&limit=${limit}` : AD_ENDPOINTS.featured;
+  const response = await api.get(url);
 
-    // Direct array response (some endpoints return ads directly)
-    if (Array.isArray(response.data)) {
-      return response.data;
-    }
-
-    console.warn('[AdAPI] fetchFeaturedAds: unexpected response shape', JSON.stringify(response.data).slice(0, 200));
-    return [];
-  } catch (error) {
-    console.warn('[AdAPI] fetchFeaturedAds failed:', error instanceof Error ? error.message : error);
-    return [];
+  if (response.data?.success && response.data.data) {
+    const allList = Array.isArray(response.data.data.all)
+      ? response.data.data.all.filter((ad: Ad) => ad.type === 'featured')
+      : [];
+    const result =
+      allList.length > 0
+        ? allList
+        : response.data.data.featuredAd
+          ? [response.data.data.featuredAd]
+          : [];
+    return limit ? result.slice(0, limit) : result;
   }
+
+  if (Array.isArray(response.data)) {
+    return limit ? response.data.slice(0, limit) : response.data;
+  }
+
+  return [];
 };
 
-/**
- * Fetch banner ads
- * Returns empty array on failure — ads are non-critical UI.
- */
 export const fetchBannerAds = async (limit?: number): Promise<Ad[]> => {
-  try {
-    const url = limit ? `${AD_ENDPOINTS.banners}&limit=${limit}` : AD_ENDPOINTS.banners;
-    const response = await api.get(url);
-    
-    // Return banner ads from the response
-    if (response.data.success && response.data.data) {
-      // Return bannerAd if available, otherwise return all banner type ads
-      const bannerAds = response.data.data.bannerAd ? [response.data.data.bannerAd] :
-                       Array.isArray(response.data.data.all)
-                         ? response.data.data.all.filter((ad: Ad) => ad.type === 'banner')
-                         : [];
-      if (__DEV__ && bannerAds.length === 0) {
-        console.warn('[AdAPI] fetchBannerAds: API returned 0 banner ads');
-      }
-      return bannerAds;
-    }
+  const url = limit ? `${AD_ENDPOINTS.banners}&limit=${limit}` : AD_ENDPOINTS.banners;
+  const response = await api.get(url);
 
-    if (Array.isArray(response.data)) {
-      return response.data;
-    }
-
-    console.warn('[AdAPI] fetchBannerAds: unexpected response shape', JSON.stringify(response.data).slice(0, 200));
-    return [];
-  } catch (error) {
-    console.warn('[AdAPI] fetchBannerAds failed:', error instanceof Error ? error.message : error);
-    return [];
+  if (response.data?.success && response.data.data) {
+    const allList = Array.isArray(response.data.data.all)
+      ? response.data.data.all.filter((ad: Ad) => ad.type === 'banner')
+      : [];
+    const result =
+      allList.length > 0
+        ? allList
+        : response.data.data.bannerAd
+          ? [response.data.data.bannerAd]
+          : [];
+    return limit ? result.slice(0, limit) : result;
   }
+
+  if (Array.isArray(response.data)) {
+    return limit ? response.data.slice(0, limit) : response.data;
+  }
+
+  return [];
 };
 
-/**
- * Fetch video ads
- * Returns empty array on failure — ads are non-critical UI.
- */
 export const fetchVideoAds = async (limit?: number): Promise<Ad[]> => {
-  try {
-    const url = limit ? `${AD_ENDPOINTS.videos}&limit=${limit}` : AD_ENDPOINTS.videos;
-    const response = await api.get(url);
-    
-    // Return video ads from the response
-    if (response.data.success && response.data.data) {
-      const videoAds = Array.isArray(response.data.data.all)
-        ? response.data.data.all.filter((ad: Ad) => ad.type === 'video')
-        : [];
-      if (__DEV__ && videoAds.length === 0) {
-        console.warn('[AdAPI] fetchVideoAds: API returned 0 video ads');
-      }
-      return videoAds;
-    }
+  const fetchLimit = limit ? Math.min(Math.max(limit * 4, 20), 100) : 50;
+  const response = await api.get(`${AD_ENDPOINTS.list}?limit=${fetchLimit}`);
 
-    if (Array.isArray(response.data)) {
-      return response.data;
-    }
-
-    console.warn('[AdAPI] fetchVideoAds: unexpected response shape', JSON.stringify(response.data).slice(0, 200));
-    return [];
-  } catch (error) {
-    console.warn('[AdAPI] fetchVideoAds failed:', error instanceof Error ? error.message : error);
-    return [];
+  if (response.data?.success && response.data.data) {
+    const videoAds = Array.isArray(response.data.data.all)
+      ? response.data.data.all.filter((ad: Ad) => Boolean(ad.videoUrl))
+      : [];
+    return limit ? videoAds.slice(0, limit) : videoAds;
   }
+
+  if (Array.isArray(response.data)) {
+    const videoAds = response.data.filter((ad: Ad) => Boolean(ad.videoUrl));
+    return limit ? videoAds.slice(0, limit) : videoAds;
+  }
+
+  return [];
 };
 
 /**
@@ -412,38 +426,27 @@ export const fetchAdById = async (adId: string): Promise<Ad | null> => {
 };
 
 /**
- * Fetch ads for a specific placement
- * Returns empty array on failure — ads are non-critical UI.
+ * Fetch ads for a specific placement. Throws on network or API failure.
  */
 export const fetchAdsForPlacement = async (
-  placement: AdPlacement, 
+  placement: AdPlacement,
   limit?: number
 ): Promise<Ad[]> => {
-  try {
-    const url = limit 
-      ? `${AD_ENDPOINTS.forPlacement(placement)}&limit=${limit}` 
-      : AD_ENDPOINTS.forPlacement(placement);
-    const response = await api.get(url);
-    
-    // Return ads from the response
-    if (response.data.success && response.data.data) {
-      const ads = Array.isArray(response.data.data.all) ? response.data.data.all : [];
-      if (__DEV__ && ads.length === 0) {
-        console.warn(`[AdAPI] fetchAdsForPlacement("${placement}"): API returned 0 ads`);
-      }
-      return ads;
-    }
+  const url = limit
+    ? `${AD_ENDPOINTS.forPlacement(placement)}&limit=${limit}`
+    : AD_ENDPOINTS.forPlacement(placement);
+  const response = await api.get(url);
 
-    if (Array.isArray(response.data)) {
-      return response.data;
-    }
-
-    console.warn(`[AdAPI] fetchAdsForPlacement("${placement}"): unexpected response shape`, JSON.stringify(response.data).slice(0, 200));
-    return [];
-  } catch (error) {
-    console.warn(`[AdAPI] fetchAdsForPlacement("${placement}") failed:`, error instanceof Error ? error.message : error);
-    return [];
+  if (response.data?.success && response.data.data) {
+    const ads = Array.isArray(response.data.data.all) ? response.data.data.all : [];
+    return limit ? ads.slice(0, limit) : ads;
   }
+
+  if (Array.isArray(response.data)) {
+    return limit ? response.data.slice(0, limit) : response.data;
+  }
+
+  return [];
 };
 
 /**
@@ -514,38 +517,32 @@ export const deleteAd = async (adId: string): Promise<{ success: boolean; messag
 /**
  * Record an ad click
  */
-export const recordAdClick = async (payload: AdClickPayload): Promise<{ success: boolean }> => {
+export const recordAdClick = async (payload: AdClickPayload): Promise<AdTrackingResult> => {
   try {
     const response = await api.post(AD_ENDPOINTS.click(payload.adId), payload);
-    return response.data;
-  } catch {
-  // Silently fail - analytics shouldn't block user experience or spam logs
-    return { success: false };
+    return normalizeTrackingResponse(response.data);
+  } catch (error) {
+    return { success: false, retryable: isRetryableTrackingError(error) };
   }
 };
 
-/**
- * Record an ad impression
- */
-export const recordAdImpression = async (payload: AdImpressionPayload): Promise<{ success: boolean }> => {
+export const recordAdImpression = async (payload: AdImpressionPayload): Promise<AdTrackingResult> => {
   try {
     const response = await api.post(AD_ENDPOINTS.impression(payload.adId), payload);
-    return response.data;
-  } catch {
-  // Silently fail - analytics shouldn't block user experience or spam logs
-    return { success: false };
+    return normalizeTrackingResponse(response.data);
+  } catch (error) {
+    return { success: false, retryable: isRetryableTrackingError(error) };
   }
 };
 
-/**
- * Record video ad progress
- */
 export const recordVideoProgress = async (payload: AdVideoProgressPayload): Promise<{ success: boolean }> => {
+  if (!payload.wasCompleted) {
+    return { success: true };
+  }
   try {
     const response = await api.post(AD_ENDPOINTS.videoProgress(payload.adId), payload);
     return response.data;
   } catch {
-  // Silently fail - analytics shouldn't block user experience or spam logs
     return { success: false };
   }
 };
@@ -566,7 +563,7 @@ export const fetchAdAnalytics = async (adId: string): Promise<AdAnalyticsRespons
 /**
  * Fetch user's ads (for advertisers)
  */
-export const fetchUserAds = async (userId: string, filters?: AdFilters): Promise<AdsListResponse> => {
+export const fetchUserAds = async (userId: string, filters?: AdFilters): Promise<UserAdsResponse> => {
   try {
     const params = new URLSearchParams();
     if (filters?.status) params.append('status', filters.status);

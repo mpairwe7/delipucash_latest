@@ -18,7 +18,7 @@ const prismaMock = {
 
 mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
 
-const { trackAdImpression, updateAd, deleteAd } = await import('../controllers/AdController.mjs');
+const { createAd, trackAdImpression, updateAd, deleteAd } = await import('../controllers/AdController.mjs');
 
 function makeRes() {
   return {
@@ -145,6 +145,44 @@ test('deleteAd rejects a non-owner with 403', async () => {
   assert.equal(prismaMock.ad.delete.mock.callCount(), 0);
 });
 
+test('updateAd rejects invalid budgets, priorities, inverted dates, and bad targeting', async () => {
+  prismaMock.ad.findUnique = mock.fn(async () => ({
+    id: 'ad-1',
+    userId: 'owner',
+    startDate: new Date('2026-12-20T00:00:00.000Z'),
+    endDate: new Date('2026-12-25T00:00:00.000Z'),
+  }));
+
+  for (const body of [
+    { totalBudget: -5 },
+    { bidAmount: true },
+    { dailyBudgetLimit: 'abc' },
+    { priority: 11 },
+    { frequency: -1 },
+    { startDate: '2026-12-30T00:00:00.000Z' },
+    { endDate: 'not-a-date' },
+    { callToAction: 'invalid_cta' },
+    { targetGender: 'unknown' },
+    { targetAgeRanges: ['99-100'] },
+    { targetLocations: 'Kampala' },
+  ]) {
+    const res = makeRes();
+    await updateAd({ params: { adId: 'ad-1' }, body, user: { id: 'owner' } }, res, () => {});
+    assert.equal(res.statusCode, 400, `expected 400 for body=${JSON.stringify(body)}`);
+  }
+  assert.equal(prismaMock.ad.update.mock.callCount(), 0);
+});
+
+test('trackAdImpression rejects empty or oversized adId with 400', async () => {
+  const res1 = makeRes();
+  await trackAdImpression({ params: { adId: '' }, body: {} }, res1, () => {});
+  assert.equal(res1.statusCode, 400);
+
+  const res2 = makeRes();
+  await trackAdImpression({ params: { adId: 'a'.repeat(129) }, body: {} }, res2, () => {});
+  assert.equal(res2.statusCode, 400);
+});
+
 test('admin/moderator may update an ad they do not own', async () => {
   prismaMock.ad.findUnique = mock.fn(async () => ({ id: 'ad-1', userId: 'owner' }));
   prismaMock.appUser.findUnique = mock.fn(async () => ({ role: 'MODERATOR' }));
@@ -158,4 +196,51 @@ test('admin/moderator may update an ad they do not own', async () => {
 
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.success, true);
+});
+
+test('createAd rejects dailyBudgetLimit > totalBudget', async () => {
+  const res = makeRes();
+  await createAd(
+    {
+      user: { id: 'owner' },
+      body: {
+        title: 'Bad Budget Ad',
+        description: 'Valid ad description copy',
+        imageUrl: 'https://cdn.example.com/a.jpg',
+        totalBudget: 100,
+        dailyBudgetLimit: 200,
+      },
+    },
+    res,
+    () => {},
+  );
+  assert.equal(res.statusCode, 400);
+  assert.match(res.body.message, /dailyBudgetLimit cannot exceed totalBudget/i);
+});
+
+test('updateAd allows title-only edit on legacy campaign with dailyBudgetLimit > totalBudget, rejects budget edit', async () => {
+  prismaMock.ad.findUnique = mock.fn(async () => ({
+    id: 'ad-legacy',
+    userId: 'owner',
+    totalBudget: 100,
+    dailyBudgetLimit: 200,
+  }));
+  prismaMock.ad.update = mock.fn(async (args) => ({ id: 'ad-legacy', ...args.data }));
+
+  const titleRes = makeRes();
+  await updateAd(
+    { params: { adId: 'ad-legacy' }, body: { title: 'Renamed' }, user: { id: 'owner' } },
+    titleRes,
+    () => {},
+  );
+  assert.equal(titleRes.statusCode, 200);
+
+  const budgetRes = makeRes();
+  await updateAd(
+    { params: { adId: 'ad-legacy' }, body: { totalBudget: 120 }, user: { id: 'owner' } },
+    budgetRes,
+    () => {},
+  );
+  assert.equal(budgetRes.statusCode, 400);
+  assert.match(budgetRes.body.message, /dailyBudgetLimit cannot exceed totalBudget/i);
 });

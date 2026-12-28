@@ -1,4 +1,5 @@
 import { PrimaryButton } from "@/components";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import {
     COMPONENT_SIZE,
     RADIUS,
@@ -13,18 +14,20 @@ import { useAuth } from "@/utils/auth/useAuth";
 import useUser from "@/utils/useUser";
 import { canCreateAds } from "@/utils/permissions";
 import { useReducedMotion } from "@/utils/accessibility";
-import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
+import { FONT_SCALE, useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { Feather, Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
-import DateTimePicker from "@react-native-community/datetimepicker";
+import DateTimePicker, { type DateTimePickerEvent } from "@react-native-community/datetimepicker";
+import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     ActivityIndicator,
     Alert,
-    Image,
+    BackHandler,
     KeyboardAvoidingView,
+    Platform,
     ScrollView,
     StyleSheet,
     Switch,
@@ -33,7 +36,7 @@ import {
     TouchableOpacity,
     View,
 } from "react-native";
-import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 import Animated, { FadeIn, FadeInDown } from "react-native-reanimated";
 import { Sparkles, TrendingUp, AlertCircle, CheckCircle, Lightbulb } from "lucide-react-native";
 
@@ -100,10 +103,32 @@ interface FormErrors {
   dates?: string;
   budget?: string;
   bidAmount?: string;
+  dailyBudgetLimit?: string;
   headline?: string;
 }
 
 type MediaKind = "image" | "video" | null;
+type FocusableField = "headline" | "title" | "description" | "targetUrl" | "budget" | "bidAmount" | "dailyBudgetLimit" | "frequencyCap" | null;
+
+const VIDEO_EXT_PATTERN = /\.(mp4|mov|webm|m4v)(\?|$)/i;
+
+function isValidHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    return parsed.hostname === "localhost" || parsed.hostname.includes(".");
+  } catch {
+    return false;
+  }
+}
+
+function isVideoAsset(asset: { type?: string | null; mimeType?: string | null; uri: string }): boolean {
+  return (
+    asset.type === "video" ||
+    Boolean(asset.mimeType?.toLowerCase().startsWith("video/")) ||
+    VIDEO_EXT_PATTERN.test(asset.uri)
+  );
+}
 
 // Configuration constants
 const typeLabels: Record<FormState["type"], { label: string; description: string; icon: string; bestFor: string; recommended?: boolean }> = {
@@ -170,11 +195,6 @@ interface AISuggestion {
   type: 'success' | 'warning' | 'tip' | 'improvement';
   title: string;
   description: string;
-  action?: {
-    label: string;
-    value: any;
-    field: keyof FormState;
-  };
 }
 
 /** Generate AI suggestions based on form state */
@@ -320,17 +340,16 @@ function generateAISuggestions(form: FormState, hasMedia: boolean, mediaKind: Me
 /** AI Suggestions Panel Component */
 const AISuggestionsPanel: React.FC<{
   suggestions: AISuggestion[];
-  colors: any;
+  colors: ReturnType<typeof useTheme>["colors"];
   reduceMotion: boolean;
-  onApplySuggestion?: (field: keyof FormState, value: any) => void;
-}> = ({ suggestions, colors, reduceMotion, onApplySuggestion }) => {
+}> = ({ suggestions, colors, reduceMotion }) => {
   if (suggestions.length === 0) return null;
 
   const getIcon = (type: AISuggestion['type']) => {
     switch (type) {
       case 'success': return <CheckCircle size={18} color={colors.success} />;
       case 'warning': return <AlertCircle size={18} color={colors.warning} />;
-      case 'tip': return <Lightbulb size={18} color={colors.primary} />;
+      case 'tip': return <Lightbulb size={18} color={colors.primaryAccent} />;
       case 'improvement': return <TrendingUp size={18} color={colors.info} />;
     }
   };
@@ -357,15 +376,18 @@ const AISuggestionsPanel: React.FC<{
       }}
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACING.xs, marginBottom: SPACING.sm }}>
-        <Sparkles size={18} color={colors.primary} />
-        <Text style={{ fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm, color: colors.text }}>
+        <Sparkles size={18} color={colors.primaryAccent} />
+        <Text
+          maxFontSizeMultiplier={FONT_SCALE.label}
+          style={{ fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm, color: colors.text }}
+        >
           AI Suggestions
         </Text>
       </View>
 
       {suggestions.map((suggestion, index) => (
         <View
-          key={index}
+          key={suggestion.title}
           style={{
             flexDirection: 'row',
             alignItems: 'flex-start',
@@ -381,29 +403,18 @@ const AISuggestionsPanel: React.FC<{
             {getIcon(suggestion.type)}
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={{ fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm, color: colors.text }}>
+            <Text
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={{ fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.sm, color: colors.text }}
+            >
               {suggestion.title}
             </Text>
-            <Text style={{ fontFamily: TYPOGRAPHY.fontFamily.regular, fontSize: TYPOGRAPHY.fontSize.xs, color: colors.textMuted, marginTop: 2, lineHeight: 16 }}>
+            <Text
+              maxFontSizeMultiplier={FONT_SCALE.body}
+              style={{ fontFamily: TYPOGRAPHY.fontFamily.regular, fontSize: TYPOGRAPHY.fontSize.xs, color: colors.textMuted, marginTop: 2, lineHeight: 16 }}
+            >
               {suggestion.description}
             </Text>
-            {suggestion.action && (
-              <TouchableOpacity
-                style={{
-                  marginTop: SPACING.xs,
-                  paddingVertical: 4,
-                  paddingHorizontal: SPACING.sm,
-                  backgroundColor: colors.primary,
-                  borderRadius: RADIUS.sm,
-                  alignSelf: 'flex-start',
-                }}
-                onPress={() => onApplySuggestion?.(suggestion.action!.field, suggestion.action!.value)}
-              >
-                <Text style={{ fontFamily: TYPOGRAPHY.fontFamily.medium, fontSize: TYPOGRAPHY.fontSize.xs, color: colors.primaryText }}>
-                  {suggestion.action.label}
-                </Text>
-              </TouchableOpacity>
-            )}
           </View>
         </View>
       ))}
@@ -411,62 +422,66 @@ const AISuggestionsPanel: React.FC<{
   );
 };
 
-export default function AdRegistrationScreen(): React.ReactElement {
-  const insets = useSafeAreaInsets();
+const INITIAL_FORM_STATE: FormState = {
+  title: "",
+  description: "",
+  targetUrl: "",
+  type: "regular",
+  placement: "feed",
+  sponsored: true,
+  isActive: true,
+  pricingModel: "cpm",
+  budget: "",
+  bidAmount: "",
+  dailyBudgetLimit: "",
+  callToAction: "learn_more",
+  headline: "",
+  targetAgeRanges: ["18-24", "25-34"],
+  targetGender: "all",
+  targetLocations: [],
+  targetInterests: [],
+  priority: 5,
+  frequencyCap: "3",
+  enableRetargeting: false,
+};
+
+const ESTIMATED_CTR = 0.02;
+const ESTIMATED_CLICKS_PER_CONVERSION = 10;
+
+const GENDER_LABELS: Record<Gender, string> = {
+  all: "All",
+  male: "Male",
+  female: "Female",
+  other: "Other",
+};
+
+function AdRegistrationContent(): React.ReactElement {
   const reduceMotion = useReducedMotion();
   const { isTablet, contentMaxWidth } = useResponsiveLayout();
   const { colors, statusBarStyle } = useTheme();
   const { data: user, loading: userLoading } = useUser();
   const isSubmittingRef = useRef(false);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const scrollViewRef = useRef<ScrollView>(null);
+  const titleInputRef = useRef<TextInput>(null);
+  const descriptionInputRef = useRef<TextInput>(null);
+  const targetUrlInputRef = useRef<TextInput>(null);
 
-  // R2 upload hook for ad media
   const { mutateAsync: uploadAdMedia, isPending: uploading, progress: uploadProgress } = useUploadAdMediaToR2();
-  
-  // TanStack Query mutation for creating ads
+
   const createAdMutation = useCreateAd();
   const { auth } = useAuth();
   const userId = auth?.user?.id ?? user?.id;
   const isStaff = canCreateAds(user?.role ?? auth?.user?.role);
 
-  // Current step in the wizard
   const [currentStep, setCurrentStep] = useState<FormStep>("media");
-
-  const [form, setForm] = useState<FormState>({
-    // Basic Info
-    title: "",
-    description: "",
-    targetUrl: "",
-    type: "regular",
-    placement: "feed",
-    sponsored: true,
-    isActive: true,
-    
-    // Budget & Bidding
-    pricingModel: "cpm",
-    budget: "",
-    bidAmount: "",
-    dailyBudgetLimit: "",
-    
-    // Creative
-    callToAction: "learn_more",
-    headline: "",
-    
-    // Targeting
-    targetAgeRanges: ["18-24", "25-34"],
-    targetGender: "all",
-    targetLocations: [],
-    targetInterests: [],
-    
-    // Advanced
-    priority: 5,
-    frequencyCap: "3",
-    enableRetargeting: false,
-  });
+  const [focusedField, setFocusedField] = useState<FocusableField>(null);
+  const [form, setForm] = useState<FormState>(INITIAL_FORM_STATE);
   const [errors, setErrors] = useState<FormErrors>({});
   const [mediaUri, setMediaUri] = useState<string>("");
   const [mediaKind, setMediaKind] = useState<MediaKind>(null);
+  const [mediaLabel, setMediaLabel] = useState<string>("");
   const [uploadedUrl, setUploadedUrl] = useState<string>("");
-  // R2 metadata state (similar to how Video screen stores it)
   const [r2Metadata, setR2Metadata] = useState<{
     key?: string;
     etag?: string;
@@ -482,16 +497,97 @@ export default function AdRegistrationScreen(): React.ReactElement {
   const currentStepIndex = FORM_STEPS.findIndex(s => s.key === currentStep);
   const isFirstStep = currentStepIndex === 0;
   const isLastStep = currentStepIndex === FORM_STEPS.length - 1;
+  const tabletConstraintStyle = useMemo(
+    () => (isTablet ? { maxWidth: contentMaxWidth, width: "100%" as const, alignSelf: "center" as const } : undefined),
+    [isTablet, contentMaxWidth]
+  );
 
-  const themedStyles = useMemo(() => createStyles(colors, insets), [colors, insets]);
+  const isDirty = useMemo(
+    () =>
+      Boolean(
+        hasMedia ||
+        form.title.trim() ||
+        form.headline.trim() ||
+        form.description.trim() ||
+        form.targetUrl.trim() ||
+        form.budget.trim() ||
+        form.bidAmount.trim() ||
+        form.dailyBudgetLimit.trim() ||
+        form.startDate ||
+        form.endDate ||
+        form.type !== INITIAL_FORM_STATE.type ||
+        form.placement !== INITIAL_FORM_STATE.placement ||
+        form.pricingModel !== INITIAL_FORM_STATE.pricingModel ||
+        form.callToAction !== INITIAL_FORM_STATE.callToAction ||
+        form.targetGender !== INITIAL_FORM_STATE.targetGender ||
+        form.targetAgeRanges.join(",") !== INITIAL_FORM_STATE.targetAgeRanges.join(",") ||
+        form.priority !== INITIAL_FORM_STATE.priority ||
+        form.frequencyCap !== INITIAL_FORM_STATE.frequencyCap ||
+        form.sponsored !== INITIAL_FORM_STATE.sponsored ||
+        form.isActive !== INITIAL_FORM_STATE.isActive ||
+        form.enableRetargeting !== INITIAL_FORM_STATE.enableRetargeting ||
+        form.targetInterests.length > 0 ||
+        form.targetLocations.length > 0
+      ),
+    [form, hasMedia]
+  );
+
+  const themedStyles = useMemo(() => createStyles(colors), [colors]);
+
+  useEffect(() => {
+    scrollViewRef.current?.scrollTo({ y: 0, animated: !reduceMotion });
+  }, [currentStep, reduceMotion]);
+
+  useEffect(() => {
+    return () => {
+      uploadAbortRef.current?.abort();
+    };
+  }, []);
+
+  const confirmExit = useCallback(() => {
+    if (!isDirty) {
+      uploadAbortRef.current?.abort();
+      router.back();
+      return;
+    }
+    Alert.alert(
+      "Discard campaign?",
+      "Your unsaved changes will be lost.",
+      [
+        { text: "Keep editing", style: "cancel" },
+        {
+          text: "Discard",
+          style: "destructive",
+          onPress: () => {
+            uploadAbortRef.current?.abort();
+            router.back();
+          },
+        },
+      ]
+    );
+  }, [isDirty]);
+
+  useFocusEffect(
+    useCallback(() => {
+      const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+        if (!isFirstStep) {
+          setCurrentStep(FORM_STEPS[currentStepIndex - 1].key);
+          return true;
+        }
+        confirmExit();
+        return true;
+      });
+      return () => subscription.remove();
+    }, [isFirstStep, currentStepIndex, confirmExit])
+  );
 
   const handleBack = useCallback(() => {
     if (!isFirstStep) {
       setCurrentStep(FORM_STEPS[currentStepIndex - 1].key);
     } else {
-      router.back();
+      confirmExit();
     }
-  }, [isFirstStep, currentStepIndex]);
+  }, [isFirstStep, currentStepIndex, confirmExit]);
 
   const handleNext = useCallback(() => {
     if (!isLastStep) {
@@ -506,6 +602,9 @@ export default function AdRegistrationScreen(): React.ReactElement {
     }
     if ((key === "startDate" || key === "endDate") && errors.dates) {
       setErrors((prev) => ({ ...prev, dates: undefined }));
+    }
+    if (key === "pricingModel" && value === "flat" && errors.bidAmount) {
+      setErrors((prev) => ({ ...prev, bidAmount: undefined }));
     }
   }, [errors]);
 
@@ -523,6 +622,35 @@ export default function AdRegistrationScreen(): React.ReactElement {
     });
   }, []);
 
+  const validateBudgetFields = useCallback((next: FormErrors) => {
+    const budgetVal = Number(form.budget);
+    if (!form.budget.trim() || !Number.isFinite(budgetVal) || budgetVal <= 0) {
+      next.budget = "Enter a valid budget amount";
+    }
+    if (form.pricingModel !== "flat") {
+      const bidVal = Number(form.bidAmount);
+      if (!form.bidAmount.trim() || !Number.isFinite(bidVal) || bidVal <= 0) {
+        next.bidAmount = "Enter a valid bid amount";
+      }
+    } else if (form.bidAmount.trim()) {
+      const bidVal = Number(form.bidAmount);
+      if (!Number.isFinite(bidVal) || bidVal < 0) {
+        next.bidAmount = "Enter a valid rate";
+      }
+    }
+    if (form.dailyBudgetLimit.trim()) {
+      const dailyVal = Number(form.dailyBudgetLimit);
+      if (!Number.isFinite(dailyVal) || dailyVal <= 0) {
+        next.dailyBudgetLimit = "Daily limit must be greater than 0";
+      } else if (Number.isFinite(budgetVal) && budgetVal > 0 && dailyVal > budgetVal) {
+        next.dailyBudgetLimit = "Daily limit cannot exceed total budget";
+      }
+    }
+    if (form.startDate && form.endDate && form.startDate > form.endDate) {
+      next.dates = "End date must be after start date";
+    }
+  }, [form]);
+
   const validateStep = useCallback((step: FormStep): boolean => {
     const next: FormErrors = {};
     
@@ -537,23 +665,17 @@ export default function AdRegistrationScreen(): React.ReactElement {
         if (!form.description.trim()) next.description = "Description is required";
         else if (form.description.trim().length < 10) next.description = "Description must be at least 10 characters";
         if (!form.targetUrl.trim()) next.targetUrl = "Destination URL is required";
-        else if (!/^https?:\/\//i.test(form.targetUrl.trim())) next.targetUrl = "URL must start with http or https";
+        else if (!isValidHttpUrl(form.targetUrl)) next.targetUrl = "Enter a valid http(s) URL";
         if (form.headline.trim() && form.headline.trim().length < 3) next.headline = "Headline must be at least 3 characters";
         break;
       case "budget":
-        if (!form.budget.trim()) next.budget = "Budget is required";
-        else if (isNaN(Number(form.budget)) || Number(form.budget) <= 0) next.budget = "Enter a valid budget amount";
-        if (!form.bidAmount.trim()) next.bidAmount = "Bid amount is required";
-        else if (isNaN(Number(form.bidAmount)) || Number(form.bidAmount) <= 0) next.bidAmount = "Enter a valid bid amount";
-        if (form.startDate && form.endDate && form.startDate > form.endDate) {
-          next.dates = "End date must be after start date";
-        }
+        validateBudgetFields(next);
         break;
     }
     
     setErrors(next);
     return Object.keys(next).length === 0;
-  }, [form, hasUploadedMedia, uploading]);
+  }, [form, hasUploadedMedia, uploading, validateBudgetFields]);
 
   const validate = useCallback((): boolean => {
     const next: FormErrors = {};
@@ -564,19 +686,22 @@ export default function AdRegistrationScreen(): React.ReactElement {
     if (!form.description.trim()) next.description = "Description is required";
     else if (form.description.trim().length < 10) next.description = "Description must be at least 10 characters";
     if (!form.targetUrl.trim()) next.targetUrl = "Destination URL is required";
-    else if (!/^https?:\/\//i.test(form.targetUrl.trim())) next.targetUrl = "URL must start with http or https";
-    if (form.startDate && form.endDate && form.startDate > form.endDate) {
-      next.dates = "End date must be after start date";
-    }
-    if (!form.budget.trim() || isNaN(Number(form.budget)) || Number(form.budget) <= 0) {
-      next.budget = "Enter a valid budget amount";
-    }
-    if (!form.bidAmount.trim() || isNaN(Number(form.bidAmount)) || Number(form.bidAmount) <= 0) {
-      next.bidAmount = "Enter a valid bid amount";
-    }
+    else if (!isValidHttpUrl(form.targetUrl)) next.targetUrl = "Enter a valid http(s) URL";
+    if (form.headline.trim() && form.headline.trim().length < 3) next.headline = "Headline must be at least 3 characters";
+    validateBudgetFields(next);
     setErrors(next);
     return Object.keys(next).length === 0;
-  }, [form, hasUploadedMedia, uploading]);
+  }, [form, hasUploadedMedia, uploading, validateBudgetFields]);
+
+  const clearMedia = useCallback(() => {
+    uploadAbortRef.current?.abort();
+    setMediaUri("");
+    setMediaKind(null);
+    setMediaLabel("");
+    setUploadedUrl("");
+    setR2Metadata(null);
+    setErrors((prev) => ({ ...prev, media: undefined }));
+  }, []);
 
   const pickMedia = useCallback(async () => {
     if (!userId) {
@@ -598,66 +723,163 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
     if (result.canceled || !result.assets.length) return;
     const asset = result.assets[0];
-    setMediaUri(asset.uri);
+    const isVideo = isVideoAsset(asset);
+    const prevState = {
+      mediaUri,
+      mediaKind,
+      mediaLabel,
+      uploadedUrl,
+      r2Metadata,
+    };
 
-    const isVideo = asset.type === "video" || asset.uri.toLowerCase().endsWith(".mp4");
-    setMediaKind(isVideo ? "video" : "image");
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
+    setErrors((prev) => ({ ...prev, media: undefined }));
 
     try {
-      // Upload to Cloudflare R2
       const uploadResult = await uploadAdMedia({
         mediaUri: asset.uri,
         userId,
         fileName: asset.fileName ?? asset.uri.split("/").pop() ?? undefined,
         mimeType: asset.mimeType ?? (isVideo ? 'video/mp4' : 'image/jpeg'),
+        isVideo,
+        fileSize: asset.fileSize,
+        signal: controller.signal,
       });
 
-      if (!uploadResult.success) {
-        Alert.alert("Upload failed", uploadResult.error || "Please try again.");
-        setMediaUri("");
-        setMediaKind(null);
-        setUploadedUrl("");
-        setR2Metadata(null);
-      } else {
-        setUploadedUrl(uploadResult.data.url);
-        setR2Metadata({
-          key: uploadResult.data.key,
-          etag: uploadResult.data.etag,
-          mimeType: uploadResult.data.mimeType,
-          size: uploadResult.data.size,
-        });
-      }
+      if (controller.signal.aborted) return;
+
+      setMediaUri(asset.uri);
+      setMediaKind(isVideo ? "video" : "image");
+      setMediaLabel(asset.fileName ?? asset.uri.split("/").pop() ?? (isVideo ? "Video creative" : "Image creative"));
+      setUploadedUrl(uploadResult.data.url);
+      setR2Metadata({
+        key: uploadResult.data.key,
+        etag: uploadResult.data.etag,
+        mimeType: uploadResult.data.mimeType,
+        size: uploadResult.data.size,
+      });
+      setErrors((prev) => ({ ...prev, media: undefined }));
     } catch (error) {
+      if (controller.signal.aborted) return;
       console.error("Upload error", error);
-      Alert.alert("Upload failed", "Please try again.");
-      setMediaUri("");
-      setMediaKind(null);
-      setUploadedUrl("");
-      setR2Metadata(null);
+      setMediaUri(prevState.mediaUri);
+      setMediaKind(prevState.mediaKind);
+      setMediaLabel(prevState.mediaLabel);
+      setUploadedUrl(prevState.uploadedUrl);
+      setR2Metadata(prevState.r2Metadata);
+      const message = error instanceof Error ? error.message : "Please try again.";
+      Alert.alert(
+        "Upload failed",
+        prevState.uploadedUrl
+          ? `${message} Your previous creative was kept.`
+          : message
+      );
     }
-  }, [uploadAdMedia, userId]);
+  }, [uploadAdMedia, userId, mediaUri, mediaKind, mediaLabel, uploadedUrl, r2Metadata]);
 
   const mediaPreview = useMemo(() => {
     if (!hasMedia) return null;
     const uri = uploadedUrl || mediaUri;
+    const showVideoCard = mediaKind === "video" || VIDEO_EXT_PATTERN.test(uri);
+    const isMediaStep = currentStep === "media";
+
     return (
-      <View style={[themedStyles.preview, { borderColor: colors.border }]}
+      <View
+        style={[
+          themedStyles.preview,
+          { borderColor: colors.border, backgroundColor: colors.secondary },
+        ]}
         accessible
-        accessibilityLabel="Selected media preview"
+        accessibilityLabel={showVideoCard ? "Selected video creative preview" : "Selected image creative preview"}
       >
-        <Image source={{ uri }} style={themedStyles.previewImage} resizeMode="cover" />
-        {mediaKind === "video" && (
-          <View style={themedStyles.previewBadge}>
-            <Ionicons name="videocam" size={16} color={colors.primaryText} />
-            <Text style={[themedStyles.previewBadgeText, { color: colors.primaryText }]}>Video</Text>
+        {showVideoCard ? (
+          <View style={[themedStyles.videoPreviewCard, { backgroundColor: withAlpha(colors.primary, 0.14) }]}>
+            <View style={[themedStyles.videoPreviewIconWrap, { backgroundColor: colors.primary }]}>
+              <Ionicons name="videocam" size={28} color={colors.primaryText} />
+            </View>
+            <Text
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[themedStyles.videoPreviewTitle, { color: colors.text }]}
+              numberOfLines={1}
+            >
+              {mediaLabel || "Video creative ready"}
+            </Text>
+            {r2Metadata?.size ? (
+              <Text
+                maxFontSizeMultiplier={FONT_SCALE.label}
+                style={[themedStyles.videoPreviewMeta, themedStyles.tabularText, { color: colors.textMuted }]}
+              >
+                {(r2Metadata.size / (1024 * 1024)).toFixed(1)} MB
+              </Text>
+            ) : null}
+          </View>
+        ) : (
+          <Image
+            source={{ uri }}
+            style={themedStyles.previewImage}
+            contentFit="cover"
+            transition={reduceMotion ? 0 : 180}
+          />
+        )}
+
+        {showVideoCard && (
+          <View style={[themedStyles.previewBadge, { backgroundColor: withAlpha(colors.primary, 0.92) }]}>
+            <Ionicons name="videocam" size={14} color={colors.primaryText} />
+            <Text
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[themedStyles.previewBadgeText, { color: colors.primaryText }]}
+            >
+              Video
+            </Text>
           </View>
         )}
-        <View style={[themedStyles.ctaOverlay, { backgroundColor: withAlpha(colors.primary, 0.9) }]}>
-          <Text style={themedStyles.ctaOverlayText}>{ctaOptions[form.callToAction]}</Text>
+
+        {isMediaStep && (
+          <TouchableOpacity
+            style={[themedStyles.removeMediaButton, { backgroundColor: withAlpha("#000000", 0.68) }]}
+            onPress={clearMedia}
+            disabled={uploading}
+            accessibilityRole="button"
+            accessibilityLabel="Remove selected media"
+          >
+            <Ionicons name="close" size={20} color="#FFFFFF" />
+          </TouchableOpacity>
+        )}
+
+        <View style={[themedStyles.ctaOverlay, { backgroundColor: withAlpha(colors.primary, 0.92) }]}>
+          <Text
+            maxFontSizeMultiplier={FONT_SCALE.button}
+            style={[themedStyles.ctaOverlayText, { color: colors.primaryText }]}
+          >
+            {ctaOptions[form.callToAction]}
+          </Text>
         </View>
+
+        {uploading && (
+          <View style={[themedStyles.uploadOverlay, { backgroundColor: withAlpha("#000000", 0.65) }]}>
+            <ActivityIndicator size="large" color="#FFFFFF" />
+            <Text
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[themedStyles.uploadOverlayText, themedStyles.tabularText]}
+            >
+              Uploading... {Math.round(uploadProgress)}%
+            </Text>
+            <View style={[themedStyles.progressBar, { backgroundColor: withAlpha("#FFFFFF", 0.25) }]}>
+              <View
+                style={[
+                  themedStyles.progressFill,
+                  { backgroundColor: "#FFFFFF", width: `${Math.min(100, Math.max(0, uploadProgress))}%` },
+                ]}
+              />
+            </View>
+          </View>
+        )}
       </View>
     );
-  }, [colors.border, colors.primaryText, colors.primary, hasMedia, mediaKind, mediaUri, uploadedUrl, themedStyles, form.callToAction]);
+  }, [colors, currentStep, hasMedia, mediaKind, mediaLabel, mediaUri, uploadedUrl, r2Metadata?.size, themedStyles, form.callToAction, reduceMotion, clearMedia, uploading, uploadProgress]);
 
   // Estimated reach calculation based on targeting
   const estimatedReach = useMemo(() => {
@@ -700,7 +922,8 @@ export default function AdRegistrationScreen(): React.ReactElement {
     const budget = Number(form.budget) || 0;
     const bidAmount = Number(form.bidAmount) || 0;
     
-    if (budget <= 0 || bidAmount <= 0) return { impressions: 0, clicks: 0, cost: 0 };
+    if (budget <= 0) return { impressions: 0, clicks: 0, cost: 0 };
+    if (form.pricingModel !== "flat" && bidAmount <= 0) return { impressions: 0, clicks: 0, cost: 0 };
     
     let impressions = 0;
     let clicks = 0;
@@ -708,19 +931,19 @@ export default function AdRegistrationScreen(): React.ReactElement {
     switch (form.pricingModel) {
       case "cpm":
         impressions = Math.round((budget / bidAmount) * 1000);
-        clicks = Math.round(impressions * 0.02); // 2% CTR estimate
+        clicks = Math.round(impressions * ESTIMATED_CTR);
         break;
       case "cpc":
         clicks = Math.round(budget / bidAmount);
-        impressions = Math.round(clicks / 0.02); // 2% CTR estimate
+        impressions = Math.round(clicks / ESTIMATED_CTR);
         break;
       case "cpa":
-        clicks = Math.round((budget / bidAmount) * 10); // 10 clicks per conversion
-        impressions = Math.round(clicks / 0.02);
+        clicks = Math.round((budget / bidAmount) * ESTIMATED_CLICKS_PER_CONVERSION);
+        impressions = Math.round(clicks / ESTIMATED_CTR);
         break;
       case "flat":
         impressions = estimatedReach;
-        clicks = Math.round(estimatedReach * 0.02);
+        clicks = Math.round(estimatedReach * ESTIMATED_CTR);
         break;
     }
     
@@ -731,11 +954,6 @@ export default function AdRegistrationScreen(): React.ReactElement {
   const aiSuggestions = useMemo(() => {
     return generateAISuggestions(form, hasMedia, mediaKind);
   }, [form, hasMedia, mediaKind]);
-
-  // Apply suggestion handler
-  const handleApplySuggestion = useCallback((field: keyof FormState, value: any) => {
-    updateField(field, value);
-  }, [updateField]);
 
   const handleSubmit = useCallback(async () => {
     if (isSubmittingRef.current || submitting) return;
@@ -795,14 +1013,9 @@ export default function AdRegistrationScreen(): React.ReactElement {
       Alert.alert("Ad Campaign Created!", "Your campaign is now under review and will be live within 24 hours.", [
         { text: "View Campaigns", onPress: () => router.replace("/admin-ad-review") },
         { text: "Create Another", onPress: () => {
-          setForm({
-            title: "", description: "", targetUrl: "", type: "regular", placement: "feed",
-            sponsored: true, isActive: true, pricingModel: "cpm", budget: "", bidAmount: "",
-            dailyBudgetLimit: "", callToAction: "learn_more", headline: "",
-            targetAgeRanges: ["18-24", "25-34"], targetGender: "all", targetLocations: [],
-            targetInterests: [], priority: 5, frequencyCap: "3", enableRetargeting: false,
-          });
+          setForm(INITIAL_FORM_STATE);
           setMediaUri("");
+          setMediaLabel("");
           setUploadedUrl("");
           setR2Metadata(null);
           setMediaKind(null);
@@ -873,16 +1086,18 @@ export default function AdRegistrationScreen(): React.ReactElement {
         keyboardVerticalOffset={0}
       >
         {/* Header */}
-        <View style={themedStyles.header}>
+        <View style={[themedStyles.header, tabletConstraintStyle]}>
           <TouchableOpacity
             style={themedStyles.iconButton}
-            onPress={() => router.back()}
-            accessibilityLabel="Go back"
+            onPress={confirmExit}
+            accessibilityLabel="Close campaign creator"
             accessibilityRole="button"
           >
             <Ionicons name="arrow-back" size={22} color={colors.text} />
           </TouchableOpacity>
-          <Text style={[themedStyles.title, { color: colors.text }]}>Create Campaign</Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.title, { color: colors.text }]}>
+            Create Campaign
+          </Text>
           <TouchableOpacity
             style={themedStyles.iconButton}
             onPress={() => Alert.alert("Need help?", "Contact support for campaign setup.")}
@@ -894,7 +1109,11 @@ export default function AdRegistrationScreen(): React.ReactElement {
         </View>
 
         {/* Step Indicator */}
-        <View style={themedStyles.stepIndicator} accessibilityRole="tablist" accessibilityLabel="Campaign creation steps">
+        <View
+          style={[themedStyles.stepIndicator, tabletConstraintStyle]}
+          accessibilityRole="tablist"
+          accessibilityLabel="Campaign creation steps"
+        >
           {FORM_STEPS.map((step, index) => {
             const isActive = currentStep === step.key;
             const isCompleted = index < currentStepIndex;
@@ -925,17 +1144,24 @@ export default function AdRegistrationScreen(): React.ReactElement {
                   },
                 ]}>
                   {isCompleted ? (
-                    <Ionicons name="checkmark" size={14} color="#FFFFFF" />
+                    <Ionicons name="checkmark" size={14} color={colors.onSuccess} />
                   ) : (
-                    <Text style={[themedStyles.stepNumber, { color: isActive ? "#FFFFFF" : colors.textMuted }]}>
+                    <Text
+                      maxFontSizeMultiplier={FONT_SCALE.label}
+                      style={[themedStyles.stepNumber, { color: isActive ? colors.primaryText : colors.textMuted }]}
+                    >
                       {index + 1}
                     </Text>
                   )}
                 </View>
-                <Text style={[
-                  themedStyles.stepLabel,
-                  { color: isActive ? colors.primary : colors.textMuted },
-                ]}>
+                <Text
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[
+                    themedStyles.stepLabel,
+                    { color: isActive ? colors.primaryAccent : colors.textMuted },
+                  ]}
+                  numberOfLines={1}
+                >
                   {step.label}
                 </Text>
               </TouchableOpacity>
@@ -944,19 +1170,20 @@ export default function AdRegistrationScreen(): React.ReactElement {
         </View>
 
         <ScrollView
+          ref={scrollViewRef}
           contentContainerStyle={[
             themedStyles.scroll,
-            isTablet && { maxWidth: contentMaxWidth, width: "100%", alignSelf: "center" },
+            tabletConstraintStyle,
           ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
         >
           {/* AI Suggestions Panel */}
           <AISuggestionsPanel
             suggestions={aiSuggestions}
             colors={colors}
             reduceMotion={reduceMotion}
-            onApplySuggestion={handleApplySuggestion}
           />
 
           {/* Step 1: Media/Creative */}
@@ -964,19 +1191,25 @@ export default function AdRegistrationScreen(): React.ReactElement {
             <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
                 <View style={themedStyles.sectionHeader}>
-                  <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Creative Assets</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.sectionTitle, { color: colors.text }]}>
+                    Creative Assets
+                  </Text>
                   <TouchableOpacity
                     style={themedStyles.tertiaryButton}
                     onPress={pickMedia}
                     disabled={uploading}
-                    accessibilityLabel="Pick media"
+                    accessibilityRole="button"
+                    accessibilityLabel={hasMedia ? "Replace creative media" : "Upload creative media"}
+                    accessibilityState={{ disabled: uploading, busy: uploading }}
                   >
                     {uploading ? (
-                      <ActivityIndicator size="small" color={colors.primary} />
+                      <ActivityIndicator size="small" color={colors.primaryAccent} />
                     ) : (
                       <>
-                        <Ionicons name="cloud-upload" size={16} color={colors.primary} />
-                        <Text style={[themedStyles.tertiaryLabel, { color: colors.primary }]}>Upload</Text>
+                        <Ionicons name="cloud-upload" size={16} color={colors.primaryAccent} />
+                        <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.tertiaryLabel, { color: colors.primaryAccent }]}>
+                          {hasMedia ? "Replace" : "Upload"}
+                        </Text>
                       </>
                     )}
                   </TouchableOpacity>
@@ -984,21 +1217,27 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
                 {!hasMedia && (
                   <TouchableOpacity 
-                    style={[themedStyles.uploadPlaceholder, { borderColor: colors.border }]}
+                    style={[themedStyles.uploadPlaceholder, { borderColor: colors.borderStrong }]}
                     onPress={pickMedia}
                     disabled={uploading}
+                    accessibilityRole="button"
+                    accessibilityLabel="Upload image or video creative"
+                    accessibilityState={{ disabled: uploading, busy: uploading }}
                   >
                     {uploading ? (
                       <>
-                        <ActivityIndicator size="large" color={colors.primary} />
-                        <Text style={[themedStyles.uploadPlaceholderText, { color: colors.primary, marginTop: SPACING.sm }]}>
+                        <ActivityIndicator size="large" color={colors.primaryAccent} />
+                        <Text
+                          maxFontSizeMultiplier={FONT_SCALE.label}
+                          style={[themedStyles.uploadPlaceholderText, themedStyles.tabularText, { color: colors.primaryAccent, marginTop: SPACING.sm }]}
+                        >
                           Uploading to R2... {Math.round(uploadProgress)}%
                         </Text>
                         <View style={[themedStyles.progressBar, { backgroundColor: colors.border }]}>
                           <View
                             style={[
                               themedStyles.progressFill,
-                              { backgroundColor: colors.primary, width: `${uploadProgress}%` }
+                              { backgroundColor: colors.primary, width: `${Math.min(100, Math.max(0, uploadProgress))}%` }
                             ]}
                           />
                         </View>
@@ -1006,10 +1245,10 @@ export default function AdRegistrationScreen(): React.ReactElement {
                     ) : (
                       <>
                           <MaterialCommunityIcons name="image-plus" size={48} color={colors.textMuted} />
-                          <Text style={[themedStyles.uploadPlaceholderText, { color: colors.textMuted }]}>
+                          <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.uploadPlaceholderText, { color: colors.textMuted }]}>
                             Tap to upload image or video
                           </Text>
-                          <Text style={[themedStyles.uploadHint, { color: colors.textMuted }]}>
+                          <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.uploadHint, { color: colors.textMuted }]}>
                             Recommended: 1200x628px (1.91:1) or 1080x1080 (1:1)
                           </Text>
                       </>
@@ -1017,12 +1256,18 @@ export default function AdRegistrationScreen(): React.ReactElement {
                   </TouchableOpacity>
                 )}
                 {mediaPreview}
-                {errors.media && <Text style={[themedStyles.error, { color: colors.error }]}>{errors.media}</Text>}
+                {errors.media && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.media}
+                  </Text>
+                )}
 
                 {/* Call-to-Action Selection */}
-                <Text style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>Call-to-Action Button</Text>
-                <View style={themedStyles.ctaGrid}>
-                  {(Object.keys(ctaOptions) as CTAType[]).slice(0, 8).map((cta) => {
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>
+                  Call-to-Action Button
+                </Text>
+                <View style={themedStyles.ctaGrid} accessibilityRole="radiogroup" accessibilityLabel="Call-to-action button options">
+                  {(Object.keys(ctaOptions) as CTAType[]).map((cta) => {
                     const active = form.callToAction === cta;
                     return (
                       <TouchableOpacity
@@ -1030,13 +1275,19 @@ export default function AdRegistrationScreen(): React.ReactElement {
                         style={[
                           themedStyles.ctaChip,
                           {
-                            borderColor: active ? colors.primary : colors.border,
-                            backgroundColor: active ? withAlpha(colors.primary, 0.1) : colors.background,
+                            borderColor: active ? colors.primary : colors.borderStrong,
+                            backgroundColor: active ? withAlpha(colors.primary, 0.12) : colors.background,
                           },
                         ]}
                         onPress={() => updateField("callToAction", cta)}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: active }}
+                        accessibilityLabel={ctaOptions[cta]}
                       >
-                        <Text style={[themedStyles.ctaChipText, { color: active ? colors.primary : colors.text }]}>
+                        <Text
+                          maxFontSizeMultiplier={FONT_SCALE.button}
+                          style={[themedStyles.ctaChipText, { color: active ? colors.primaryAccent : colors.text }]}
+                        >
                           {ctaOptions[cta]}
                         </Text>
                       </TouchableOpacity>
@@ -1049,12 +1300,13 @@ export default function AdRegistrationScreen(): React.ReactElement {
                   <View style={themedStyles.placementSectionHeader}>
                     <View>
                       <Text
+                        maxFontSizeMultiplier={FONT_SCALE.label}
                         style={[themedStyles.label, { color: colors.text, marginBottom: 0 }]}
                         accessibilityRole="header"
                       >
                         Ad Placement
                       </Text>
-                      <Text style={[themedStyles.placementSubtitle, { color: colors.textMuted }]}>
+                      <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.placementSubtitle, { color: colors.textMuted }]}>
                         Choose where your ad appears in the app
                       </Text>
                     </View>
@@ -1080,16 +1332,19 @@ export default function AdRegistrationScreen(): React.ReactElement {
                               : colors.textMuted
                           }
                         />
-                        <Text style={[
-                          themedStyles.placementReachText,
-                          {
-                            color: placementLabels[form.placement].reach === 'High'
-                              ? colors.success
-                              : placementLabels[form.placement].reach === 'Medium'
-                              ? colors.warning
-                              : colors.textMuted,
-                          },
-                        ]}>
+                        <Text
+                          maxFontSizeMultiplier={FONT_SCALE.label}
+                          style={[
+                            themedStyles.placementReachText,
+                            {
+                              color: placementLabels[form.placement].reach === 'High'
+                                ? colors.success
+                                : placementLabels[form.placement].reach === 'Medium'
+                                ? colors.warning
+                                : colors.textMuted,
+                            },
+                          ]}
+                        >
                           {placementLabels[form.placement].reach} reach
                         </Text>
                       </View>
@@ -1098,7 +1353,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
                   <View
                     style={themedStyles.placementGrid}
-                    role="radiogroup"
+                    accessibilityRole="radiogroup"
                     accessibilityLabel="Ad placement options"
                   >
                     {(Object.keys(placementLabels) as AdPlacement[]).map((placement) => {
@@ -1114,7 +1369,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
                           style={[
                             themedStyles.placementCard,
                             {
-                              borderColor: active ? colors.primary : colors.border,
+                              borderColor: active ? colors.primary : colors.borderStrong,
                               backgroundColor: active ? withAlpha(colors.primary, 0.08) : colors.card,
                             },
                             active && { borderWidth: 2 },
@@ -1132,20 +1387,22 @@ export default function AdRegistrationScreen(): React.ReactElement {
                             <MaterialCommunityIcons
                               name={config.icon as any}
                               size={22}
-                              color={active ? colors.primary : colors.textMuted}
+                              color={active ? colors.primaryAccent : colors.textMuted}
                             />
                           </View>
                           <View style={themedStyles.placementTextWrap}>
                             <Text
+                              maxFontSizeMultiplier={FONT_SCALE.label}
                               style={[
                                 themedStyles.placementLabel,
-                                { color: active ? colors.primary : colors.text },
+                                { color: active ? colors.primaryAccent : colors.text },
                               ]}
                               numberOfLines={1}
                             >
                               {config.label}
                             </Text>
                             <Text
+                              maxFontSizeMultiplier={FONT_SCALE.body}
                               style={[themedStyles.placementDesc, { color: colors.textMuted }]}
                               numberOfLines={2}
                             >
@@ -1161,7 +1418,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
                               themedStyles.placementCheckmark,
                               { backgroundColor: colors.primary },
                             ]}>
-                              <Ionicons name="checkmark" size={12} color="#FFFFFF" />
+                              <Ionicons name="checkmark" size={12} color={colors.primaryText} />
                             </View>
                           )}
                         </TouchableOpacity>
@@ -1177,68 +1434,147 @@ export default function AdRegistrationScreen(): React.ReactElement {
           {currentStep === "details" && (
             <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
-                <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Ad Copy</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.sectionTitle, { color: colors.text }]}>
+                  Ad Copy
+                </Text>
 
-                <Text style={[themedStyles.label, { color: colors.text }]}>Headline (optional)</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  Headline (optional)
+                </Text>
                 <TextInput
-                  style={[themedStyles.input, { borderColor: colors.border, color: colors.text }]}
+                  style={[
+                    themedStyles.input,
+                    {
+                      borderColor: errors.headline ? colors.error : focusedField === "headline" ? colors.borderFocus : colors.borderStrong,
+                      color: colors.text,
+                    },
+                  ]}
                   placeholder="Short attention-grabbing headline"
                   placeholderTextColor={colors.textMuted}
                   value={form.headline}
                   onChangeText={(t) => updateField("headline", t)}
+                  onFocus={() => setFocusedField("headline")}
+                  onBlur={() => setFocusedField((prev) => (prev === "headline" ? null : prev))}
+                  returnKeyType="next"
+                  onSubmitEditing={() => titleInputRef.current?.focus()}
                   maxLength={40}
+                  accessibilityLabel="Headline"
                 />
-                <Text style={[themedStyles.charCount, { color: colors.textMuted }]}>{form.headline.length}/40</Text>
+                {errors.headline && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.headline}
+                  </Text>
+                )}
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.charCount, themedStyles.tabularText, { color: colors.textMuted }]}>
+                  {form.headline.length}/40
+                </Text>
 
-                <Text style={[themedStyles.label, { color: colors.text }]}>Title *</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  Title *
+                </Text>
                 <TextInput
-                  style={[themedStyles.input, { borderColor: colors.border, color: colors.text }]}
+                  ref={titleInputRef}
+                  style={[
+                    themedStyles.input,
+                    {
+                      borderColor: errors.title ? colors.error : focusedField === "title" ? colors.borderFocus : colors.borderStrong,
+                      color: colors.text,
+                    },
+                  ]}
                   placeholder="Campaign title (shown in listings)"
                   placeholderTextColor={colors.textMuted}
                   value={form.title}
                   onChangeText={(t) => updateField("title", t)}
+                  onFocus={() => setFocusedField("title")}
+                  onBlur={() => setFocusedField((prev) => (prev === "title" ? null : prev))}
+                  returnKeyType="next"
+                  onSubmitEditing={() => descriptionInputRef.current?.focus()}
                   maxLength={60}
+                  accessibilityLabel="Campaign title"
                 />
-                {errors.title && <Text style={[themedStyles.error, { color: colors.error }]}>{errors.title}</Text>}
-                <Text style={[themedStyles.charCount, { color: colors.textMuted }]}>{form.title.length}/60</Text>
+                {errors.title && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.title}
+                  </Text>
+                )}
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.charCount, themedStyles.tabularText, { color: colors.textMuted }]}>
+                  {form.title.length}/60
+                </Text>
 
-                <Text style={[themedStyles.label, { color: colors.text }]}>Description *</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  Description *
+                </Text>
                 <TextInput
-                  style={[themedStyles.inputMultiline, { borderColor: colors.border, color: colors.text }]}
+                  ref={descriptionInputRef}
+                  style={[
+                    themedStyles.inputMultiline,
+                    {
+                      borderColor: errors.description ? colors.error : focusedField === "description" ? colors.borderFocus : colors.borderStrong,
+                      color: colors.text,
+                    },
+                  ]}
                   placeholder="Describe your offer - what makes it compelling?"
                   placeholderTextColor={colors.textMuted}
                   value={form.description}
                   onChangeText={(t) => updateField("description", t)}
+                  onFocus={() => setFocusedField("description")}
+                  onBlur={() => setFocusedField((prev) => (prev === "description" ? null : prev))}
                   multiline
                   numberOfLines={4}
                   maxLength={240}
                   textAlignVertical="top"
+                  accessibilityLabel="Ad description"
                 />
-                {errors.description && <Text style={[themedStyles.error, { color: colors.error }]}>{errors.description}</Text>}
-                <Text style={[themedStyles.charCount, { color: colors.textMuted }]}>{form.description.length}/240</Text>
+                {errors.description && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.description}
+                  </Text>
+                )}
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.charCount, themedStyles.tabularText, { color: colors.textMuted }]}>
+                  {form.description.length}/240
+                </Text>
 
-                <Text style={[themedStyles.label, { color: colors.text }]}>Destination URL *</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  Destination URL *
+                </Text>
                 <TextInput
-                  style={[themedStyles.input, { borderColor: colors.border, color: colors.text }]}
+                  ref={targetUrlInputRef}
+                  style={[
+                    themedStyles.input,
+                    {
+                      borderColor: errors.targetUrl ? colors.error : focusedField === "targetUrl" ? colors.borderFocus : colors.borderStrong,
+                      color: colors.text,
+                    },
+                  ]}
                   placeholder="https://your-website.com/landing-page"
                   placeholderTextColor={colors.textMuted}
                   value={form.targetUrl}
                   onChangeText={(t) => updateField("targetUrl", t)}
+                  onFocus={() => setFocusedField("targetUrl")}
+                  onBlur={() => setFocusedField((prev) => (prev === "targetUrl" ? null : prev))}
                   autoCapitalize="none"
+                  autoCorrect={false}
                   keyboardType="url"
+                  returnKeyType="done"
+                  accessibilityLabel="Destination URL"
                 />
-                {errors.targetUrl && <Text style={[themedStyles.error, { color: colors.error }]}>{errors.targetUrl}</Text>}
+                {errors.targetUrl && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.targetUrl}
+                  </Text>
+                )}
 
                 <View style={{ marginTop: SPACING.md }}>
                   <View style={themedStyles.adTypeSectionHeader}>
                     <View>
                       <Text
+                        maxFontSizeMultiplier={FONT_SCALE.label}
                         style={[themedStyles.label, { color: colors.text, marginBottom: 0 }]}
                         accessibilityRole="header"
                       >
                         Ad Type
                       </Text>
-                      <Text style={[themedStyles.adTypeSubtitle, { color: colors.textMuted }]}>
+                      <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.adTypeSubtitle, { color: colors.textMuted }]}>
                         Select the format that best fits your campaign goal
                       </Text>
                     </View>
@@ -1246,7 +1582,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
                   <View
                     style={themedStyles.adTypeGrid}
-                    role="radiogroup"
+                    accessibilityRole="radiogroup"
                     accessibilityLabel="Ad type options"
                   >
                     {(Object.keys(typeLabels) as FormState["type"][]).map((type) => {
@@ -1258,7 +1594,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
                           style={[
                             themedStyles.adTypeCard,
                             {
-                              borderColor: active ? colors.primary : colors.border,
+                              borderColor: active ? colors.primary : colors.borderStrong,
                               backgroundColor: active ? withAlpha(colors.primary, 0.08) : colors.card,
                             },
                             active && { borderWidth: 2 },
@@ -1271,7 +1607,12 @@ export default function AdRegistrationScreen(): React.ReactElement {
                         >
                           {config.recommended && (
                             <View style={[themedStyles.adTypeRecommendedBadge, { backgroundColor: colors.success }]}>
-                              <Text style={themedStyles.adTypeRecommendedText}>Recommended</Text>
+                              <Text
+                                maxFontSizeMultiplier={FONT_SCALE.label}
+                                style={[themedStyles.adTypeRecommendedText, { color: colors.onSuccess }]}
+                              >
+                                Recommended
+                              </Text>
                             </View>
                           )}
                           <View style={[
@@ -1281,16 +1622,20 @@ export default function AdRegistrationScreen(): React.ReactElement {
                             <MaterialCommunityIcons
                               name={config.icon as any}
                               size={24}
-                              color={active ? colors.primary : colors.textMuted}
+                              color={active ? colors.primaryAccent : colors.textMuted}
                             />
                           </View>
-                          <Text style={[
-                            themedStyles.adTypeLabel,
-                            { color: active ? colors.primary : colors.text },
-                          ]}>
+                          <Text
+                            maxFontSizeMultiplier={FONT_SCALE.label}
+                            style={[
+                              themedStyles.adTypeLabel,
+                              { color: active ? colors.primaryAccent : colors.text },
+                            ]}
+                          >
                             {config.label}
                           </Text>
                           <Text
+                            maxFontSizeMultiplier={FONT_SCALE.body}
                             style={[themedStyles.adTypeDesc, { color: colors.textMuted }]}
                             numberOfLines={2}
                           >
@@ -1303,18 +1648,21 @@ export default function AdRegistrationScreen(): React.ReactElement {
                             <Ionicons
                               name="flash"
                               size={12}
-                              color={active ? colors.primary : colors.textMuted}
+                              color={active ? colors.primaryAccent : colors.textMuted}
                             />
-                            <Text style={[
-                              themedStyles.adTypeBestForText,
-                              { color: active ? colors.primary : colors.textMuted },
-                            ]}>
+                            <Text
+                              maxFontSizeMultiplier={FONT_SCALE.label}
+                              style={[
+                                themedStyles.adTypeBestForText,
+                                { color: active ? colors.primaryAccent : colors.textMuted },
+                              ]}
+                            >
                               {config.bestFor}
                             </Text>
                           </View>
                           {active && (
                             <View style={[themedStyles.adTypeCheckmark, { backgroundColor: colors.primary }]}>
-                              <Ionicons name="checkmark" size={12} color="#FFFFFF" />
+                              <Ionicons name="checkmark" size={12} color={colors.primaryText} />
                             </View>
                           )}
                         </TouchableOpacity>
@@ -1330,39 +1678,50 @@ export default function AdRegistrationScreen(): React.ReactElement {
           {currentStep === "targeting" && (
             <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
-                <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Audience Targeting</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.sectionTitle, { color: colors.text }]}>
+                  Audience Targeting
+                </Text>
 
                 {/* Estimated Reach */}
                 <View style={[themedStyles.reachCard, { backgroundColor: withAlpha(colors.primary, 0.08) }]}>
-                  <MaterialCommunityIcons name="account-group" size={24} color={colors.primary} />
+                  <MaterialCommunityIcons name="account-group" size={24} color={colors.primaryAccent} />
                   <View style={themedStyles.reachInfo}>
-                    <Text style={[themedStyles.reachLabel, { color: colors.textMuted }]}>Estimated Daily Reach</Text>
-                    <Text style={[themedStyles.reachValue, { color: colors.primary }]}>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reachLabel, { color: colors.textMuted }]}>
+                      Estimated Daily Reach
+                    </Text>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.reachValue, themedStyles.tabularText, { color: colors.primaryAccent }]}>
                       {estimatedReach.toLocaleString()} users
                     </Text>
                   </View>
                 </View>
 
                 {/* Gender Selection */}
-                <Text style={[themedStyles.label, { color: colors.text }]}>Gender</Text>
-                <View style={themedStyles.chipRow}>
-                  {(["all", "male", "female"] as Gender[]).map((gender) => {
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  Gender
+                </Text>
+                <View style={themedStyles.chipRow} accessibilityRole="radiogroup" accessibilityLabel="Target gender">
+                  {(["all", "male", "female", "other"] as Gender[]).map((gender) => {
                     const active = form.targetGender === gender;
-                    const labels: Record<Gender, string> = { all: "All", male: "Male", female: "Female", other: "Other" };
                     return (
                       <TouchableOpacity
                         key={gender}
                         style={[
                           themedStyles.chip,
                           {
-                            borderColor: active ? colors.primary : colors.border,
-                            backgroundColor: active ? withAlpha(colors.primary, 0.08) : colors.background,
+                            borderColor: active ? colors.primary : colors.borderStrong,
+                            backgroundColor: active ? withAlpha(colors.primary, 0.1) : colors.background,
                           },
                         ]}
                         onPress={() => updateField("targetGender", gender)}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: active }}
+                        accessibilityLabel={GENDER_LABELS[gender]}
                       >
-                        <Text style={[themedStyles.chipLabel, { color: active ? colors.primary : colors.text }]}>
-                          {labels[gender]}
+                        <Text
+                          maxFontSizeMultiplier={FONT_SCALE.button}
+                          style={[themedStyles.chipLabel, { color: active ? colors.primaryAccent : colors.text }]}
+                        >
+                          {GENDER_LABELS[gender]}
                         </Text>
                       </TouchableOpacity>
                     );
@@ -1370,7 +1729,9 @@ export default function AdRegistrationScreen(): React.ReactElement {
                 </View>
 
                 {/* Age Ranges */}
-                <Text style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>Age Ranges</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>
+                  Age Ranges
+                </Text>
                 <View style={themedStyles.ageRangeGrid}>
                   {ageRangeOptions.map((age) => {
                     const active = form.targetAgeRanges.includes(age);
@@ -1380,23 +1741,31 @@ export default function AdRegistrationScreen(): React.ReactElement {
                         style={[
                           themedStyles.ageChip,
                           {
-                            borderColor: active ? colors.primary : colors.border,
+                            borderColor: active ? colors.primary : colors.borderStrong,
                             backgroundColor: active ? withAlpha(colors.primary, 0.1) : colors.background,
                           },
                         ]}
                         onPress={() => toggleArrayField("targetAgeRanges", age)}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: active }}
+                        accessibilityLabel={`Age range ${age}`}
                       >
-                        <Text style={[themedStyles.ageChipText, { color: active ? colors.primary : colors.text }]}>
+                        <Text
+                          maxFontSizeMultiplier={FONT_SCALE.button}
+                          style={[themedStyles.ageChipText, themedStyles.tabularText, { color: active ? colors.primaryAccent : colors.text }]}
+                        >
                           {age}
                         </Text>
-                        {active && <Ionicons name="checkmark-circle" size={16} color={colors.primary} />}
+                        {active && <Ionicons name="checkmark-circle" size={16} color={colors.primaryAccent} />}
                       </TouchableOpacity>
                     );
                   })}
                 </View>
 
                 {/* Interests */}
-                <Text style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>Interests (optional)</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>
+                  Interests (optional)
+                </Text>
                 <View style={themedStyles.interestsGrid}>
                   {interestCategories.map((interest) => {
                     const active = form.targetInterests.includes(interest);
@@ -1406,13 +1775,19 @@ export default function AdRegistrationScreen(): React.ReactElement {
                         style={[
                           themedStyles.interestChip,
                           {
-                            borderColor: active ? colors.success : colors.border,
-                            backgroundColor: active ? withAlpha(colors.success, 0.1) : colors.background,
+                            borderColor: active ? colors.success : colors.borderStrong,
+                            backgroundColor: active ? withAlpha(colors.success, 0.12) : colors.background,
                           },
                         ]}
                         onPress={() => toggleArrayField("targetInterests", interest)}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: active }}
+                        accessibilityLabel={interest}
                       >
-                        <Text style={[themedStyles.interestText, { color: active ? colors.success : colors.text }]}>
+                        <Text
+                          maxFontSizeMultiplier={FONT_SCALE.button}
+                          style={[themedStyles.interestText, { color: active ? colors.success : colors.text }]}
+                        >
                           {interest}
                         </Text>
                       </TouchableOpacity>
@@ -1423,16 +1798,19 @@ export default function AdRegistrationScreen(): React.ReactElement {
                 {/* Retargeting */}
                 <View style={[themedStyles.switchRow, { marginTop: SPACING.md }]}>
                   <View style={themedStyles.switchLabel}>
-                    <Text style={[themedStyles.label, { color: colors.text, marginBottom: 0 }]}>Enable Retargeting</Text>
-                    <Text style={[themedStyles.switchHint, { color: colors.textMuted }]}>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text, marginBottom: 0 }]}>
+                      Enable Retargeting
+                    </Text>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.switchHint, { color: colors.textMuted }]}>
                       Show ads to users who previously interacted
                     </Text>
                   </View>
                   <Switch
                     value={form.enableRetargeting}
                     onValueChange={(value) => updateField("enableRetargeting", value)}
-                    trackColor={{ true: withAlpha(colors.primary, 0.4), false: colors.border }}
+                    trackColor={{ true: withAlpha(colors.primary, 0.4), false: colors.borderStrong }}
                     thumbColor={form.enableRetargeting ? colors.primary : colors.textMuted}
+                    accessibilityLabel="Enable retargeting"
                   />
                 </View>
               </View>
@@ -1443,11 +1821,15 @@ export default function AdRegistrationScreen(): React.ReactElement {
           {currentStep === "budget" && (
             <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
-                <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Budget & Schedule</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.sectionTitle, { color: colors.text }]}>
+                  Budget & Schedule
+                </Text>
 
                 {/* Pricing Model */}
-                <Text style={[themedStyles.label, { color: colors.text }]}>Pricing Model</Text>
-                <View style={themedStyles.pricingGrid}>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  Pricing Model
+                </Text>
+                <View style={themedStyles.pricingGrid} accessibilityRole="radiogroup" accessibilityLabel="Pricing model">
                   {(Object.keys(pricingLabels) as PricingModel[]).map((model) => {
                     const active = form.pricingModel === model;
                     const config = pricingLabels[model];
@@ -1457,16 +1839,25 @@ export default function AdRegistrationScreen(): React.ReactElement {
                         style={[
                           themedStyles.pricingCard,
                           {
-                            borderColor: active ? colors.primary : colors.border,
+                            borderColor: active ? colors.primary : colors.borderStrong,
                             backgroundColor: active ? withAlpha(colors.primary, 0.08) : colors.card,
                           },
                         ]}
                         onPress={() => updateField("pricingModel", model)}
+                        accessibilityRole="radio"
+                        accessibilityState={{ checked: active }}
+                        accessibilityLabel={`${config.label}. ${config.description}`}
                       >
-                        <Text style={[themedStyles.pricingLabel, { color: active ? colors.primary : colors.text }]}>
+                        <Text
+                          maxFontSizeMultiplier={FONT_SCALE.label}
+                          style={[themedStyles.pricingLabel, { color: active ? colors.primaryAccent : colors.text }]}
+                        >
                           {config.label}
                         </Text>
-                        <Text style={[themedStyles.pricingDesc, { color: colors.textMuted }]}>
+                        <Text
+                          maxFontSizeMultiplier={FONT_SCALE.body}
+                          style={[themedStyles.pricingDesc, { color: colors.textMuted }]}
+                        >
                           {config.description}
                         </Text>
                       </TouchableOpacity>
@@ -1475,171 +1866,321 @@ export default function AdRegistrationScreen(): React.ReactElement {
                 </View>
 
                 {/* Budget Amount */}
-                <Text style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>Total Budget (UGX) *</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>
+                  Total Budget (UGX) *
+                </Text>
                 <TextInput
-                  style={[themedStyles.input, { borderColor: colors.border, color: colors.text }]}
+                  style={[
+                    themedStyles.input,
+                    themedStyles.tabularText,
+                    {
+                      borderColor: errors.budget ? colors.error : focusedField === "budget" ? colors.borderFocus : colors.borderStrong,
+                      color: colors.text,
+                    },
+                  ]}
                   placeholder="e.g., 500000"
                   placeholderTextColor={colors.textMuted}
                   value={form.budget}
                   onChangeText={(t) => updateField("budget", t.replace(/[^0-9]/g, ""))}
+                  onFocus={() => setFocusedField("budget")}
+                  onBlur={() => setFocusedField((prev) => (prev === "budget" ? null : prev))}
                   keyboardType="numeric"
+                  accessibilityLabel="Total budget in UGX"
                 />
-                {errors.budget && <Text style={[themedStyles.error, { color: colors.error }]}>{errors.budget}</Text>}
+                {errors.budget && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.budget}
+                  </Text>
+                )}
 
                 {/* Bid Amount */}
-                <Text style={[themedStyles.label, { color: colors.text }]}>
-                  Bid Amount (UGX per {form.pricingModel === "cpm" ? "1,000 impressions" : form.pricingModel === "cpc" ? "click" : "action"}) *
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  {form.pricingModel === "flat"
+                    ? "Daily Flat Rate (UGX, optional)"
+                    : `Bid Amount (UGX per ${form.pricingModel === "cpm" ? "1,000 impressions" : form.pricingModel === "cpc" ? "click" : "action"}) *`}
                 </Text>
                 <TextInput
-                  style={[themedStyles.input, { borderColor: colors.border, color: colors.text }]}
-                  placeholder={form.pricingModel === "cpm" ? "e.g., 5000" : "e.g., 500"}
+                  style={[
+                    themedStyles.input,
+                    themedStyles.tabularText,
+                    {
+                      borderColor: errors.bidAmount ? colors.error : focusedField === "bidAmount" ? colors.borderFocus : colors.borderStrong,
+                      color: colors.text,
+                    },
+                  ]}
+                  placeholder={form.pricingModel === "cpm" ? "e.g., 5000" : form.pricingModel === "flat" ? "Optional flat rate" : "e.g., 500"}
                   placeholderTextColor={colors.textMuted}
                   value={form.bidAmount}
                   onChangeText={(t) => updateField("bidAmount", t.replace(/[^0-9]/g, ""))}
+                  onFocus={() => setFocusedField("bidAmount")}
+                  onBlur={() => setFocusedField((prev) => (prev === "bidAmount" ? null : prev))}
                   keyboardType="numeric"
+                  accessibilityLabel="Bid amount in UGX"
                 />
-                {errors.bidAmount && <Text style={[themedStyles.error, { color: colors.error }]}>{errors.bidAmount}</Text>}
+                {errors.bidAmount && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.bidAmount}
+                  </Text>
+                )}
 
                 {/* Daily Budget Limit */}
-                <Text style={[themedStyles.label, { color: colors.text }]}>Daily Budget Limit (optional)</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  Daily Budget Limit (optional)
+                </Text>
                 <TextInput
-                  style={[themedStyles.input, { borderColor: colors.border, color: colors.text }]}
+                  style={[
+                    themedStyles.input,
+                    themedStyles.tabularText,
+                    {
+                      borderColor: errors.dailyBudgetLimit ? colors.error : focusedField === "dailyBudgetLimit" ? colors.borderFocus : colors.borderStrong,
+                      color: colors.text,
+                    },
+                  ]}
                   placeholder="Leave empty for no daily limit"
                   placeholderTextColor={colors.textMuted}
                   value={form.dailyBudgetLimit}
                   onChangeText={(t) => updateField("dailyBudgetLimit", t.replace(/[^0-9]/g, ""))}
+                  onFocus={() => setFocusedField("dailyBudgetLimit")}
+                  onBlur={() => setFocusedField((prev) => (prev === "dailyBudgetLimit" ? null : prev))}
                   keyboardType="numeric"
+                  accessibilityLabel="Daily budget limit in UGX"
                 />
+                {errors.dailyBudgetLimit && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.dailyBudgetLimit}
+                  </Text>
+                )}
 
                 {/* Estimated Performance */}
-                {Number(form.budget) > 0 && Number(form.bidAmount) > 0 && (
+                {Number(form.budget) > 0 && (form.pricingModel === "flat" || Number(form.bidAmount) > 0) && (
                   <View style={[themedStyles.estimateCard, { backgroundColor: withAlpha(colors.success, 0.08) }]}>
-                    <Text style={[themedStyles.estimateTitle, { color: colors.success }]}>Estimated Performance</Text>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.estimateTitle, { color: colors.success }]}>
+                      Estimated Performance
+                    </Text>
                     <View style={themedStyles.estimateGrid}>
                       <View style={themedStyles.estimateItem}>
-                        <Text style={[themedStyles.estimateValue, { color: colors.text }]}>
+                        <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.estimateValue, themedStyles.tabularText, { color: colors.text }]}>
                           {estimatedCost.impressions.toLocaleString()}
                         </Text>
-                        <Text style={[themedStyles.estimateLabel, { color: colors.textMuted }]}>Impressions</Text>
+                        <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.estimateLabel, { color: colors.textMuted }]}>
+                          Impressions
+                        </Text>
                       </View>
                       <View style={themedStyles.estimateItem}>
-                        <Text style={[themedStyles.estimateValue, { color: colors.text }]}>
+                        <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.estimateValue, themedStyles.tabularText, { color: colors.text }]}>
                           {estimatedCost.clicks.toLocaleString()}
                         </Text>
-                        <Text style={[themedStyles.estimateLabel, { color: colors.textMuted }]}>Est. Clicks</Text>
+                        <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.estimateLabel, { color: colors.textMuted }]}>
+                          Est. Clicks
+                        </Text>
                       </View>
                     </View>
                   </View>
                 )}
 
                 {/* Schedule */}
-                <Text style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>Campaign Schedule</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text, marginTop: SPACING.md }]}>
+                  Campaign Schedule
+                </Text>
                 <View style={themedStyles.dateRow}>
-                  <TouchableOpacity
-                    style={[themedStyles.dateButton, { borderColor: colors.border }]}
-                    onPress={() => setShowStartPicker(true)}
-                  >
-                    <Ionicons name="calendar" size={16} color={colors.textMuted} />
-                    <Text style={[themedStyles.dateLabel, { color: colors.text }]}>
-                      {form.startDate ? form.startDate.toLocaleDateString() : "Start date"}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[themedStyles.dateButton, { borderColor: colors.border }]}
-                    onPress={() => setShowEndPicker(true)}
-                  >
-                    <Ionicons name="calendar" size={16} color={colors.textMuted} />
-                    <Text style={[themedStyles.dateLabel, { color: colors.text }]}>
-                      {form.endDate ? form.endDate.toLocaleDateString() : "End date"}
-                    </Text>
-                  </TouchableOpacity>
+                  <View style={themedStyles.dateColumn}>
+                    <TouchableOpacity
+                      style={[themedStyles.dateButton, { borderColor: colors.borderStrong }]}
+                      onPress={() => setShowStartPicker(true)}
+                      accessibilityRole="button"
+                      accessibilityLabel={form.startDate ? `Start date ${form.startDate.toLocaleDateString()}` : "Select start date"}
+                    >
+                      <Ionicons name="calendar" size={16} color={colors.textMuted} />
+                      <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.dateLabel, themedStyles.tabularText, { color: colors.text }]}>
+                        {form.startDate ? form.startDate.toLocaleDateString() : "Start date"}
+                      </Text>
+                    </TouchableOpacity>
+                    {form.startDate && (
+                      <TouchableOpacity
+                        style={themedStyles.clearDateButton}
+                        onPress={() => updateField("startDate", undefined)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear start date"
+                      >
+                        <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.clearDateText, { color: colors.primaryAccent }]}>
+                          Clear start date
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  <View style={themedStyles.dateColumn}>
+                    <TouchableOpacity
+                      style={[themedStyles.dateButton, { borderColor: colors.borderStrong }]}
+                      onPress={() => setShowEndPicker(true)}
+                      accessibilityRole="button"
+                      accessibilityLabel={form.endDate ? `End date ${form.endDate.toLocaleDateString()}` : "Select end date"}
+                    >
+                      <Ionicons name="calendar" size={16} color={colors.textMuted} />
+                      <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.dateLabel, themedStyles.tabularText, { color: colors.text }]}>
+                        {form.endDate ? form.endDate.toLocaleDateString() : "End date"}
+                      </Text>
+                    </TouchableOpacity>
+                    {form.endDate && (
+                      <TouchableOpacity
+                        style={themedStyles.clearDateButton}
+                        onPress={() => updateField("endDate", undefined)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Clear end date"
+                      >
+                        <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.clearDateText, { color: colors.primaryAccent }]}>
+                          Clear end date
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 </View>
-                {errors.dates && <Text style={[themedStyles.error, { color: colors.error }]}>{errors.dates}</Text>}
+                {errors.dates && (
+                  <Text accessibilityRole="alert" accessibilityLiveRegion="polite" style={[themedStyles.error, { color: colors.error }]}>
+                    {errors.dates}
+                  </Text>
+                )}
 
                 {showStartPicker && (
-                  <DateTimePicker
-                    value={form.startDate || new Date()}
-                    mode="date"
-                    minimumDate={new Date()}
-                    onChange={(_, date) => {
-                      setShowStartPicker(false);
-                      if (date) updateField("startDate", date);
-                    }}
-                  />
+                  <View>
+                    <DateTimePicker
+                      value={form.startDate || new Date()}
+                      mode="date"
+                      minimumDate={new Date()}
+                      onChange={(event: DateTimePickerEvent, date?: Date) => {
+                        if (Platform.OS !== "ios" || event.type === "dismissed") {
+                          setShowStartPicker(false);
+                        }
+                        if (event.type === "set" && date) updateField("startDate", date);
+                      }}
+                    />
+                    {Platform.OS === "ios" && (
+                      <TouchableOpacity
+                        style={[themedStyles.clearDateButton, { alignSelf: "flex-end" }]}
+                        onPress={() => setShowStartPicker(false)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Done picking start date"
+                      >
+                        <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.clearDateText, { color: colors.primaryAccent }]}>
+                          Done
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 )}
                 {showEndPicker && (
-                  <DateTimePicker
-                    value={form.endDate || new Date()}
-                    mode="date"
-                    minimumDate={form.startDate || new Date()}
-                    onChange={(_, date) => {
-                      setShowEndPicker(false);
-                      if (date) updateField("endDate", date);
-                    }}
-                  />
+                  <View>
+                    <DateTimePicker
+                      value={form.endDate || form.startDate || new Date()}
+                      mode="date"
+                      minimumDate={form.startDate || new Date()}
+                      onChange={(event: DateTimePickerEvent, date?: Date) => {
+                        if (Platform.OS !== "ios" || event.type === "dismissed") {
+                          setShowEndPicker(false);
+                        }
+                        if (event.type === "set" && date) updateField("endDate", date);
+                      }}
+                    />
+                    {Platform.OS === "ios" && (
+                      <TouchableOpacity
+                        style={[themedStyles.clearDateButton, { alignSelf: "flex-end" }]}
+                        onPress={() => setShowEndPicker(false)}
+                        accessibilityRole="button"
+                        accessibilityLabel="Done picking end date"
+                      >
+                        <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.clearDateText, { color: colors.primaryAccent }]}>
+                          Done
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                 )}
 
                 {/* Advanced Settings */}
-                <Text style={[themedStyles.sectionTitle, { color: colors.text, marginTop: SPACING.lg }]}>Advanced</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.sectionTitle, { color: colors.text, marginTop: SPACING.lg }]}>
+                  Advanced
+                </Text>
                 
                 <View style={themedStyles.switchRow}>
                   <View style={themedStyles.switchLabel}>
-                    <Text style={[themedStyles.label, { color: colors.text, marginBottom: 0 }]}>Sponsored Label</Text>
-                    <Text style={[themedStyles.switchHint, { color: colors.textMuted }]}>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text, marginBottom: 0 }]}>
+                      Sponsored Label
+                    </Text>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.switchHint, { color: colors.textMuted }]}>
                       Shows &quot;Sponsored&quot; badge on ad
                     </Text>
                   </View>
                   <Switch
                     value={form.sponsored}
                     onValueChange={(value) => updateField("sponsored", value)}
-                    trackColor={{ true: withAlpha(colors.primary, 0.4), false: colors.border }}
+                    trackColor={{ true: withAlpha(colors.primary, 0.4), false: colors.borderStrong }}
                     thumbColor={form.sponsored ? colors.primary : colors.textMuted}
+                    accessibilityLabel="Show Sponsored label"
                   />
                 </View>
 
                 <View style={themedStyles.switchRow}>
                   <View style={themedStyles.switchLabel}>
-                    <Text style={[themedStyles.label, { color: colors.text, marginBottom: 0 }]}>Start Immediately</Text>
-                    <Text style={[themedStyles.switchHint, { color: colors.textMuted }]}>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text, marginBottom: 0 }]}>
+                      Start Immediately
+                    </Text>
+                    <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.switchHint, { color: colors.textMuted }]}>
                       Ad goes live after approval
                     </Text>
                   </View>
                   <Switch
                     value={form.isActive}
                     onValueChange={(value) => updateField("isActive", value)}
-                    trackColor={{ true: withAlpha(colors.primary, 0.4), false: colors.border }}
+                    trackColor={{ true: withAlpha(colors.primary, 0.4), false: colors.borderStrong }}
                     thumbColor={form.isActive ? colors.primary : colors.textMuted}
+                    accessibilityLabel="Start immediately after approval"
                   />
                 </View>
 
                 {/* Frequency Cap */}
-                <Text style={[themedStyles.label, { color: colors.text }]}>Frequency Cap (per user/day)</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, { color: colors.text }]}>
+                  Frequency Cap (per user/day)
+                </Text>
                 <TextInput
-                  style={[themedStyles.input, { borderColor: colors.border, color: colors.text }]}
+                  style={[
+                    themedStyles.input,
+                    themedStyles.tabularText,
+                    {
+                      borderColor: focusedField === "frequencyCap" ? colors.borderFocus : colors.borderStrong,
+                      color: colors.text,
+                    },
+                  ]}
                   placeholder="3"
                   placeholderTextColor={colors.textMuted}
                   value={form.frequencyCap}
                   onChangeText={(t) => updateField("frequencyCap", t.replace(/[^0-9]/g, ""))}
+                  onFocus={() => setFocusedField("frequencyCap")}
+                  onBlur={() => setFocusedField((prev) => (prev === "frequencyCap" ? null : prev))}
                   keyboardType="numeric"
                   maxLength={2}
+                  accessibilityLabel="Frequency cap per user per day"
                 />
 
-                {/* Priority Slider */}
-                <Text style={[themedStyles.label, { color: colors.text }]}>Priority: {form.priority}/10</Text>
+                {/* Priority Selector */}
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.label, themedStyles.tabularText, { color: colors.text }]}>
+                  Priority: {form.priority}/10
+                </Text>
                 <View style={themedStyles.priorityRow}>
                   {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((p) => (
                     <TouchableOpacity
                       key={p}
-                      style={[
-                        themedStyles.priorityDot,
-                        { backgroundColor: p <= form.priority ? colors.primary : colors.border },
-                      ]}
+                      style={themedStyles.priorityTouch}
                       onPress={() => updateField("priority", p)}
-                      hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
                       accessibilityRole="button"
                       accessibilityLabel={`Set priority to ${p} out of 10`}
                       accessibilityState={{ selected: p === form.priority }}
-                    />
+                    >
+                      <View
+                        style={[
+                          themedStyles.priorityDot,
+                          { backgroundColor: p <= form.priority ? colors.primary : colors.borderStrong },
+                        ]}
+                      />
+                    </TouchableOpacity>
                   ))}
                 </View>
               </View>
@@ -1651,63 +2192,67 @@ export default function AdRegistrationScreen(): React.ReactElement {
             <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               {/* Ad Preview */}
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
-                <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Ad Preview</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.sectionTitle, { color: colors.text }]}>
+                  Ad Preview
+                </Text>
                 {mediaPreview}
-                <Text style={[themedStyles.previewTitle, { color: colors.text }]}>
+                <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.previewTitle, { color: colors.text }]}>
                   {form.headline || form.title || "Your Ad Title"}
                 </Text>
-                <Text style={[themedStyles.previewDesc, { color: colors.textMuted }]} numberOfLines={2}>
+                <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.previewDesc, { color: colors.textMuted }]} numberOfLines={2}>
                   {form.description || "Your ad description will appear here"}
                 </Text>
               </View>
 
               {/* Campaign Summary */}
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border, marginTop: SPACING.md }]}> 
-                <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Campaign Summary</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[themedStyles.sectionTitle, { color: colors.text }]}>
+                  Campaign Summary
+                </Text>
                 
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Ad Type</Text>
-                  <Text style={[themedStyles.reviewValue, { color: colors.text }]}>{typeLabels[form.type].label}</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Ad Type</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, { color: colors.text }]}>{typeLabels[form.type].label}</Text>
                 </View>
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Placement</Text>
-                  <Text style={[themedStyles.reviewValue, { color: colors.text }]}>{placementLabels[form.placement].label}</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Placement</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, { color: colors.text }]}>{placementLabels[form.placement].label}</Text>
                 </View>
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Call-to-Action</Text>
-                  <Text style={[themedStyles.reviewValue, { color: colors.text }]}>{ctaOptions[form.callToAction]}</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Call-to-Action</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, { color: colors.text }]}>{ctaOptions[form.callToAction]}</Text>
                 </View>
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Target Audience</Text>
-                  <Text style={[themedStyles.reviewValue, { color: colors.text }]}>
-                    {form.targetGender === "all" ? "All genders" : form.targetGender}, {form.targetAgeRanges.join(", ")}
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Target Audience</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, { color: colors.text }]}>
+                    {form.targetGender === "all" ? "All genders" : GENDER_LABELS[form.targetGender]}, {form.targetAgeRanges.length > 0 ? form.targetAgeRanges.join(", ") : "All ages"}
                   </Text>
                 </View>
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Pricing Model</Text>
-                  <Text style={[themedStyles.reviewValue, { color: colors.text }]}>{pricingLabels[form.pricingModel].label}</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Pricing Model</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, { color: colors.text }]}>{pricingLabels[form.pricingModel].label}</Text>
                 </View>
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Total Budget</Text>
-                  <Text style={[themedStyles.reviewValue, { color: colors.primary }]}>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Total Budget</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, themedStyles.tabularText, { color: colors.primaryAccent }]}>
                     UGX {Number(form.budget || 0).toLocaleString()}
                   </Text>
                 </View>
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Schedule</Text>
-                  <Text style={[themedStyles.reviewValue, { color: colors.text }]}>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Schedule</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, themedStyles.tabularText, { color: colors.text }]}>
                     {form.startDate ? form.startDate.toLocaleDateString() : "ASAP"} → {form.endDate ? form.endDate.toLocaleDateString() : "Ongoing"}
                   </Text>
                 </View>
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Est. Reach</Text>
-                  <Text style={[themedStyles.reviewValue, { color: colors.success }]}>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Est. Reach</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, themedStyles.tabularText, { color: colors.success }]}>
                     ~{estimatedReach.toLocaleString()} users/day
                   </Text>
                 </View>
                 <View style={themedStyles.reviewRow}>
-                  <Text style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Status</Text>
-                  <Text style={[themedStyles.reviewValue, { color: form.isActive ? colors.success : colors.warning }]}>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[themedStyles.reviewLabel, { color: colors.textMuted }]}>Status</Text>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.reviewValue, { color: form.isActive ? colors.success : colors.warning }]}>
                     {form.isActive ? "Will go live after approval" : "Paused (manual activation)"}
                   </Text>
                 </View>
@@ -1716,7 +2261,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
               {/* Terms */}
               <View style={[themedStyles.termsCard, { backgroundColor: withAlpha(colors.warning, 0.08), borderColor: colors.warning }]}> 
                 <Ionicons name="information-circle" size={20} color={colors.warning} />
-                <Text style={[themedStyles.termsText, { color: colors.text }]}>
+                <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[themedStyles.termsText, { color: colors.text }]}>
                   By creating this campaign, you agree to our Advertising Policies. Ads are subject to review and may be rejected if they violate our guidelines.
                 </Text>
               </View>
@@ -1726,14 +2271,18 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
         {/* Footer Navigation */}
         <View style={[themedStyles.footer, { backgroundColor: colors.card, borderColor: colors.border }]}> 
-          <View style={themedStyles.footerButtons}>
+          <View style={[themedStyles.footerButtons, tabletConstraintStyle]}>
             {!isFirstStep && (
               <TouchableOpacity
-                style={[themedStyles.secondaryButton, { borderColor: colors.border }]}
+                style={[themedStyles.secondaryButton, { borderColor: colors.borderStrong }]}
                 onPress={handleBack}
+                accessibilityRole="button"
+                accessibilityLabel="Go to previous step"
               >
                 <Ionicons name="arrow-back" size={18} color={colors.text} />
-                <Text style={[themedStyles.secondaryButtonText, { color: colors.text }]}>Back</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.secondaryButtonText, { color: colors.text }]}>
+                  Back
+                </Text>
               </TouchableOpacity>
             )}
             <View style={themedStyles.footerSpacer} />
@@ -1756,12 +2305,13 @@ export default function AdRegistrationScreen(): React.ReactElement {
                   }
                 }}
                 accessibilityRole="button"
+                accessibilityLabel={uploading ? "Uploading media" : "Continue to next step"}
                 accessibilityState={{ disabled: uploading, busy: uploading }}
               >
-                <Text style={themedStyles.primaryButtonText}>
+                <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[themedStyles.primaryButtonText, { color: colors.primaryText }]}>
                   {uploading ? "Uploading..." : "Continue"}
                 </Text>
-                <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
+                <Ionicons name="arrow-forward" size={18} color={colors.primaryText} />
               </TouchableOpacity>
             )}
           </View>
@@ -1771,16 +2321,27 @@ export default function AdRegistrationScreen(): React.ReactElement {
   );
 }
 
-const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { top: number; bottom: number }) =>
+export default function AdRegistrationScreen(): React.ReactElement {
+  return (
+    <ErrorBoundary screenName="AdRegistration">
+      <AdRegistrationContent />
+    </ErrorBoundary>
+  );
+}
+
+const createStyles = (colors: ReturnType<typeof useTheme>["colors"]) =>
   StyleSheet.create({
     safeArea: {
       flex: 1,
       backgroundColor: colors.background,
     },
     flex: { flex: 1 },
+    tabularText: {
+      fontVariant: ["tabular-nums"],
+    },
     scroll: {
       padding: SPACING.lg,
-      paddingBottom: insets.bottom + SPACING['2xl'],
+      paddingBottom: SPACING["2xl"],
       gap: SPACING.lg,
     },
     header: {
@@ -1807,12 +2368,14 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       flexDirection: "row",
       justifyContent: "space-between",
       paddingHorizontal: SPACING.md,
-      paddingVertical: SPACING.md,
+      paddingVertical: SPACING.sm,
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
     },
     stepItem: {
       alignItems: "center",
+      justifyContent: "center",
+      minHeight: COMPONENT_SIZE.touchTarget,
       flex: 1,
     },
     stepCircle: {
@@ -1830,7 +2393,7 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
     },
     stepLabel: {
       fontFamily: TYPOGRAPHY.fontFamily.medium,
-      fontSize: 10,
+      fontSize: 11,
     },
     card: {
       borderRadius: RADIUS.lg,
@@ -1851,9 +2414,11 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
     tertiaryButton: {
       flexDirection: "row",
       alignItems: "center",
+      justifyContent: "center",
+      minHeight: COMPONENT_SIZE.touchTarget,
       gap: SPACING.xs,
       paddingVertical: SPACING.xs,
-      paddingHorizontal: SPACING.sm,
+      paddingHorizontal: SPACING.md,
       borderRadius: RADIUS.full,
       backgroundColor: withAlpha(colors.primary, 0.08),
     },
@@ -1953,7 +2518,6 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
     ctaOverlayText: {
       fontFamily: TYPOGRAPHY.fontFamily.bold,
       fontSize: TYPOGRAPHY.fontSize.sm,
-      color: "#FFFFFF",
     },
     // Placement Section
     placementSectionHeader: {
@@ -2044,6 +2608,8 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       marginVertical: SPACING.xs,
     },
     chip: {
+      minHeight: COMPONENT_SIZE.touchTarget,
+      justifyContent: "center",
       paddingVertical: SPACING.sm,
       paddingHorizontal: SPACING.md,
       borderRadius: RADIUS.md,
@@ -2123,7 +2689,7 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
     },
     adTypeBestForText: {
       fontFamily: TYPOGRAPHY.fontFamily.medium,
-      fontSize: 10,
+      fontSize: 11,
     },
     adTypeRecommendedBadge: {
       position: "absolute" as const,
@@ -2135,8 +2701,7 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
     },
     adTypeRecommendedText: {
       fontFamily: TYPOGRAPHY.fontFamily.bold,
-      fontSize: 9,
-      color: "#FFFFFF",
+      fontSize: 11,
       textTransform: "uppercase" as const,
       letterSpacing: 0.5,
     },
@@ -2177,6 +2742,8 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
     ageChip: {
       flexDirection: "row",
       alignItems: "center",
+      justifyContent: "center",
+      minHeight: COMPONENT_SIZE.touchTarget,
       gap: SPACING.xs,
       paddingVertical: SPACING.sm,
       paddingHorizontal: SPACING.md,
@@ -2193,8 +2760,10 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       gap: SPACING.xs,
     },
     interestChip: {
+      minHeight: COMPONENT_SIZE.touchTarget,
+      justifyContent: "center",
       paddingVertical: SPACING.xs,
-      paddingHorizontal: SPACING.sm,
+      paddingHorizontal: SPACING.md,
       borderRadius: RADIUS.full,
       borderWidth: 1,
     },
@@ -2273,14 +2842,28 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       flexDirection: "row",
       gap: SPACING.sm,
     },
-    dateButton: {
+    dateColumn: {
       flex: 1,
+      gap: SPACING.xs,
+    },
+    dateButton: {
+      minHeight: COMPONENT_SIZE.touchTarget,
       flexDirection: "row",
       alignItems: "center",
       gap: SPACING.sm,
       padding: SPACING.md,
       borderWidth: 1,
       borderRadius: RADIUS.md,
+    },
+    clearDateButton: {
+      minHeight: COMPONENT_SIZE.touchTarget,
+      justifyContent: "center",
+      alignSelf: "flex-start",
+      paddingHorizontal: SPACING.xs,
+    },
+    clearDateText: {
+      fontFamily: TYPOGRAPHY.fontFamily.medium,
+      fontSize: TYPOGRAPHY.fontSize.xs,
     },
     dateLabel: {
       fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -2290,12 +2873,18 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
     priorityRow: {
       flexDirection: "row",
       justifyContent: "space-between",
-      marginTop: SPACING.sm,
+      marginTop: SPACING.xs,
+    },
+    priorityTouch: {
+      flex: 1,
+      minHeight: COMPONENT_SIZE.touchTarget,
+      alignItems: "center",
+      justifyContent: "center",
     },
     priorityDot: {
-      width: 28,
-      height: 28,
-      borderRadius: 14,
+      width: 22,
+      height: 22,
+      borderRadius: 11,
     },
     // Review Styles
     reviewRow: {
@@ -2346,10 +2935,56 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       borderRadius: RADIUS.md,
       overflow: "hidden",
       height: 180,
+      position: "relative",
     },
     previewImage: {
       width: "100%",
       height: "100%",
+    },
+    videoPreviewCard: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: SPACING.lg,
+      gap: SPACING.xs,
+    },
+    videoPreviewIconWrap: {
+      width: 56,
+      height: 56,
+      borderRadius: 28,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: SPACING.xs,
+    },
+    videoPreviewTitle: {
+      fontFamily: TYPOGRAPHY.fontFamily.bold,
+      fontSize: TYPOGRAPHY.fontSize.sm,
+    },
+    videoPreviewMeta: {
+      fontFamily: TYPOGRAPHY.fontFamily.regular,
+      fontSize: TYPOGRAPHY.fontSize.xs,
+    },
+    removeMediaButton: {
+      position: "absolute",
+      top: SPACING.xs,
+      left: SPACING.xs,
+      width: COMPONENT_SIZE.touchTarget,
+      height: COMPONENT_SIZE.touchTarget,
+      borderRadius: RADIUS.full,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    uploadOverlay: {
+      ...StyleSheet.absoluteFillObject,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: SPACING.lg,
+    },
+    uploadOverlayText: {
+      fontFamily: TYPOGRAPHY.fontFamily.bold,
+      fontSize: TYPOGRAPHY.fontSize.sm,
+      color: "#FFFFFF",
+      marginTop: SPACING.sm,
     },
     previewBadge: {
       position: "absolute",
@@ -2381,8 +3016,10 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       flex: 1,
     },
     secondaryButton: {
+      minHeight: COMPONENT_SIZE.touchTarget,
       flexDirection: "row",
       alignItems: "center",
+      justifyContent: "center",
       gap: SPACING.xs,
       paddingVertical: SPACING.sm,
       paddingHorizontal: SPACING.md,
@@ -2394,8 +3031,10 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       fontSize: TYPOGRAPHY.fontSize.sm,
     },
     primaryButtonCustom: {
+      minHeight: COMPONENT_SIZE.touchTarget,
       flexDirection: "row",
       alignItems: "center",
+      justifyContent: "center",
       gap: SPACING.xs,
       paddingVertical: SPACING.md,
       paddingHorizontal: SPACING.xl,
@@ -2404,6 +3043,5 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
     primaryButtonText: {
       fontFamily: TYPOGRAPHY.fontFamily.bold,
       fontSize: TYPOGRAPHY.fontSize.base,
-      color: "#FFFFFF",
     },
   });

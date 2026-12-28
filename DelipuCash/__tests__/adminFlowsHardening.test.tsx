@@ -47,6 +47,7 @@ import { Gift, Settings2, ShieldCheck } from 'lucide-react-native';
 jest.mock('expo-router', () => ({
   __esModule: true,
   router: { push: jest.fn(), back: jest.fn(), replace: jest.fn() },
+  useFocusEffect: () => {},
 }));
 
 jest.mock('@/utils/accessibility', () => {

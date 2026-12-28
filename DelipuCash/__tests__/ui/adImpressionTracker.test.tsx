@@ -11,7 +11,7 @@
  * QueryClient run so the de-dup logic is exercised end to end.
  */
 import React from 'react';
-import { renderHook, waitFor } from '@testing-library/react-native';
+import { renderHook } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useAdImpressionTracker } from '@/services/adHooksRefactored';
 import { adApi } from '@/services/adApi';
@@ -32,49 +32,121 @@ function wrapper({ children }: { children: React.ReactNode }) {
   return <QueryClientProvider client={qc}>{children}</QueryClientProvider>;
 }
 
-const ad = { id: 'ad-1' } as Parameters<typeof useAdImpressionTracker>[0];
+const displayAd = { id: 'ad-1', videoUrl: null } as Parameters<typeof useAdImpressionTracker>[0];
+const displayAd2 = { id: 'ad-2', videoUrl: null } as Parameters<typeof useAdImpressionTracker>[0];
+const videoAd = { id: 'ad-v', videoUrl: 'https://cdn.example.com/ad.mp4' } as Parameters<typeof useAdImpressionTracker>[0];
 
-beforeEach(() => recordAdImpression.mockClear());
+beforeEach(() => {
+  jest.useFakeTimers();
+  recordAdImpression.mockClear();
+});
 
-describe('useAdImpressionTracker — one impression per view', () => {
-  it('records exactly one impression per visible→invisible cycle, with an eventId', async () => {
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+describe('useAdImpressionTracker — IAB viewability and dedup', () => {
+  it('records exactly one impression per visible→invisible cycle after 1s with an eventId', async () => {
     const { rerender } = renderHook(
-      ({ vis }: { vis: boolean }) => useAdImpressionTracker(ad, 'feed', vis),
+      ({ vis }: { vis: boolean }) => useAdImpressionTracker(displayAd, 'feed', vis),
       { wrapper, initialProps: { vis: true } }
     );
+    jest.advanceTimersByTime(1050);
     rerender({ vis: false });
+    await Promise.resolve();
 
-    await waitFor(() => expect(recordAdImpression).toHaveBeenCalledTimes(1));
+    expect(recordAdImpression).toHaveBeenCalledTimes(1);
     expect(recordAdImpression.mock.calls[0][0].eventId).toBeTruthy();
+    expect(recordAdImpression.mock.calls[0][0].adId).toBe('ad-1');
   });
 
-  it('records once on unmount while still visible', async () => {
-    const { unmount } = renderHook(() => useAdImpressionTracker(ad, 'feed', true), { wrapper });
+  it('skips display impressions shorter than 1000ms or below 50% viewport', async () => {
+    const { rerender } = renderHook(
+      ({ vis, vp }: { vis: boolean; vp: number }) => useAdImpressionTracker(displayAd, 'feed', vis, vp),
+      { wrapper, initialProps: { vis: true, vp: 100 } }
+    );
+    jest.advanceTimersByTime(500);
+    rerender({ vis: false, vp: 100 });
+    await Promise.resolve();
+    expect(recordAdImpression).not.toHaveBeenCalled();
+
+    rerender({ vis: true, vp: 40 });
+    jest.advanceTimersByTime(1500);
+    rerender({ vis: false, vp: 40 });
+    await Promise.resolve();
+    expect(recordAdImpression).not.toHaveBeenCalled();
+  });
+
+  it('enforces 2000ms minimum duration for video ads', async () => {
+    const { rerender } = renderHook(
+      ({ vis }: { vis: boolean }) => useAdImpressionTracker(videoAd, 'video', vis),
+      { wrapper, initialProps: { vis: true } }
+    );
+    jest.advanceTimersByTime(1500);
+    rerender({ vis: false });
+    await Promise.resolve();
+    expect(recordAdImpression).not.toHaveBeenCalled();
+
+    rerender({ vis: true });
+    jest.advanceTimersByTime(2100);
+    rerender({ vis: false });
+    await Promise.resolve();
+    expect(recordAdImpression).toHaveBeenCalledTimes(1);
+    expect(recordAdImpression.mock.calls[0][0].adId).toBe('ad-v');
+  });
+
+  it('flushes previous ad when ad.id swaps while remaining visible', async () => {
+    const { rerender, unmount } = renderHook(
+      ({ ad }: { ad: Parameters<typeof useAdImpressionTracker>[0] }) =>
+        useAdImpressionTracker(ad, 'feed', true),
+      { wrapper, initialProps: { ad: displayAd } }
+    );
+    jest.advanceTimersByTime(1100);
+    rerender({ ad: displayAd2 });
+    await Promise.resolve();
+    expect(recordAdImpression).toHaveBeenCalledTimes(1);
+    expect(recordAdImpression.mock.calls[0][0].adId).toBe('ad-1');
+
+    jest.advanceTimersByTime(1100);
     unmount();
-    await waitFor(() => expect(recordAdImpression).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(recordAdImpression).toHaveBeenCalledTimes(2);
+    expect(recordAdImpression.mock.calls[1][0].adId).toBe('ad-2');
+  });
+
+  it('records once on unmount while still visible after 1s', async () => {
+    const { unmount } = renderHook(() => useAdImpressionTracker(displayAd, 'feed', true), { wrapper });
+    jest.advanceTimersByTime(1100);
+    unmount();
+    await Promise.resolve();
+    expect(recordAdImpression).toHaveBeenCalledTimes(1);
   });
 
   it('does not re-fire on extra invisible re-renders (no double-count)', async () => {
     const { rerender } = renderHook(
-      ({ vis }: { vis: boolean }) => useAdImpressionTracker(ad, 'feed', vis),
+      ({ vis }: { vis: boolean }) => useAdImpressionTracker(displayAd, 'feed', vis),
       { wrapper, initialProps: { vis: true } }
     );
+    jest.advanceTimersByTime(1100);
     rerender({ vis: false });
     rerender({ vis: false });
     rerender({ vis: false });
+    await Promise.resolve();
 
-    await waitFor(() => expect(recordAdImpression).toHaveBeenCalledTimes(1));
     expect(recordAdImpression).toHaveBeenCalledTimes(1);
   });
 
   it('records a separate impression for a second view (visible→invisible twice)', async () => {
     const { rerender } = renderHook(
-      ({ vis }: { vis: boolean }) => useAdImpressionTracker(ad, 'feed', vis),
+      ({ vis }: { vis: boolean }) => useAdImpressionTracker(displayAd, 'feed', vis),
       { wrapper, initialProps: { vis: true } }
     );
-    rerender({ vis: false }); // view 1 recorded
-    rerender({ vis: true });  // new view starts
-    rerender({ vis: false }); // view 2 recorded
-    await waitFor(() => expect(recordAdImpression).toHaveBeenCalledTimes(2));
+    jest.advanceTimersByTime(1100);
+    rerender({ vis: false });
+    rerender({ vis: true });
+    jest.advanceTimersByTime(1100);
+    rerender({ vis: false });
+    await Promise.resolve();
+    expect(recordAdImpression).toHaveBeenCalledTimes(2);
   });
 });

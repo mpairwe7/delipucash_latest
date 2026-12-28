@@ -23,6 +23,9 @@ export {
   getRandomAdFromPool,
 } from './AdUIStore';
 export type {
+  AdType,
+  AdPlacement,
+  AdFrequency,
   AdPreferences,
   LocalAdImpression,
   LocalAdMetrics,
@@ -46,34 +49,6 @@ export {
   selectCreativeExposureCounts,
   selectCrossSessionExposure,
 } from './AdUIStore';
-
-// ============================================================================
-// Legacy Ad Store (deprecated - kept for backward compatibility)
-// TODO: Migrate remaining usages to TanStack Query + AdUIStore
-// ============================================================================
-export { useAdStore } from './AdStore';
-export type { 
-  AdType, 
-  AdPlacement, 
-  AdStatus, 
-  AdMetrics, 
-  // Note: AdPreferences is now exported from AdUIStore
-  AdImpression,
-  AdState,
-  AdActions,
-  Ad,
-} from './AdStore';
-
-// Legacy Ad Selectors (deprecated - prefer AdUIStore selectors)
-export {
-  selectActiveAds,
-  selectFeaturedAds,
-  selectBannerAds,
-  selectVideoAds,
-  selectAdMetrics as selectLegacyAdMetrics,
-  selectTotalImpressions,
-  selectAdPreferences as selectLegacyAdPreferences,
-} from './AdStore';
 
 // ============================================================================
 // Survey Response UI Store (NEW - Industry Standard)

@@ -15,15 +15,20 @@ const ADS_TTL_MS = Math.min(5 * 60 * 1000, mediaCacheMaxMs(URL_EXPIRY.DOWNLOAD_U
  * Replace public R2 URLs with signed URLs for ad media.
  */
 async function signAdUrls(ad) {
+  const safeKey = (key) =>
+    key && ad.userId && isOwnedAdStorageKey(key, ad.userId) ? key : null;
+  const imageKey = safeKey(ad.r2ImageKey);
+  const videoKey = safeKey(ad.r2VideoKey);
+  const thumbKey = safeKey(ad.r2ThumbnailKey);
   const [imageUrl, videoUrl, thumbnailUrl] = await Promise.all([
-    ad.r2ImageKey
-      ? getSignedDownloadUrl(ad.r2ImageKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
+    imageKey
+      ? getSignedDownloadUrl(imageKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
       : Promise.resolve(ad.imageUrl),
-    ad.r2VideoKey
-      ? getSignedDownloadUrl(ad.r2VideoKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
+    videoKey
+      ? getSignedDownloadUrl(videoKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
       : Promise.resolve(ad.videoUrl),
-    ad.r2ThumbnailKey
-      ? getSignedDownloadUrl(ad.r2ThumbnailKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
+    thumbKey
+      ? getSignedDownloadUrl(thumbKey, URL_EXPIRY.DOWNLOAD_URL_EXPIRY)
       : Promise.resolve(ad.thumbnailUrl),
   ]);
   return { imageUrl, videoUrl, thumbnailUrl };
@@ -109,12 +114,19 @@ const servableAdWhere = (now) => ({
   ],
 });
 
+function isValidAdIdParam(adId) {
+  return typeof adId === 'string' && adId.trim().length > 0 && adId.length <= 128;
+}
+
 /**
  * Load the ad named by req.params.adId and authorize the caller as its owner OR an
- * ADMIN/MODERATOR. Sends the 404/403 response and returns null on failure; returns the
- * ad on success. Callers must `if (!ad) return;` after invoking.
+ * ADMIN/MODERATOR. Sends 400/404/403 and returns null on failure; returns the ad on success.
  */
 async function loadOwnedAd(req, res) {
+  if (!isValidAdIdParam(req.params.adId)) {
+    res.status(400).json({ success: false, message: 'Invalid ad ID' });
+    return null;
+  }
   const ad = await prisma.ad.findUnique({ where: { id: req.params.adId } });
   if (!ad) {
     res.status(404).json({ success: false, message: 'Ad not found' });
@@ -176,13 +188,17 @@ function eventRowData(eventModel, adId, ctx) {
   return base;
 }
 
-/** Decide the response when the atomic guard rejected the spend (count === 0). */
+/**
+ * Mark an exhausted ad completed/inactive, clear adsCache, and return the rejection payload
+ * when the atomic budget guard rejected the spend (count === 0).
+ */
 async function notServableOrExhausted(ad, cost) {
   if ((Number(ad.amountSpent) || 0) + cost > (Number(ad.totalBudget) || 0)) {
     await prisma.ad.updateMany({
       where: { id: ad.id, status: 'approved' },
       data: { status: 'completed', isActive: false },
     });
+    adsCache.clear();
     return { ok: false, status: 200, message: 'Budget exhausted', budgetExhausted: true };
   }
   return { ok: false, status: 409, message: 'Ad not servable' };
@@ -418,6 +434,12 @@ export const createAd = async (req, res) => {
           message: 'Budget, bid amount, and daily budget limit must be finite non-negative numbers',
         });
       }
+      if (parsedDailyLimit.value !== null && parsedDailyLimit.value > parsedTotalBudget.value) {
+        return res.status(400).json({
+          success: false,
+          message: 'dailyBudgetLimit cannot exceed totalBudget',
+        });
+      }
 
       const parsedPriority = parseStrictNumber(priority, { fallback: 5 });
       if (!parsedPriority.ok || !Number.isInteger(parsedPriority.value) || parsedPriority.value < 1 || parsedPriority.value > 10) {
@@ -598,23 +620,38 @@ export const getAllAds = async (req, res) => {
       offset = 0
     } = req.query;
 
-    // Serve from cache when warm (key on every param that varies the result).
-    const cacheKey = `ads:${type || ''}:${placement || ''}:${sponsored ?? ''}:${userId || ''}:${limit}:${offset}`;
+    const rawLimit = Number(limit);
+    const rawOffset = Number(offset);
+    const safeLimit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.trunc(rawLimit))) : 50;
+    const safeOffset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0;
+
+    if (type !== undefined && type !== '' && !VALID_AD_TYPES.includes(type)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid ad type. Must be one of: ${VALID_AD_TYPES.join(', ')}`,
+      });
+    }
+    if (placement !== undefined && placement !== '' && !VALID_PLACEMENTS.includes(placement)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid placement. Must be one of: ${VALID_PLACEMENTS.join(', ')}`,
+      });
+    }
+
+    const safeType = typeof type === 'string' ? type : '';
+    const safePlacement = typeof placement === 'string' ? placement : '';
+    const safeSponsored = sponsored === 'true' || sponsored === 'false' ? sponsored : '';
+    const safeUserId = typeof userId === 'string' ? userId : '';
+
+    const cacheKey = `ads:${safeType}:${safePlacement}:${safeSponsored}:${safeUserId}:${safeLimit}:${safeOffset}`;
     const cachedPayload = adsCache.get(cacheKey);
     if (cachedPayload) return res.json(cachedPayload);
 
-    // Build where clause — this is a PUBLIC, cached endpoint, so it is hard-locked to
-    // active + approved ads within their (optional) start/end window. The `status`/
-    // `isActive` client overrides were removed: they let `?status=pending` leak unapproved
-    // ads, and a cached admin response could leak to anonymous callers (the cache key is
-    // param-only, not auth-scoped). Admin/moderator review uses the authenticated
-    // /admin/pending + /user/:userId endpoints instead. (Date-window staleness is bounded
-    // by the 5-min cache TTL.)
     const where = { ...servableAdWhere(new Date()) };
-    if (type) where.type = type;
-    if (placement) where.placement = placement;
-    if (sponsored !== undefined) where.sponsored = sponsored === 'true';
-    if (userId) where.userId = userId;
+    if (safeType) where.type = safeType;
+    if (safePlacement) where.placement = safePlacement;
+    if (safeSponsored !== '') where.sponsored = safeSponsored === 'true';
+    if (safeUserId) where.userId = safeUserId;
 
     const ads = await prisma.ad.findMany({
       where,
@@ -622,8 +659,8 @@ export const getAllAds = async (req, res) => {
         { priority: 'desc' },
         { createdAt: 'desc' }
       ],
-      take: parseInt(limit),
-      skip: parseInt(offset),
+      take: safeLimit,
+      skip: safeOffset,
       include: { user: { select: { firstName: true, lastName: true } } },
     });
 
@@ -696,9 +733,9 @@ export const getAllAds = async (req, res) => {
       },
       pagination: {
         total,
-        limit: parseInt(limit),
-        offset: parseInt(offset),
-        hasMore: parseInt(offset) + parseInt(limit) < total,
+        limit: safeLimit,
+        offset: safeOffset,
+        hasMore: safeOffset + safeLimit < total,
       }
     };
     adsCache.set(cacheKey, payload, ADS_TTL_MS);
@@ -735,13 +772,21 @@ export const getAdsByUser = async (req, res) => {
 
     const total = await prisma.ad.count({ where });
 
-    const formattedAds = serializeBigInt(ads.map(ad => ({
-      ...ad,
-      ctr: ad.impressions > 0 ? ((ad.clicks / ad.impressions) * 100).toFixed(2) : 0,
-      costPerClick: ad.clicks > 0 ? (ad.amountSpent / ad.clicks).toFixed(2) : 0,
-      budgetRemaining: ad.totalBudget - ad.amountSpent,
-      budgetUtilization: ad.totalBudget > 0 ? ((ad.amountSpent / ad.totalBudget) * 100).toFixed(1) : 0,
-    })));
+    const signedAds = await Promise.all(
+      ads.map(async (ad) => {
+        const signed = await signAdUrls(ad);
+        return {
+          ...ad,
+          ...signed,
+          ctr: ad.impressions > 0 ? ((ad.clicks / ad.impressions) * 100).toFixed(2) : 0,
+          costPerClick: ad.clicks > 0 ? (ad.amountSpent / ad.clicks).toFixed(2) : 0,
+          budgetRemaining: ad.totalBudget - ad.amountSpent,
+          budgetUtilization: ad.totalBudget > 0 ? ((ad.amountSpent / ad.totalBudget) * 100).toFixed(1) : 0,
+        };
+      }),
+    );
+
+    const formattedAds = serializeBigInt(signedAds);
 
     res.json({
       success: true,
@@ -765,50 +810,146 @@ export const updateAd = async (req, res) => {
     const ad = await loadOwnedAd(req, res);
     if (!ad) return;
 
-    // Whitelist campaign fields only — never status/isActive/amountSpent/counters/owner.
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
     const updateData = {};
-    for (const key of Object.keys(req.body)) {
-      if (UPDATABLE_AD_FIELDS.has(key)) updateData[key] = req.body[key];
+    for (const key of Object.keys(body)) {
+      if (UPDATABLE_AD_FIELDS.has(key)) updateData[key] = body[key];
     }
 
-    // Handle date fields if present
-    if (updateData.startDate) {
-      updateData.startDate = new Date(updateData.startDate);
+    if (Object.prototype.hasOwnProperty.call(updateData, 'startDate')) {
+      if (updateData.startDate === null || updateData.startDate === '') {
+        updateData.startDate = null;
+      } else if (typeof updateData.startDate !== 'string' && !(updateData.startDate instanceof Date)) {
+        return res.status(400).json({ success: false, message: 'startDate must be a valid date' });
+      } else {
+        const d = new Date(updateData.startDate);
+        if (Number.isNaN(d.getTime())) {
+          return res.status(400).json({ success: false, message: 'startDate must be a valid date' });
+        }
+        updateData.startDate = d;
+      }
     }
-    if (updateData.endDate) {
-      updateData.endDate = new Date(updateData.endDate);
+    if (Object.prototype.hasOwnProperty.call(updateData, 'endDate')) {
+      if (updateData.endDate === null || updateData.endDate === '') {
+        updateData.endDate = null;
+      } else if (typeof updateData.endDate !== 'string' && !(updateData.endDate instanceof Date)) {
+        return res.status(400).json({ success: false, message: 'endDate must be a valid date' });
+      } else {
+        const d = new Date(updateData.endDate);
+        if (Number.isNaN(d.getTime())) {
+          return res.status(400).json({ success: false, message: 'endDate must be a valid date' });
+        }
+        updateData.endDate = d;
+      }
+    }
+    const effectiveStart = Object.prototype.hasOwnProperty.call(updateData, 'startDate')
+      ? updateData.startDate
+      : (ad.startDate ? new Date(ad.startDate) : null);
+    const effectiveEnd = Object.prototype.hasOwnProperty.call(updateData, 'endDate')
+      ? updateData.endDate
+      : (ad.endDate ? new Date(ad.endDate) : null);
+    if (effectiveStart && effectiveEnd && effectiveStart > effectiveEnd) {
+      return res.status(400).json({ success: false, message: 'End date must be after start date' });
     }
 
-    // Validate type if being updated
-    if (updateData.type && !VALID_AD_TYPES.includes(updateData.type)) {
-      return res.status(400).json({ 
+    if (updateData.type !== undefined && !VALID_AD_TYPES.includes(updateData.type)) {
+      return res.status(400).json({
         success: false,
-        message: `Invalid ad type. Must be one of: ${VALID_AD_TYPES.join(', ')}` 
+        message: `Invalid ad type. Must be one of: ${VALID_AD_TYPES.join(', ')}`,
       });
     }
-
-    // Validate placement if being updated
-    if (updateData.placement && !VALID_PLACEMENTS.includes(updateData.placement)) {
-      return res.status(400).json({ 
+    if (updateData.placement !== undefined && !VALID_PLACEMENTS.includes(updateData.placement)) {
+      return res.status(400).json({
         success: false,
-        message: `Invalid placement. Must be one of: ${VALID_PLACEMENTS.join(', ')}` 
+        message: `Invalid placement. Must be one of: ${VALID_PLACEMENTS.join(', ')}`,
       });
     }
-
-    // Validate pricing model if being updated
-    if (updateData.pricingModel && !VALID_PRICING_MODELS.includes(updateData.pricingModel)) {
-      return res.status(400).json({ 
+    if (updateData.pricingModel !== undefined && !VALID_PRICING_MODELS.includes(updateData.pricingModel)) {
+      return res.status(400).json({
         success: false,
-        message: `Invalid pricing model. Must be one of: ${VALID_PRICING_MODELS.join(', ')}` 
+        message: `Invalid pricing model. Must be one of: ${VALID_PRICING_MODELS.join(', ')}`,
       });
     }
+    if (updateData.callToAction !== undefined && !VALID_CTA_TYPES.includes(updateData.callToAction)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid call-to-action. Must be one of: ${VALID_CTA_TYPES.join(', ')}`,
+      });
+    }
+    if (updateData.targetGender !== undefined && !VALID_GENDERS.includes(updateData.targetGender)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid target gender. Must be one of: ${VALID_GENDERS.join(', ')}`,
+      });
+    }
+    if (updateData.targetAgeRanges !== undefined) {
+      if (!Array.isArray(updateData.targetAgeRanges)) {
+        return res.status(400).json({ success: false, message: 'targetAgeRanges must be an array' });
+      }
+      const invalidAges = updateData.targetAgeRanges.filter((age) => !VALID_AGE_RANGES.includes(age));
+      if (invalidAges.length > 0) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid age ranges: ${invalidAges.join(', ')}. Valid options: ${VALID_AGE_RANGES.join(', ')}`,
+        });
+      }
+    }
+    if (updateData.targetLocations !== undefined && !isValidStringArray(updateData.targetLocations)) {
+      return res.status(400).json({ success: false, message: 'targetLocations must be an array of up to 50 strings' });
+    }
+    if (updateData.targetInterests !== undefined && !isValidStringArray(updateData.targetInterests)) {
+      return res.status(400).json({ success: false, message: 'targetInterests must be an array of up to 50 strings' });
+    }
 
-    // Convert numeric fields
-    if (updateData.totalBudget) updateData.totalBudget = parseFloat(updateData.totalBudget);
-    if (updateData.bidAmount) updateData.bidAmount = parseFloat(updateData.bidAmount);
-    if (updateData.dailyBudgetLimit) updateData.dailyBudgetLimit = parseFloat(updateData.dailyBudgetLimit);
-    if (updateData.priority) updateData.priority = Math.min(10, Math.max(1, parseInt(updateData.priority)));
-    if (updateData.frequency) updateData.frequency = parseInt(updateData.frequency);
+    if (Object.prototype.hasOwnProperty.call(updateData, 'totalBudget')) {
+      const parsed = parseStrictNumber(updateData.totalBudget, { allowNull: false });
+      if (!parsed.ok || parsed.value < 0) {
+        return res.status(400).json({ success: false, message: 'totalBudget must be a finite non-negative number' });
+      }
+      updateData.totalBudget = parsed.value;
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'bidAmount')) {
+      const parsed = parseStrictNumber(updateData.bidAmount, { allowNull: false });
+      if (!parsed.ok || parsed.value < 0) {
+        return res.status(400).json({ success: false, message: 'bidAmount must be a finite non-negative number' });
+      }
+      updateData.bidAmount = parsed.value;
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'dailyBudgetLimit')) {
+      const parsed = parseStrictNumber(updateData.dailyBudgetLimit, { allowNull: true });
+      if (!parsed.ok || (parsed.value !== null && parsed.value < 0)) {
+        return res.status(400).json({ success: false, message: 'dailyBudgetLimit must be a finite non-negative number or null' });
+      }
+      updateData.dailyBudgetLimit = parsed.value;
+    }
+    const budgetFieldsChanged =
+      Object.prototype.hasOwnProperty.call(updateData, 'totalBudget') ||
+      Object.prototype.hasOwnProperty.call(updateData, 'dailyBudgetLimit');
+    if (budgetFieldsChanged) {
+      const effectiveTotalBudget = Object.prototype.hasOwnProperty.call(updateData, 'totalBudget')
+        ? updateData.totalBudget
+        : Number(ad.totalBudget);
+      const effectiveDailyLimit = Object.prototype.hasOwnProperty.call(updateData, 'dailyBudgetLimit')
+        ? updateData.dailyBudgetLimit
+        : (ad.dailyBudgetLimit !== null && ad.dailyBudgetLimit !== undefined ? Number(ad.dailyBudgetLimit) : null);
+      if (effectiveDailyLimit !== null && Number.isFinite(effectiveTotalBudget) && effectiveDailyLimit > effectiveTotalBudget) {
+        return res.status(400).json({ success: false, message: 'dailyBudgetLimit cannot exceed totalBudget' });
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'priority')) {
+      const parsed = parseStrictNumber(updateData.priority, { allowNull: false });
+      if (!parsed.ok || !Number.isInteger(parsed.value) || parsed.value < 1 || parsed.value > 10) {
+        return res.status(400).json({ success: false, message: 'priority must be an integer between 1 and 10' });
+      }
+      updateData.priority = parsed.value;
+    }
+    if (Object.prototype.hasOwnProperty.call(updateData, 'frequency')) {
+      const parsed = parseStrictNonNegInt(updateData.frequency, { allowNull: true });
+      if (!parsed.ok) {
+        return res.status(400).json({ success: false, message: 'frequency must be a non-negative integer' });
+      }
+      updateData.frequency = parsed.value;
+    }
 
     updateData.updatedAt = new Date();
 
@@ -1128,10 +1269,9 @@ export const getAdAnalytics = async (req, res) => {
     });
   } catch (error) {
     console.error("Error fetching ad analytics:", error);
-    res.status(500).json({ 
+    res.status(500).json({
       success: false,
-      message: "Something went wrong",
-      error: error.message 
+      message: "Something went wrong"
     });
   }
 };
@@ -1157,6 +1297,9 @@ export const deleteAd = async (req, res) => {
 export const trackAdView = async (req, res) => {
   try {
     const { adId } = req.params;
+    if (!isValidAdIdParam(adId)) {
+      return res.status(400).json({ success: false, message: 'Invalid ad ID' });
+    }
     const now = new Date();
     const result = await prisma.ad.updateMany({
       where: { id: adId, ...servableAdWhere(now) },
@@ -1175,6 +1318,9 @@ export const trackAdView = async (req, res) => {
 export const trackAdImpression = async (req, res) => {
   try {
     const { adId } = req.params;
+    if (!isValidAdIdParam(adId)) {
+      return res.status(400).json({ success: false, message: 'Invalid ad ID' });
+    }
     const outcome = await recordBillableEvent(adId, {
       counterField: 'impressions',
       computeCost: (ad) => (ad.pricingModel === 'cpm' ? (Number(ad.bidAmount) || 0) / 1000 : 0),
@@ -1197,6 +1343,9 @@ export const trackAdImpression = async (req, res) => {
 export const trackAdClick = async (req, res) => {
   try {
     const { adId } = req.params;
+    if (!isValidAdIdParam(adId)) {
+      return res.status(400).json({ success: false, message: 'Invalid ad ID' });
+    }
     const outcome = await recordBillableEvent(adId, {
       counterField: 'clicks',
       computeCost: (ad) => (ad.pricingModel === 'cpc' ? (Number(ad.bidAmount) || 0) : 0),
@@ -1219,6 +1368,9 @@ export const trackAdClick = async (req, res) => {
 export const trackAdConversion = async (req, res) => {
   try {
     const { adId } = req.params;
+    if (!isValidAdIdParam(adId)) {
+      return res.status(400).json({ success: false, message: 'Invalid ad ID' });
+    }
     const outcome = await recordBillableEvent(adId, {
       counterField: 'conversions',
       computeCost: (ad) => (ad.pricingModel === 'cpa' ? (Number(ad.bidAmount) || 0) : 0),

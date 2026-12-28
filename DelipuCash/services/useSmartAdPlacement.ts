@@ -85,6 +85,8 @@ export interface SmartAdPlacementConfig {
   viewabilityTime?: number;
   /** Enable analytics */
   enableAnalytics?: boolean;
+  /** Whether this placement hook should actively run checks and listeners */
+  enabled?: boolean;
 }
 
 export interface SmartAdPlacementResult {
@@ -205,6 +207,7 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
     viewabilityThreshold = 50,
     viewabilityTime = 1000,
     enableAnalytics = true,
+    enabled = true,
   } = config;
 
   // ========== RENDERING STATE (only values that gate rendering) ==========
@@ -245,17 +248,17 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
   }, [contextType, maxAdsPerContext, minContextInterval]);
 
   const shouldShowAd = useMemo(() => {
+    if (!enabled) return false;
     if (forceShow) return true;
     if (!canShowAd) return false;
 
-    // Check position probability for feed placements
     if (placementType === 'feed' || placementType === 'native') {
       const probability = calculatePositionProbability(position, placementType);
       return probability > 0;
     }
 
     return true;
-  }, [canShowAd, forceShow, placementType, position]);
+  }, [enabled, canShowAd, forceShow, placementType, position]);
 
   const recommendedDelay = calculateRecommendedDelay(
     placementType,
@@ -267,7 +270,13 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
 
   // Check ad eligibility
   useEffect(() => {
-    // Force show overrides all checks
+    if (!enabled) {
+      setCanShowAd(false);
+      setBlockedReason('disabled');
+      setIsReady(true);
+      return;
+    }
+
     if (forceShow) {
       setCanShowAd(true);
       setBlockedReason(null);
@@ -275,31 +284,25 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
       return;
     }
 
-    // Check frequency cap
-    const frequencyAllowed = AdFrequencyManager.canShowAd(placementType);
+    const frequencyAllowed = AdFrequencyManager.canShowAd(placementType, adId);
     if (!frequencyAllowed) {
-      if (__DEV__) console.log(`[SmartAd] Blocked: frequency_cap for ${placementType}/${adId}`);
       setCanShowAd(false);
       setBlockedReason('frequency_cap');
       setIsReady(true);
       return;
     }
 
-    // Check user fatigue
     const isFatigued = AdFrequencyManager.checkUserFatigue();
     if (isFatigued) {
-      if (__DEV__) console.log(`[SmartAd] Blocked: user_fatigue for ${placementType}/${adId}`);
       setCanShowAd(false);
       setBlockedReason('user_fatigue');
       setIsReady(true);
       return;
     }
 
-    // Check context limits
     const { adsInContext, lastAdTime } = contextStateRef.current;
 
     if (adsInContext >= contextConfig.maxAds) {
-      if (__DEV__) console.log(`[SmartAd] Blocked: context_limit (${adsInContext}/${contextConfig.maxAds}) for ${placementType}`);
       setCanShowAd(false);
       setBlockedReason('context_limit');
       setIsReady(true);
@@ -308,22 +311,19 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
 
     const timeSinceLastAd = Date.now() - lastAdTime;
     if (lastAdTime > 0 && timeSinceLastAd < contextConfig.minInterval) {
-      if (__DEV__) console.log(`[SmartAd] Blocked: context_interval (${timeSinceLastAd}ms < ${contextConfig.minInterval}ms) for ${placementType}`);
       setCanShowAd(false);
       setBlockedReason('context_interval');
       setIsReady(true);
       return;
     }
 
-    // All checks passed
-    if (__DEV__) console.log(`[SmartAd] Allowed: ${placementType}/${adId}`);
     setCanShowAd(true);
     setBlockedReason(null);
     setIsReady(true);
-  }, [placementType, adId, forceShow, contextConfig, refreshTrigger]);
+  }, [enabled, placementType, adId, forceShow, contextConfig, refreshTrigger]);
 
-  // Load context state from AsyncStorage (once per context type)
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
     async function loadContextState() {
       try {
@@ -331,7 +331,6 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
         if (cancelled) return;
         if (stored) {
           const parsed = JSON.parse(stored);
-          // Reset if context started more than 30 minutes ago
           if (Date.now() - parsed.contextStartTime > 1800000) {
             contextStateRef.current = {
               lastAdTime: 0,
@@ -341,6 +340,8 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
           } else {
             contextStateRef.current = parsed;
           }
+          refreshKeyRef.current += 1;
+          setRefreshTrigger(refreshKeyRef.current);
         }
       } catch (error) {
         console.error('Failed to load context state:', error);
@@ -349,17 +350,17 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
 
     loadContextState();
     return () => { cancelled = true; };
-  }, [contextType]);
+  }, [enabled, contextType]);
 
-  // Load initial fatigue metrics (once, no interval — on-demand via refs)
   useEffect(() => {
+    if (!enabled) return;
     const stats = AdFrequencyManager.getStats();
     userFatigueRef.current = stats.sessionAdCount / SESSION_FATIGUE_THRESHOLD;
     sessionImpressionsRef.current = stats.sessionAdCount;
-  }, []);
+  }, [enabled]);
 
-  // App state listener (refresh eligibility on foreground)
   useEffect(() => {
+    if (!enabled) return;
     const handleAppStateChange = (nextState: AppStateStatus) => {
       if (nextState === 'active') {
         refreshKeyRef.current += 1;
@@ -369,7 +370,7 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
 
     const subscription = AppState.addEventListener('change', handleAppStateChange);
     return () => subscription.remove();
-  }, []);
+  }, [enabled]);
 
   // ========== STABLE HANDLERS ==========
 
@@ -411,6 +412,11 @@ export function useSmartAdPlacement(config: SmartAdPlacementConfig): SmartAdPlac
 
   const startViewabilityTracking = useCallback(() => {
     if (!trackViewability) return;
+
+    if (viewabilityIntervalRef.current) {
+      clearInterval(viewabilityIntervalRef.current);
+      viewabilityIntervalRef.current = null;
+    }
 
     viewabilityStartTimeRef.current = Date.now();
     AdFrequencyManager.startViewabilityTracking(adId);
@@ -534,43 +540,6 @@ export function useShouldShowAdAtPosition(
   return useMemo(() => {
     return FEED_AD_POSITIONS.includes(position);
   }, [position]);
-}
-
-/**
- * Hook to manage multiple ad placements in a screen
- */
-export function useMultiAdPlacement(
-  contextType: AdContextType,
-  maxAds: number = 3
-): {
-  placements: Map<string, SmartAdPlacementResult>;
-  registerPlacement: (id: string, config: SmartAdPlacementConfig) => SmartAdPlacementResult;
-  unregisterPlacement: (id: string) => void;
-  refreshAll: () => void;
-} {
-  const placementsRef = useRef<Map<string, SmartAdPlacementConfig>>(new Map());
-  const [, setRefreshKey] = useState(0);
-
-  const registerPlacement = useCallback((id: string, config: SmartAdPlacementConfig) => {
-    placementsRef.current.set(id, config);
-    // Return a placeholder - in real implementation, this would create a new hook instance
-    return {} as SmartAdPlacementResult;
-  }, []);
-
-  const unregisterPlacement = useCallback((id: string) => {
-    placementsRef.current.delete(id);
-  }, []);
-
-  const refreshAll = useCallback(() => {
-    setRefreshKey(k => k + 1);
-  }, []);
-
-  return {
-    placements: new Map(),
-    registerPlacement,
-    unregisterPlacement,
-    refreshAll,
-  };
 }
 
 // ============================================================================

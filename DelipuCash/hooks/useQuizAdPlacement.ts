@@ -1,90 +1,88 @@
 /**
  * useQuizAdPlacement — Quiz-Specific Ad Placement Hook
  *
- * Wraps useSmartAdPlacement + useShouldShowAds + useScreenAds to provide
- * quiz-flow-specific ad logic with frequency capping per session.
- *
- * Rules:
- * - Ads only shown AFTER answer submission (never during answering)
- * - Frequency cap: 1 ad per MIN_QUESTIONS_BETWEEN_ADS questions answered
- * - Premium users see zero ads
- * - Data-saver aware: skip ad fetch when data saver is on
- * - Respects IAB frequency manager + user fatigue
+ * Wraps useSmartAdPlacement, useShouldShowAds, and useScreenAds to gate quiz ads
+ * behind answer submission and a module-level question counter shared across
+ * single-question route replacements until resetQuizAdCounter() runs.
  *
  * @example
  * ```tsx
- * const { postAnswerAd, sessionSummaryAd, shouldShowPostAnswerAd, recordQuestionAnswered } =
- *   useQuizAdPlacement({ contextType: 'rewards' });
- *
- * // After user submits answer:
- * recordQuestionAnswered();
- * if (shouldShowPostAnswerAd) {
- *   return <PostQuestionAdSlot ad={postAnswerAd} />;
- * }
+ * const { postAnswerAd, shouldShowPostAnswerAd, recordQuestionAnswered } =
+ *   useQuizAdPlacement({ contextType: 'rewards', hasSubmitted: true });
  * ```
  */
 
-import { useCallback, useRef, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
+import { Platform } from 'react-native';
 import { useShouldShowAds } from '@/services/useShouldShowAds';
-import { useScreenAds } from '@/services/adHooksRefactored';
+import { useRecordAdClick, useRecordAdImpression, useScreenAds } from '@/services/adHooksRefactored';
 import { useSmartAdPlacement, type AdContextType } from '@/services/useSmartAdPlacement';
 import type { Ad } from '@/types';
 
-// ─── Constants ──────────────────────────────────────────────────────────────
-
-/** Minimum questions between post-answer ads (Duolingo/Kahoot standard) */
 const MIN_QUESTIONS_BETWEEN_ADS = 3;
 
-// ─── Types ──────────────────────────────────────────────────────────────────
+let pendingLastAdShownAt = 0;
+let sharedCounter = { questionsAnswered: 0, lastAdShownAt: 0, resetVersion: 0 };
+const counterListeners = new Set<() => void>();
+
+function emitCounterChange() {
+  for (const listener of counterListeners) listener();
+}
+
+function subscribeCounter(listener: () => void) {
+  counterListeners.add(listener);
+  return () => counterListeners.delete(listener);
+}
+
+function getCounterSnapshot() {
+  return sharedCounter;
+}
+
+export function resetQuizAdCounter(): void {
+  pendingLastAdShownAt = 0;
+  sharedCounter = {
+    questionsAnswered: 0,
+    lastAdShownAt: 0,
+    resetVersion: sharedCounter.resetVersion + 1,
+  };
+  emitCounterChange();
+}
 
 export interface QuizAdPlacementConfig {
-  /** Context for ad targeting — 'rewards' for reward questions, 'questions' for Q&A */
   contextType: AdContextType;
-  /** Whether the user has submitted an answer (gates post-answer ad visibility) */
   hasSubmitted?: boolean;
-  /** Whether ads are enabled for this screen (e.g. false during loading) */
   enabled?: boolean;
 }
 
 export interface QuizAdPlacementResult {
-  /** Ad to show after answer submission */
   postAnswerAd: Ad | null;
-  /** Ad to show in session summary */
   sessionSummaryAd: Ad | null;
-  /** Whether to render the post-answer ad slot */
   shouldShowPostAnswerAd: boolean;
-  /** Whether to render the session summary ad */
   shouldShowSessionAd: boolean;
-  /** Call after each question is answered to update frequency counter */
   recordQuestionAnswered: () => void;
-  /** Whether ad data is still loading */
   isLoading: boolean;
-  /** Track impression for analytics */
   trackPostAnswerImpression: () => Promise<void>;
-  /** Track impression for session ad */
   trackSessionImpression: () => Promise<void>;
+  trackPostAnswerClick: () => void;
+  trackSessionClick: () => void;
 }
-
-// ─── Hook ───────────────────────────────────────────────────────────────────
 
 export function useQuizAdPlacement({
   contextType,
   hasSubmitted = false,
   enabled = true,
 }: QuizAdPlacementConfig): QuizAdPlacementResult {
-  // ── Premium gating ──
   const { shouldShowAds, isLoading: premiumLoading } = useShouldShowAds();
-
-  // ── Session frequency tracking ──
-  // State-based counter so React re-evaluates visibility when it changes.
-  // Ref tracks the question index when the last ad was shown (no re-render needed).
-  const [questionsAnswered, setQuestionsAnswered] = useState(0);
-  const lastAdShownAtRef = useRef(0);
+  const { questionsAnswered, lastAdShownAt, resetVersion } = useSyncExternalStore(
+    subscribeCounter,
+    getCounterSnapshot,
+    getCounterSnapshot
+  );
+  const mountLastAdRef = useRef({ lastAd: pendingLastAdShownAt, resetVersion });
+  const firedImpressionsRef = useRef<Set<string>>(new Set());
 
   const adsEnabled = enabled && shouldShowAds && !premiumLoading;
 
-  // ── Fetch ad data (deferred until premium check resolves) ──
-  // Both quiz contexts use the 'question' placement for ad fetching.
   const { data: screenAds, isLoading: adsLoading } = useScreenAds('question', {
     feedLimit: 2,
     bannerLimit: 1,
@@ -92,25 +90,27 @@ export function useQuizAdPlacement({
     enabled: adsEnabled,
   });
 
-  // ── Smart placement check for post-answer slot ──
+  const { mutateAsync: recordImpression } = useRecordAdImpression();
+  const { mutate: recordClick } = useRecordAdClick();
+
   const postAnswerPlacement = useSmartAdPlacement({
     placementType: 'between_content',
     contextType,
     position: questionsAnswered,
     adId: screenAds?.feedAds?.[0]?.id ?? 'quiz-post-answer',
     forceShow: false,
+    enabled: adsEnabled,
   });
 
-  // ── Smart placement check for session summary slot ──
   const sessionPlacement = useSmartAdPlacement({
     placementType: 'interstitial',
     contextType: 'results',
     position: 0,
     adId: screenAds?.bannerAds?.[0]?.id ?? screenAds?.feedAds?.[1]?.id ?? 'quiz-session-summary',
     forceShow: false,
+    enabled: adsEnabled,
   });
 
-  // ── Determine which ads to show ──
   const postAnswerAd = useMemo<Ad | null>(() => {
     if (!adsEnabled || !screenAds?.feedAds?.length) return null;
     return screenAds.feedAds[0];
@@ -118,18 +118,15 @@ export function useQuizAdPlacement({
 
   const sessionSummaryAd = useMemo<Ad | null>(() => {
     if (!adsEnabled) return null;
-    // Prefer banner ad for compact display, fall back to second feed ad
     return screenAds?.bannerAds?.[0] ?? screenAds?.feedAds?.[1] ?? null;
   }, [adsEnabled, screenAds?.bannerAds, screenAds?.feedAds]);
 
-  // ── Frequency check: only show post-answer ad every N questions ──
-  // Uses state (questionsAnswered) so React re-evaluates when counter changes.
-  const meetsFrequencyThreshold = useMemo(() => {
-    const questionsSinceLastAd = questionsAnswered - lastAdShownAtRef.current;
-    return questionsSinceLastAd >= MIN_QUESTIONS_BETWEEN_ADS;
-  }, [questionsAnswered]);
+  const effectiveLastAdShownAt =
+    mountLastAdRef.current.resetVersion === resetVersion
+      ? Math.max(lastAdShownAt, mountLastAdRef.current.lastAd)
+      : lastAdShownAt;
+  const meetsFrequencyThreshold = questionsAnswered - effectiveLastAdShownAt >= MIN_QUESTIONS_BETWEEN_ADS;
 
-  // ── Final visibility decisions ──
   const shouldShowPostAnswerAd = useMemo(() => {
     return (
       hasSubmitted &&
@@ -150,22 +147,66 @@ export function useQuizAdPlacement({
     );
   }, [adsEnabled, sessionSummaryAd, sessionPlacement.canShowAd, sessionPlacement.isReady]);
 
-  // ── Callbacks ──
   const recordQuestionAnswered = useCallback(() => {
-    setQuestionsAnswered((prev) => prev + 1);
+    sharedCounter = {
+      ...sharedCounter,
+      questionsAnswered: sharedCounter.questionsAnswered + 1,
+      lastAdShownAt: pendingLastAdShownAt,
+    };
+    emitCounterChange();
   }, []);
 
   const { trackImpression: trackPostAnswerPlacementImpression } = postAnswerPlacement;
   const { trackImpression: trackSessionPlacementImpression } = sessionPlacement;
 
   const trackPostAnswerImpression = useCallback(async () => {
-    lastAdShownAtRef.current = questionsAnswered;
+    if (!adsEnabled || !postAnswerAd) return;
+    const dedupKey = `post:${postAnswerAd.id}:${sharedCounter.questionsAnswered}:${sharedCounter.resetVersion}`;
+    if (firedImpressionsRef.current.has(dedupKey)) return;
+    firedImpressionsRef.current.add(dedupKey);
+    pendingLastAdShownAt = sharedCounter.questionsAnswered;
     await trackPostAnswerPlacementImpression();
-  }, [questionsAnswered, trackPostAnswerPlacementImpression]);
+    await recordImpression({
+      adId: postAnswerAd.id,
+      placement: 'question',
+      duration: 1000,
+      wasVisible: true,
+      viewportPercentage: 100,
+    }).catch(() => {});
+  }, [adsEnabled, postAnswerAd, trackPostAnswerPlacementImpression, recordImpression]);
 
   const trackSessionImpression = useCallback(async () => {
+    if (!adsEnabled || !sessionSummaryAd) return;
+    const dedupKey = `session:${sessionSummaryAd.id}:${sharedCounter.questionsAnswered}:${sharedCounter.resetVersion}`;
+    if (firedImpressionsRef.current.has(dedupKey)) return;
+    firedImpressionsRef.current.add(dedupKey);
     await trackSessionPlacementImpression();
-  }, [trackSessionPlacementImpression]);
+    await recordImpression({
+      adId: sessionSummaryAd.id,
+      placement: 'question',
+      duration: 1000,
+      wasVisible: true,
+      viewportPercentage: 100,
+    }).catch(() => {});
+  }, [adsEnabled, sessionSummaryAd, trackSessionPlacementImpression, recordImpression]);
+
+  const trackPostAnswerClick = useCallback(() => {
+    if (!adsEnabled || !postAnswerAd) return;
+    recordClick({
+      adId: postAnswerAd.id,
+      placement: 'question',
+      deviceInfo: { platform: Platform.OS, version: String(Platform.Version ?? 'unknown') },
+    });
+  }, [adsEnabled, postAnswerAd, recordClick]);
+
+  const trackSessionClick = useCallback(() => {
+    if (!adsEnabled || !sessionSummaryAd) return;
+    recordClick({
+      adId: sessionSummaryAd.id,
+      placement: 'question',
+      deviceInfo: { platform: Platform.OS, version: String(Platform.Version ?? 'unknown') },
+    });
+  }, [adsEnabled, sessionSummaryAd, recordClick]);
 
   return useMemo(() => ({
     postAnswerAd,
@@ -176,6 +217,8 @@ export function useQuizAdPlacement({
     isLoading: premiumLoading || adsLoading,
     trackPostAnswerImpression,
     trackSessionImpression,
+    trackPostAnswerClick,
+    trackSessionClick,
   }), [
     postAnswerAd,
     sessionSummaryAd,
@@ -186,5 +229,7 @@ export function useQuizAdPlacement({
     adsLoading,
     trackPostAnswerImpression,
     trackSessionImpression,
+    trackPostAnswerClick,
+    trackSessionClick,
   ]);
 }

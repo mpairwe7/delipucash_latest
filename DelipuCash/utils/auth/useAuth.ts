@@ -7,8 +7,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { API_ROUTES } from "@/services/api";
 import { purchasesService } from "@/services/purchasesService";
-import { useAdStore } from "@/store/AdStore";
+import { useAdEventQueueStore } from "@/store/AdEventQueueStore";
 import { useAdUIStore } from "@/store/AdUIStore";
+import { AdFrequencyManager } from "@/services/adFrequencyManager";
+import { resetQuizAdCounter } from "@/hooks/useQuizAdPlacement";
 import { useHomeUIStore } from "@/store/HomeUIStore";
 import { useQuizStore } from "@/store/QuizStore";
 import { useVideoFeedStore } from "@/store/VideoFeedStore";
@@ -180,8 +182,10 @@ export const useAuth = (): UseAuthResult => {
     }
 
     const resetStores: (() => void)[] = [
-      () => useAdStore.getState().reset(),
+      () => useAdEventQueueStore.getState().clear(),
       () => useAdUIStore.getState().reset(),
+      () => { AdFrequencyManager.reset().catch(() => {}); },
+      () => resetQuizAdCounter(),
       () => useHomeUIStore.getState().reset(),
       () => useQuizStore.getState().resetSession(),
       () => useQuizStore.getState().clearAttemptHistory(),

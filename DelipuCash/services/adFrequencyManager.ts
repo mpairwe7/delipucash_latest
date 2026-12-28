@@ -43,6 +43,8 @@ export type AdPlacementType =
   | 'question'
   | 'survey'
   | 'home'
+  | 'profile'
+  | 'explore'
   | 'banner-top'
   | 'banner-bottom'
   | 'between-content'
@@ -88,28 +90,26 @@ export interface UserAdState {
   lastInterstitialTime: number;
   sessionAdCount: number;
   totalAdsViewed: number;
-  dismissedAds: string[];
+  dismissedAds: Record<string, number>;
   reportedAds: string[];
   preferredCategories: string[];
   blockedAdvertisers: string[];
 }
 
+type CanonicalPlacement = Exclude<
+  AdPlacementType,
+  'pre_roll' | 'mid_roll' | 'banner_top' | 'banner_bottom' | 'between_content' | 'in_feed'
+>;
+
 export interface FrequencyConfig {
   global: {
-    /** Max ads per session */
     maxAdsPerSession: number;
-    /** Max ads per hour */
     maxAdsPerHour: number;
-    /** Session duration in ms */
     sessionDurationMs: number;
   };
-  placements: Record<AdPlacementType, FrequencyRule>;
+  placements: Record<CanonicalPlacement, FrequencyRule>;
   userFatigue: {
-    /** If user dismisses N ads in a row, reduce frequency */
     dismissThreshold: number;
-    /** Reduction factor (0.5 = 50% fewer ads) */
-    reductionFactor: number;
-    /** Recovery time in ms */
     recoveryTimeMs: number;
   };
 }
@@ -186,6 +186,16 @@ const DEFAULT_FREQUENCY_CONFIG: FrequencyConfig = {
       windowMs: 60 * 60 * 1000,
       cooldownMs: 15 * 1000, // 15 seconds
     },
+    profile: {
+      maxImpressions: 6,
+      windowMs: 60 * 60 * 1000,
+      cooldownMs: 60 * 1000,
+    },
+    explore: {
+      maxImpressions: 10,
+      windowMs: 60 * 60 * 1000,
+      cooldownMs: 30 * 1000,
+    },
     'banner-top': {
       maxImpressions: 20,
       windowMs: 60 * 60 * 1000,
@@ -209,44 +219,12 @@ const DEFAULT_FREQUENCY_CONFIG: FrequencyConfig = {
     'in-feed': {
       maxImpressions: 15,
       windowMs: 60 * 60 * 1000,
-      cooldownMs: 20 * 1000, // 20 seconds
-    },
-    // Underscore variants (aliases for components that convert hyphens to underscores)
-    pre_roll: {
-      maxImpressions: 4,
-      windowMs: 60 * 60 * 1000,
-      cooldownMs: 3 * 60 * 1000,
-    },
-    mid_roll: {
-      maxImpressions: 3,
-      windowMs: 60 * 60 * 1000,
-      cooldownMs: 5 * 60 * 1000,
-    },
-    banner_top: {
-      maxImpressions: 20,
-      windowMs: 60 * 60 * 1000,
-      cooldownMs: 10 * 1000,
-    },
-    banner_bottom: {
-      maxImpressions: 20,
-      windowMs: 60 * 60 * 1000,
-      cooldownMs: 10 * 1000,
-    },
-    between_content: {
-      maxImpressions: 10,
-      windowMs: 60 * 60 * 1000,
-      cooldownMs: 30 * 1000,
-    },
-    in_feed: {
-      maxImpressions: 15,
-      windowMs: 60 * 60 * 1000,
       cooldownMs: 20 * 1000,
     },
   },
   userFatigue: {
     dismissThreshold: 3,
-    reductionFactor: 0.5,
-    recoveryTimeMs: 15 * 60 * 1000, // 15 minutes
+    recoveryTimeMs: 15 * 60 * 1000,
   },
 };
 
@@ -261,6 +239,52 @@ const STORAGE_KEYS = {
 // AD FREQUENCY MANAGER - Singleton
 // ============================================================================
 
+const DISMISSAL_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_DISMISSED_ADS = 50;
+
+const PLACEMENT_ALIASES: Partial<Record<AdPlacementType, AdPlacementType>> = {
+  pre_roll: 'pre-roll',
+  mid_roll: 'mid-roll',
+  banner_top: 'banner-top',
+  banner_bottom: 'banner-bottom',
+  between_content: 'between-content',
+  in_feed: 'in-feed',
+};
+
+function normalizePlacement(placement: AdPlacementType): CanonicalPlacement {
+  return (PLACEMENT_ALIASES[placement] ?? placement) as CanonicalPlacement;
+}
+
+function normalizeDismissedAds(raw: unknown, now: number): Record<string, number> {
+  if (!raw) return {};
+  const result: Record<string, number> = {};
+  if (Array.isArray(raw)) {
+    for (const id of raw) {
+      if (typeof id === 'string') {
+        result[id] = now - DISMISSAL_TTL_MS - 1;
+      }
+    }
+    return pruneDismissedAds(result, now);
+  }
+  if (typeof raw === 'object') {
+    for (const [id, ts] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof ts === 'number' && Number.isFinite(ts)) {
+        result[id] = ts;
+      }
+    }
+  }
+  return pruneDismissedAds(result, now);
+}
+
+function pruneDismissedAds(dismissed: Record<string, number>, now: number): Record<string, number> {
+  const entries = Object.entries(dismissed).filter(([, ts]) => now - ts < DISMISSAL_TTL_MS);
+  if (entries.length > MAX_DISMISSED_ADS) {
+    entries.sort((a, b) => b[1] - a[1]);
+    return Object.fromEntries(entries.slice(0, MAX_DISMISSED_ADS));
+  }
+  return Object.fromEntries(entries);
+}
+
 class AdFrequencyManagerClass {
   private static instance: AdFrequencyManagerClass;
   private config: FrequencyConfig;
@@ -268,6 +292,8 @@ class AdFrequencyManagerClass {
   private sessionStart: number;
   private viewabilityStates: Map<string, ViewabilityState>;
   private initialized: boolean = false;
+  private initPromise: Promise<void> | null = null;
+  private resetEpoch: number = 0;
 
   private constructor() {
     this.config = DEFAULT_FREQUENCY_CONFIG;
@@ -283,47 +309,94 @@ class AdFrequencyManagerClass {
     return AdFrequencyManagerClass.instance;
   }
 
+  private ensureSessionCurrent(now: number): void {
+    if (now - this.sessionStart > this.config.global.sessionDurationMs) {
+      this.sessionStart = now;
+      this.state.sessionAdCount = 0;
+      AsyncStorage.setItem(STORAGE_KEYS.SESSION_START, now.toString()).catch(() => {});
+    }
+  }
+
   // ========== INITIALIZATION ==========
 
   async initialize(): Promise<void> {
     if (this.initialized) return;
+    if (this.initPromise) return this.initPromise;
 
-    try {
-      const [stateJson, sessionStartStr] = await Promise.all([
-        AsyncStorage.getItem(STORAGE_KEYS.USER_AD_STATE),
-        AsyncStorage.getItem(STORAGE_KEYS.SESSION_START),
-      ]);
+    const epoch = this.resetEpoch;
+    this.initPromise = (async () => {
+      try {
+        const [stateJson, sessionStartStr] = await Promise.all([
+          AsyncStorage.getItem(STORAGE_KEYS.USER_AD_STATE),
+          AsyncStorage.getItem(STORAGE_KEYS.SESSION_START),
+        ]);
 
-      if (stateJson) {
-        this.state = { ...this.getDefaultState(), ...JSON.parse(stateJson) };
+        if (epoch !== this.resetEpoch) return;
+
+        const preState = this.state;
+        const now = Date.now();
+        const dayAgo = now - DISMISSAL_TTL_MS;
+
+        if (stateJson) {
+          const parsed = JSON.parse(stateJson) as Partial<UserAdState> & { dismissedAds?: unknown };
+          const storedImpressions = Array.isArray(parsed.impressions) ? parsed.impressions : [];
+          const mergedImpressions = [...storedImpressions, ...preState.impressions].filter(
+            (imp) => imp && imp.timestamp > dayAgo
+          );
+          const storedDismissed = normalizeDismissedAds(parsed.dismissedAds, now);
+          const mergedDismissed = pruneDismissedAds(
+            { ...storedDismissed, ...preState.dismissedAds },
+            now
+          );
+
+          this.state = {
+            ...this.getDefaultState(),
+            ...parsed,
+            impressions: mergedImpressions,
+            lastInterstitialTime: Math.max(parsed.lastInterstitialTime ?? 0, preState.lastInterstitialTime),
+            sessionAdCount: (parsed.sessionAdCount ?? 0) + preState.sessionAdCount,
+            totalAdsViewed: (parsed.totalAdsViewed ?? 0) + preState.totalAdsViewed,
+            dismissedAds: mergedDismissed,
+            reportedAds: Array.from(new Set([...(parsed.reportedAds ?? []), ...preState.reportedAds])),
+            preferredCategories:
+              preState.preferredCategories.length > 0
+                ? preState.preferredCategories
+                : (parsed.preferredCategories ?? []),
+            blockedAdvertisers: Array.from(
+              new Set([...(parsed.blockedAdvertisers ?? []), ...preState.blockedAdvertisers])
+            ),
+          };
+        } else {
+          this.state.impressions = this.state.impressions.filter((imp) => imp.timestamp > dayAgo);
+          this.state.dismissedAds = pruneDismissedAds(this.state.dismissedAds, now);
+        }
+
+        const parsedStart = sessionStartStr ? parseInt(sessionStartStr, 10) : 0;
+        const storedSessionStart = Number.isFinite(parsedStart) ? parsedStart : 0;
+        if (now - storedSessionStart > this.config.global.sessionDurationMs) {
+          this.sessionStart = now;
+          this.state.sessionAdCount = preState.sessionAdCount;
+          await AsyncStorage.setItem(STORAGE_KEYS.SESSION_START, now.toString());
+        } else {
+          this.sessionStart = storedSessionStart;
+        }
+
+        if (epoch !== this.resetEpoch) return;
+        this.initialized = true;
+        await this.persistState();
+      } catch (error) {
+        if (epoch !== this.resetEpoch) return;
+        console.error('[AdFrequencyManager] Init error:', error);
+        this.state = this.getDefaultState();
+        this.initialized = true;
+      } finally {
+        if (epoch === this.resetEpoch) {
+          this.initPromise = null;
+        }
       }
+    })();
 
-      // Check if this is a new session
-      const storedSessionStart = sessionStartStr ? parseInt(sessionStartStr, 10) : 0;
-      const now = Date.now();
-
-      if (now - storedSessionStart > this.config.global.sessionDurationMs) {
-        // New session - reset session counters
-        this.sessionStart = now;
-        this.state.sessionAdCount = 0;
-        await AsyncStorage.setItem(STORAGE_KEYS.SESSION_START, now.toString());
-      } else {
-        this.sessionStart = storedSessionStart;
-      }
-
-      // Clean up old impressions (older than 24 hours)
-      const dayAgo = now - 24 * 60 * 60 * 1000;
-      this.state.impressions = this.state.impressions.filter(
-        (imp) => imp.timestamp > dayAgo
-      );
-
-      this.initialized = true;
-      await this.persistState();
-    } catch (error) {
-      console.error('[AdFrequencyManager] Init error:', error);
-      this.state = this.getDefaultState();
-      this.initialized = true;
-    }
+    return this.initPromise;
   }
 
   private getDefaultState(): UserAdState {
@@ -332,7 +405,7 @@ class AdFrequencyManagerClass {
       lastInterstitialTime: 0,
       sessionAdCount: 0,
       totalAdsViewed: 0,
-      dismissedAds: [],
+      dismissedAds: {},
       reportedAds: [],
       preferredCategories: [],
       blockedAdvertisers: [],
@@ -340,6 +413,7 @@ class AdFrequencyManagerClass {
   }
 
   private async persistState(): Promise<void> {
+    if (!this.initialized) return;
     try {
       await AsyncStorage.setItem(
         STORAGE_KEYS.USER_AD_STATE,
@@ -357,126 +431,98 @@ class AdFrequencyManagerClass {
    */
   canShowAd(placement: AdPlacementType, adId?: string): boolean {
     const now = Date.now();
-    const rule = this.config.placements[placement];
+    this.ensureSessionCurrent(now);
+    const normalized = normalizePlacement(placement);
+    const rule = this.config.placements[normalized];
 
-    // Safety check: if placement rule doesn't exist, use default feed rule or allow
     if (!rule) {
       console.warn(`[AdFrequencyManager] No rule defined for placement: ${placement}, using default`);
-      // Fall back to feed rule or return true if no rules defined
-      const fallbackRule = this.config.placements.feed;
-      if (!fallbackRule) return true;
     }
 
-    // Use rule or fallback to feed
     const activeRule = rule || this.config.placements.feed;
     if (!activeRule) return true;
 
-    // 1. Check global session limit
     if (this.state.sessionAdCount >= this.config.global.maxAdsPerSession) {
-      if (__DEV__) console.log('[AdFrequencyManager] Session limit reached');
       return false;
     }
 
-    // 2. Check hourly limit
     const hourAgo = now - 60 * 60 * 1000;
-    const hourlyImpressions = this.state.impressions.filter(
-      (imp) => imp.timestamp > hourAgo
-    );
+    const hourlyImpressions = this.state.impressions.filter((imp) => imp.timestamp > hourAgo);
     if (hourlyImpressions.length >= this.config.global.maxAdsPerHour) {
-      if (__DEV__) console.log('[AdFrequencyManager] Hourly limit reached');
       return false;
     }
 
-    // 3. Check placement-specific limits
     const placementImpressions = this.state.impressions.filter(
-      (imp) => imp.placement === placement && imp.timestamp > now - activeRule.windowMs
+      (imp) => normalizePlacement(imp.placement) === normalized && imp.timestamp > now - activeRule.windowMs
     );
     if (placementImpressions.length >= activeRule.maxImpressions) {
-      if (__DEV__) console.log(`[AdFrequencyManager] Placement limit reached for ${placement}`);
       return false;
     }
 
-    // 4. Check cooldown
     if (activeRule.cooldownMs) {
       const lastImpression = this.state.impressions
-        .filter((imp) => imp.placement === placement)
+        .filter((imp) => normalizePlacement(imp.placement) === normalized)
         .sort((a, b) => b.timestamp - a.timestamp)[0];
 
       if (lastImpression && now - lastImpression.timestamp < activeRule.cooldownMs) {
-        if (__DEV__) console.log(`[AdFrequencyManager] Cooldown active for ${placement}`);
         return false;
       }
     }
 
-    // 5. Special interstitial check (prevent back-to-back)
-    if (placement === 'interstitial') {
+    if (normalized === 'interstitial') {
       const interstitialCooldown = this.config.placements.interstitial.cooldownMs || 0;
       if (now - this.state.lastInterstitialTime < interstitialCooldown) {
-        if (__DEV__) console.log('[AdFrequencyManager] Interstitial cooldown active');
         return false;
       }
     }
 
-    // 6. Check if ad was dismissed/reported
-    if (adId) {
-      if (this.state.dismissedAds.includes(adId) || this.state.reportedAds.includes(adId)) {
-        if (__DEV__) console.log('[AdFrequencyManager] Ad was dismissed/reported by user');
-        return false;
-      }
+    if (adId && this.isDismissedOrReported(adId)) {
+      return false;
     }
 
-    // 7. Check user fatigue
     if (this.isUserFatigued()) {
-      if (__DEV__) console.log('[AdFrequencyManager] User fatigue detected');
       return false;
     }
 
     return true;
   }
 
-  /**
-   * Check if user is experiencing ad fatigue (public API)
-   */
+  isDismissedOrReported(adId: string): boolean {
+    if (this.state.reportedAds.includes(adId)) return true;
+    const dismissedAt = this.state.dismissedAds[adId];
+    if (dismissedAt === undefined) return false;
+    if (Date.now() - dismissedAt >= DISMISSAL_TTL_MS) {
+      delete this.state.dismissedAds[adId];
+      return false;
+    }
+    return true;
+  }
+
   checkUserFatigue(): boolean {
     return this.isUserFatigued();
   }
 
-  /**
-   * Check if user is experiencing ad fatigue (internal)
-   */
   private isUserFatigued(): boolean {
     const { dismissThreshold, recoveryTimeMs } = this.config.userFatigue;
     const now = Date.now();
+    this.state.dismissedAds = pruneDismissedAds(this.state.dismissedAds, now);
 
-    // Count recent dismissals
-    const recentDismissals = this.state.dismissedAds.filter((_, index) => {
-      // Look at the last N dismissals
-      return index >= this.state.dismissedAds.length - dismissThreshold;
-    });
+    const recentDismissCount = Object.values(this.state.dismissedAds).filter(
+      (ts) => now - ts < recoveryTimeMs
+    ).length;
 
-    if (recentDismissals.length >= dismissThreshold) {
-      // Check if enough recovery time has passed
-      const lastImpression = this.state.impressions[this.state.impressions.length - 1];
-      if (lastImpression && now - lastImpression.timestamp < recoveryTimeMs) {
-        return true;
-      }
-    }
-
-    return false;
+    return recentDismissCount >= dismissThreshold;
   }
 
-  /**
-   * Get time until next ad can be shown for a placement
-   */
   getTimeUntilNextAd(placement: AdPlacementType): number {
     const now = Date.now();
-    const rule = this.config.placements[placement];
+    const normalized = normalizePlacement(placement);
+    const rule = this.config.placements[normalized];
 
-    // Safety check: if no rule defined, return 0 (allow immediately)
     if (!rule || !rule.cooldownMs) return 0;
 
     const lastImpression = this.state.impressions
-      .filter((imp) => imp.placement === placement)
+      .filter((imp) => normalizePlacement(imp.placement) === normalized)
       .sort((a, b) => b.timestamp - a.timestamp)[0];
 
     if (!lastImpression) return 0;
@@ -487,19 +533,20 @@ class AdFrequencyManagerClass {
 
   // ========== IMPRESSION RECORDING ==========
 
-  /**
-   * Record an ad impression
-   */
   async recordImpression(
     adId: string,
     placement: AdPlacementType,
     viewable: boolean = false,
     viewDuration: number = 0
   ): Promise<void> {
+    const now = Date.now();
+    this.ensureSessionCurrent(now);
+    const normalized = normalizePlacement(placement);
+
     const impression: AdImpression = {
       adId,
-      placement,
-      timestamp: Date.now(),
+      placement: normalized,
+      timestamp: now,
       viewable,
       viewDuration,
       clicked: false,
@@ -509,16 +556,13 @@ class AdFrequencyManagerClass {
     this.state.sessionAdCount++;
     this.state.totalAdsViewed++;
 
-    if (placement === 'interstitial') {
-      this.state.lastInterstitialTime = Date.now();
+    if (normalized === 'interstitial') {
+      this.state.lastInterstitialTime = now;
     }
 
     await this.persistState();
   }
 
-  /**
-   * Record an ad click
-   */
   async recordClick(adId: string): Promise<void> {
     const impression = this.state.impressions
       .filter((imp) => imp.adId === adId)
@@ -530,20 +574,13 @@ class AdFrequencyManagerClass {
     }
   }
 
-  /**
-   * Record ad dismissal
-   */
   async recordDismissal(adId: string): Promise<void> {
-    if (!this.state.dismissedAds.includes(adId)) {
-      this.state.dismissedAds.push(adId);
-      
-      // Keep only last 50 dismissals
-      if (this.state.dismissedAds.length > 50) {
-        this.state.dismissedAds = this.state.dismissedAds.slice(-50);
-      }
-
-      await this.persistState();
-    }
+    const now = Date.now();
+    this.state.dismissedAds = pruneDismissedAds(
+      { ...this.state.dismissedAds, [adId]: now },
+      now
+    );
+    await this.persistState();
   }
 
   /**
@@ -608,9 +645,13 @@ class AdFrequencyManagerClass {
     const state = this.viewabilityStates.get(adId);
     if (!state) return null;
 
-    // Finalize view time
     if (state.isVisible && state.visiblePercentage >= 50) {
       state.totalViewTime += Date.now() - state.startTime;
+    }
+
+    if (state.totalViewTime >= 1000 && !state.isViewable) {
+      state.isViewable = true;
+      this.onViewableImpression(adId);
     }
 
     // Update impression with viewability data
@@ -699,13 +740,16 @@ class AdFrequencyManagerClass {
    * Reset state (for testing/debugging)
    */
   async reset(): Promise<void> {
+    this.resetEpoch += 1;
+    this.initPromise = null;
+    this.initialized = true;
     this.state = this.getDefaultState();
     this.sessionStart = Date.now();
     this.viewabilityStates.clear();
 
     await Promise.all([
       AsyncStorage.removeItem(STORAGE_KEYS.USER_AD_STATE),
-      AsyncStorage.setItem(STORAGE_KEYS.SESSION_START, Date.now().toString()),
+      AsyncStorage.setItem(STORAGE_KEYS.SESSION_START, this.sessionStart.toString()),
     ]);
   }
 
@@ -727,25 +771,27 @@ class AdFrequencyManagerClass {
 export const AdFrequencyManager = AdFrequencyManagerClass.getInstance();
 
 // Export hook for React components
+const AD_FREQUENCY_HOOK_API = {
+  canShowAd: (placement: AdPlacementType, adId?: string) =>
+    AdFrequencyManager.canShowAd(placement, adId),
+  recordImpression: (adId: string, placement: AdPlacementType, viewable?: boolean) =>
+    AdFrequencyManager.recordImpression(adId, placement, viewable),
+  recordClick: (adId: string) => AdFrequencyManager.recordClick(adId),
+  recordDismissal: (adId: string) => AdFrequencyManager.recordDismissal(adId),
+  recordReport: (adId: string, reason?: string) => AdFrequencyManager.recordReport(adId, reason),
+  getTimeUntilNextAd: (placement: AdPlacementType) =>
+    AdFrequencyManager.getTimeUntilNextAd(placement),
+  startViewabilityTracking: (adId: string) =>
+    AdFrequencyManager.startViewabilityTracking(adId),
+  updateViewability: (adId: string, isVisible: boolean, percentage: number) =>
+    AdFrequencyManager.updateViewability(adId, isVisible, percentage),
+  stopViewabilityTracking: (adId: string) =>
+    AdFrequencyManager.stopViewabilityTracking(adId),
+  getStats: () => AdFrequencyManager.getStats(),
+};
+
 export function useAdFrequency() {
-  return {
-    canShowAd: (placement: AdPlacementType, adId?: string) =>
-      AdFrequencyManager.canShowAd(placement, adId),
-    recordImpression: (adId: string, placement: AdPlacementType, viewable?: boolean) =>
-      AdFrequencyManager.recordImpression(adId, placement, viewable),
-    recordClick: (adId: string) => AdFrequencyManager.recordClick(adId),
-    recordDismissal: (adId: string) => AdFrequencyManager.recordDismissal(adId),
-    recordReport: (adId: string, reason?: string) => AdFrequencyManager.recordReport(adId, reason),
-    getTimeUntilNextAd: (placement: AdPlacementType) =>
-      AdFrequencyManager.getTimeUntilNextAd(placement),
-    startViewabilityTracking: (adId: string) =>
-      AdFrequencyManager.startViewabilityTracking(adId),
-    updateViewability: (adId: string, isVisible: boolean, percentage: number) =>
-      AdFrequencyManager.updateViewability(adId, isVisible, percentage),
-    stopViewabilityTracking: (adId: string) =>
-      AdFrequencyManager.stopViewabilityTracking(adId),
-    getStats: () => AdFrequencyManager.getStats(),
-  };
+  return AD_FREQUENCY_HOOK_API;
 }
 
 export default AdFrequencyManager;

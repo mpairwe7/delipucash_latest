@@ -35,6 +35,7 @@ import {
   finalizeLivestreamRecording,
   getSignedPlaybackUrl,
   uploadAdMediaToR2,
+  uploadAdVideoViaPresignedUrl,
   VideoUploadResult,
   ThumbnailUploadResult,
   PresignedUploadResult,
@@ -567,25 +568,11 @@ export interface UseUploadAdMediaParams {
   fileName?: string;
   mimeType?: string;
   adId?: string;
+  isVideo?: boolean;
+  fileSize?: number;
+  signal?: AbortSignal;
 }
 
-/**
- * Hook to upload ad media (image or video) to R2 with progress tracking
- * 
- * @example
- * ```tsx
- * const { mutate, isPending, progress } = useUploadAdMediaToR2();
- * 
- * // Upload with progress
- * mutate({
- *   mediaUri: 'file:///path/to/image.jpg',
- *   userId: 'user-123',
- * });
- * 
- * // Display progress
- * <ProgressBar progress={progress} />
- * ```
- */
 export function useUploadAdMediaToR2(): UseMutationResult<
   ApiResponse<AdMediaUploadResult>,
   Error,
@@ -596,41 +583,61 @@ export function useUploadAdMediaToR2(): UseMutationResult<
   const queryClient = useQueryClient();
 
   const mutation = useMutation({
+    retry: 0,
     mutationFn: async (params: UseUploadAdMediaParams) => {
       setProgress(0);
       setIsUploading(true);
 
+      const options = {
+        onProgress: (event: UploadProgressEvent) => {
+          setProgress(event.progress);
+        },
+        onComplete: () => {
+          setProgress(100);
+          setIsUploading(false);
+        },
+        onError: () => {
+          setIsUploading(false);
+        },
+        signal: params.signal,
+      };
+
       try {
-        const result = await uploadAdMediaToR2(
-          params.mediaUri,
-          params.userId,
-          {
-            fileName: params.fileName,
-            mimeType: params.mimeType,
-            adId: params.adId,
-          },
-          {
-            onProgress: (event: UploadProgressEvent) => {
-              setProgress(event.progress);
-            },
-            onComplete: () => {
-              setProgress(100);
-              setIsUploading(false);
-            },
-            onError: () => {
-              setIsUploading(false);
-            },
-          }
-        );
+        const result = params.isVideo
+          ? await uploadAdVideoViaPresignedUrl(
+              params.mediaUri,
+              params.userId,
+              {
+                fileName: params.fileName,
+                mimeType: params.mimeType,
+                size: params.fileSize,
+              },
+              options
+            )
+          : await uploadAdMediaToR2(
+              params.mediaUri,
+              params.userId,
+              {
+                fileName: params.fileName,
+                mimeType: params.mimeType,
+                adId: params.adId,
+              },
+              options
+            );
+
+        if (!result.success) {
+          throw new Error(result.error || 'Media upload failed');
+        }
 
         return result;
       } catch (error) {
         setIsUploading(false);
         throw error;
+      } finally {
+        setIsUploading(false);
       }
     },
     onSuccess: () => {
-      // Invalidate ads cache to refetch
       queryClient.invalidateQueries({ queryKey: ['ads'] });
     },
   });

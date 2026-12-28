@@ -6,7 +6,8 @@ import { useAuthStore } from '@/utils/auth/store';
 import { useSurveyAttemptStore } from '@/store/SurveyAttemptStore';
 import { usePaymentFlowStore } from '@/store/PaymentFlowStore';
 import { useSurveyResponseStore } from '@/store/SurveyStore';
-import { useAdStore } from '@/store/AdStore';
+import { useAdEventQueueStore } from '@/store/AdEventQueueStore';
+import { AdFrequencyManager } from '@/services/adFrequencyManager';
 import { useQuizStore } from '@/store/QuizStore';
 import { useInstantRewardStore } from '@/store/InstantRewardStore';
 
@@ -33,7 +34,7 @@ describe('useAuth.signOut store isolation', () => {
     useSurveyAttemptStore.getState().reset();
     usePaymentFlowStore.getState().reset();
     useSurveyResponseStore.getState().reset();
-    useAdStore.getState().reset();
+    useAdEventQueueStore.getState().clear();
     useQuizStore.getState().resetSession();
     useQuizStore.getState().clearAttemptHistory();
     useInstantRewardStore.getState().resetForUser(null);
@@ -63,7 +64,12 @@ describe('useAuth.signOut store isolation', () => {
     useSurveyResponseStore.setState({
       filters: { searchQuery: 'private-query' },
     });
-    useAdStore.setState({ ads: [{ id: 'ad-1' }] } as never);
+    useAdEventQueueStore.getState().enqueue({
+      kind: 'impression',
+      eventId: 'evt-signout',
+      payload: { adId: 'ad-1', eventId: 'evt-signout' } as never,
+    });
+    const adResetSpy = jest.spyOn(AdFrequencyManager, 'reset').mockResolvedValue();
     useQuizStore.setState({
       attemptHistory: {
         userId: 'u-1',
@@ -96,7 +102,9 @@ describe('useAuth.signOut store isolation', () => {
     expect(usePaymentFlowStore.getState().lastUsedPhone).toBeNull();
     expect(usePaymentFlowStore.getState().lastUsedProvider).toBeNull();
     expect(useSurveyResponseStore.getState().filters).toEqual({});
-    expect(useAdStore.getState().ads).toEqual([]);
+    expect(useAdEventQueueStore.getState().pending).toEqual([]);
+    expect(adResetSpy).toHaveBeenCalledTimes(1);
+    adResetSpy.mockRestore();
     expect(useQuizStore.getState().attemptHistory).toBeNull();
     expect(useInstantRewardStore.getState().currentUserEmail).toBeNull();
     expect(useInstantRewardStore.getState().walletBalance).toBe(0);

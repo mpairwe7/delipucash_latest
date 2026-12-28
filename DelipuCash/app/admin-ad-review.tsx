@@ -34,7 +34,7 @@ import {
 import { PrimaryButton } from '@/components';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useToast } from '@/components/ui/Toast';
-import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
+import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { useApproveAd, usePendingAds, useRejectAd } from '@/services/adHooksRefactored';
 import type { Ad } from '@/types';
 import { useReducedMotion } from '@/utils/accessibility';
@@ -273,8 +273,8 @@ function AdminAdReviewContent(): React.ReactElement {
               accessibilityRole="button"
               accessibilityLabel={`Preview video for ${item.title}`}
             >
-              <Play size={15} color={colors.primary} strokeWidth={1.75} />
-              <Text style={[styles.inspectButtonText, { color: colors.primary }]}>Preview Video</Text>
+              <Play size={15} color={colors.primaryAccent} strokeWidth={1.75} />
+              <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[styles.inspectButtonText, { color: colors.primaryAccent }]}>Preview Video</Text>
             </Pressable>
           )}
 
@@ -300,7 +300,7 @@ function AdminAdReviewContent(): React.ReactElement {
               accessibilityLabel={isExpanded ? 'Show less description' : 'Show full description'}
               hitSlop={8}
             >
-              <Text style={[styles.expandToggleText, { color: colors.primary }]}>
+              <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[styles.expandToggleText, { color: colors.primaryAccent }]}>
                 {isExpanded ? 'Show less' : 'Show full description'}
               </Text>
             </Pressable>
@@ -309,16 +309,16 @@ function AdminAdReviewContent(): React.ReactElement {
           <View style={styles.metaRow}>
             {item.type && (
               <View style={[styles.chip, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
-                <Text style={[styles.chipText, { color: colors.primary }]}>{item.type}</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.chipText, { color: colors.primaryAccent }]}>{item.type}</Text>
               </View>
             )}
             {item.placement && (
               <View style={[styles.chip, { backgroundColor: colors.secondary }]}>
-                <Text style={[styles.chipText, { color: colors.textSecondary }]}>{item.placement}</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.chipText, { color: colors.textSecondary }]}>{item.placement}</Text>
               </View>
             )}
             <View style={[styles.chip, { backgroundColor: withAlpha(colors.success, 0.1) }]}>
-              <Text style={[styles.chipText, { color: colors.success }]}>
+              <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.chipText, styles.tabularText, { color: colors.success }]}>
                 UGX {Number.isFinite(budget) ? budget.toLocaleString() : '0'}
               </Text>
             </View>
@@ -340,8 +340,8 @@ function AdminAdReviewContent(): React.ReactElement {
                 accessibilityRole="button"
                 accessibilityLabel={`Open destination link for ${item.title}`}
               >
-                <ExternalLink size={15} color={colors.primary} strokeWidth={1.75} />
-                <Text style={[styles.inspectButtonText, { color: colors.primary }]}>Open destination link</Text>
+                <ExternalLink size={15} color={colors.primaryAccent} strokeWidth={1.75} />
+                <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[styles.inspectButtonText, { color: colors.primaryAccent }]}>Open destination link</Text>
               </Pressable>
             </View>
           ) : null}
@@ -381,11 +381,11 @@ function AdminAdReviewContent(): React.ReactElement {
               accessibilityState={{ disabled: isBusy, busy: isBusy }}
             >
               {isBusy ? (
-                <ActivityIndicator size="small" color="#FFFFFF" />
+                <ActivityIndicator size="small" color={colors.onSuccess} />
               ) : (
                 <>
-                  <CheckCircle2 size={16} color="#FFFFFF" strokeWidth={1.75} />
-                  <Text style={[styles.actionText, { color: '#FFFFFF' }]}>Approve</Text>
+                  <CheckCircle2 size={16} color={colors.onSuccess} strokeWidth={1.75} />
+                  <Text maxFontSizeMultiplier={FONT_SCALE.button} style={[styles.actionText, { color: colors.onSuccess }]}>Approve</Text>
                 </>
               )}
             </Pressable>
@@ -453,7 +453,7 @@ function AdminAdReviewContent(): React.ReactElement {
           accessibilityLabel="Refresh pending ads"
           hitSlop={8}
         >
-          <RefreshCcw size={ICON_SIZE.base} color={isFetching ? colors.primary : colors.text} strokeWidth={1.5} />
+          <RefreshCcw size={ICON_SIZE.base} color={isFetching ? colors.primaryAccent : colors.text} strokeWidth={1.5} />
         </Pressable>
       </View>
 
@@ -595,7 +595,7 @@ function AdminAdReviewContent(): React.ReactElement {
                 styles.reasonInput,
                 {
                   color: colors.text,
-                  borderColor: rejectError ? colors.error : colors.border,
+                  borderColor: rejectError ? colors.error : colors.borderStrong,
                   backgroundColor: colors.background,
                 },
               ]}
@@ -780,6 +780,9 @@ const styles = StyleSheet.create({
     fontSize: TYPOGRAPHY.fontSize.xs,
     fontFamily: TYPOGRAPHY.fontFamily.medium,
     textTransform: 'capitalize',
+  },
+  tabularText: {
+    fontVariant: ['tabular-nums'],
   },
   creatorText: {
     fontSize: TYPOGRAPHY.fontSize.xs,
