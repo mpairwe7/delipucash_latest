@@ -714,7 +714,7 @@ function RewardProgressComponent({
       </View>
 
       <View style={styles.rewardProgressFooter}>
-        {isComplete ? (
+        {canRedeem || isComplete ? (
           <Pressable
             onPress={handleRedeem}
             disabled={!canRedeem}

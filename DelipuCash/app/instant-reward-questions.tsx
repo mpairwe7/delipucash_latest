@@ -286,7 +286,7 @@ const UnansweredQuestionItem = memo(function UnansweredQuestionItem({
 });
 
 export default function InstantRewardQuestionsScreen(): React.ReactElement {
-  const { colors, statusBarStyle } = useTheme();
+  const { colors, isDark, statusBarStyle } = useTheme();
   const insets = useSafeAreaInsets();
   const { data: user } = useUser();
   const { isReady: authReady, isAuthenticated, auth } = useAuth();
@@ -792,11 +792,14 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
         </View>
       </LinearGradient>
 
-      <View style={[styles.tabContainer, { backgroundColor: colors.secondary, borderColor: colors.border }]}>
+      <View
+        accessibilityRole="tablist"
+        style={[styles.tabContainer, { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderStrong }]}
+      >
         <Pressable
           style={[
             styles.tab,
-            activeTab === 'unanswered' && { backgroundColor: colors.card },
+            activeTab === 'unanswered' && { backgroundColor: isDark ? colors.surfaceHighest : colors.card },
           ]}
           onPress={handleSelectUnanswered}
           accessibilityRole="tab"
@@ -813,7 +816,7 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
         <Pressable
           style={[
             styles.tab,
-            activeTab === 'completed' && { backgroundColor: colors.card },
+            activeTab === 'completed' && { backgroundColor: isDark ? colors.surfaceHighest : colors.card },
           ]}
           onPress={handleSelectCompleted}
           accessibilityRole="tab"
@@ -854,7 +857,7 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
       )}
     </>
   ), [
-    colors, displayRewardAmount, openQuestions.length, closedQuestions.length,
+    colors, isDark, displayRewardAmount, openQuestions.length, closedQuestions.length,
     unansweredQuestions.length, completedQuestions.length,
     totalRewardsEarned, correctAnswersCount, activeTab, isLoading, rewardError,
     isFetching, handleRefresh, handleSelectUnanswered, handleSelectCompleted,
@@ -1092,10 +1095,11 @@ const styles = StyleSheet.create({
   },
   tabContainer: {
     flexDirection: "row",
-    borderRadius: RADIUS.md,
+    borderRadius: RADIUS.base,
     padding: SPACING.xs,
     marginBottom: SPACING.lg,
     borderWidth: BORDER_WIDTH.thin,
+    overflow: "hidden",
   },
   tab: {
     flex: 1,
@@ -1104,7 +1108,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: SPACING.xs,
     paddingVertical: SPACING.sm,
-    borderRadius: RADIUS.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    borderRadius: RADIUS.base - SPACING.xs,
   },
   tabText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,

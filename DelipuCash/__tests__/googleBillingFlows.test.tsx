@@ -147,7 +147,7 @@ jest.mock('@/services/subscriptionPaymentHooks', () => ({
 }));
 
 jest.mock('expo-router', () => ({
-  router: { back: jest.fn(), push: jest.fn(), replace: jest.fn() },
+  router: { back: jest.fn(), canGoBack: jest.fn(() => true), push: jest.fn(), replace: jest.fn() },
   Href: {},
 }));
 

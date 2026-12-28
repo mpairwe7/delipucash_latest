@@ -20,7 +20,10 @@ import {
   KeyboardAvoidingView,
   ScrollView,
   AccessibilityInfo,
+  Platform,
   Pressable,
+  useWindowDimensions,
+  type LayoutChangeEvent,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
@@ -86,9 +89,11 @@ export interface RewardSettingsSheetProps {
 
 export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetProps) {
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const reduceMotion = useReducedMotion();
   const { colors, isDark } = useTheme();
   const { isTablet, sheetMaxWidth } = useResponsiveLayout();
+  const sheetMaxHeight = Math.round(Math.min(windowHeight * 0.88, windowHeight - insets.top - SPACING.xl));
   const { data: config, isLoading, isPlaceholderData } = useRewardConfig();
   const updateConfig = useUpdateRewardConfig();
   const isSavingRef = useRef(false);
@@ -379,17 +384,23 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
       accessibilityViewIsModal
     >
       <KeyboardAvoidingView
-        style={styles.root}
-        behavior="padding"
+        style={[styles.root, { paddingTop: insets.top + SPACING.sm }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={0}
       >
-        {/* Backdrop */}
         <Animated.View
           entering={reduceMotion ? undefined : FadeIn.duration(200)}
           exiting={reduceMotion ? undefined : FadeOut.duration(150)}
           style={StyleSheet.absoluteFill}
         >
-          <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={handleClose}>
+          <Pressable
+            accessible={false}
+            style={[
+              StyleSheet.absoluteFill,
+              { backgroundColor: isDark ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.35)' },
+            ]}
+            onPress={handleClose}
+          >
             <BlurView intensity={isDark ? 40 : 25} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
           </Pressable>
         </Animated.View>
@@ -401,10 +412,9 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
           style={[
             styles.sheet,
             isTablet && { maxWidth: sheetMaxWidth, alignSelf: 'center', width: '100%' },
-            { backgroundColor: colors.card },
+            { backgroundColor: colors.card, maxHeight: sheetMaxHeight, overflow: 'hidden' },
           ]}
         >
-          {/* Header */}
           <View style={[styles.header, { borderBottomColor: withAlpha(colors.border, 0.3) }]}>
             <View style={[styles.iconBg, { backgroundColor: withAlpha('#FF9800', 0.12) }]}>
               <Settings2 size={22} color="#FF9800" />
@@ -632,6 +642,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
 
 const TAB_SPRING_CONFIG = { damping: 20, stiffness: 300 };
 const MIN_TOUCH_TARGET = 48;
+const TAB_TRACK_PADDING = 3;
 
 interface RewardTabSwitcherProps {
   activeTab: RewardTab;
@@ -648,6 +659,7 @@ const RewardTabSwitcher = React.memo<RewardTabSwitcherProps>(({
 }) => {
   const reduceMotion = useReducedMotion();
   const indicatorPos = useSharedValue(activeTab === 'rewards' ? 1 : 0);
+  const tabWidth = useSharedValue(0);
 
   useEffect(() => {
     const target = activeTab === 'rewards' ? 1 : 0;
@@ -655,6 +667,17 @@ const RewardTabSwitcher = React.memo<RewardTabSwitcherProps>(({
       ? target
       : withSpring(target, TAB_SPRING_CONFIG);
   }, [activeTab, indicatorPos, reduceMotion]);
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const nextWidth = Math.max(
+        0,
+        (event.nativeEvent.layout.width - (TAB_TRACK_PADDING + BORDER_WIDTH.thin) * 2) / 2,
+      );
+      tabWidth.value = nextWidth;
+    },
+    [tabWidth],
+  );
 
   const handleTabPress = useCallback((tab: RewardTab) => {
     if (tab === activeTab) return;
@@ -666,14 +689,16 @@ const RewardTabSwitcher = React.memo<RewardTabSwitcherProps>(({
   }, [activeTab, onTabChange]);
 
   const indicatorStyle = useAnimatedStyle(() => ({
-    left: `${indicatorPos.value * 50}%` as any,
+    width: tabWidth.value > 0 ? tabWidth.value : '50%',
+    opacity: tabWidth.value > 0 ? 1 : 0,
+    transform: [{ translateX: indicatorPos.value * tabWidth.value }],
   }));
 
   const pointsTextStyle = useAnimatedStyle(() => ({
     color: interpolateColor(
       indicatorPos.value,
       [0, 1],
-      [isDark ? '#FFFFFF' : '#000000', isDark ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.45)']
+      [colors.text, colors.textSecondary]
     ),
   }));
 
@@ -681,20 +706,26 @@ const RewardTabSwitcher = React.memo<RewardTabSwitcherProps>(({
     color: interpolateColor(
       indicatorPos.value,
       [0, 1],
-      [isDark ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.45)', isDark ? '#FFFFFF' : '#000000']
+      [colors.textSecondary, colors.text]
     ),
   }));
 
-  const containerBg = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.05)';
-  const pillBg = isDark ? 'rgba(255,255,255,0.18)' : 'rgba(255,255,255,0.9)';
+  const pillBg = isDark ? colors.surfaceHighest : colors.card;
 
   return (
     <View
       role="tablist"
+      onLayout={handleLayout}
       accessibilityLabel="Reward settings category tabs"
-      style={[tabStyles.container, { backgroundColor: containerBg, borderColor: withAlpha(colors.border, 0.3) }]}
+      style={[tabStyles.container, { backgroundColor: colors.surfaceSubtle, borderColor: colors.borderStrong }]}
     >
-      <Animated.View style={[tabStyles.indicator, { backgroundColor: pillBg }, indicatorStyle]} />
+      <Animated.View
+        style={[
+          tabStyles.indicator,
+          { backgroundColor: pillBg, elevation: isDark ? 0 : 2 },
+          indicatorStyle,
+        ]}
+      />
 
       <Pressable
         style={tabStyles.tab}
@@ -742,17 +773,16 @@ const tabStyles = StyleSheet.create({
     flexDirection: 'row',
     borderRadius: RADIUS.lg,
     borderWidth: BORDER_WIDTH.thin,
-    padding: 3,
+    padding: TAB_TRACK_PADDING,
     position: 'relative',
     overflow: 'hidden',
   },
   indicator: {
     position: 'absolute',
-    top: 3,
-    bottom: 3,
-    width: '50%',
-    borderRadius: RADIUS.lg - 2,
-    elevation: 2,
+    top: TAB_TRACK_PADDING,
+    bottom: TAB_TRACK_PADDING,
+    left: TAB_TRACK_PADDING,
+    borderRadius: RADIUS.lg - BORDER_WIDTH.thin - TAB_TRACK_PADDING,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.1,
@@ -824,9 +854,9 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
+    flexShrink: 1,
     borderTopLeftRadius: RADIUS.xl,
     borderTopRightRadius: RADIUS.xl,
-    maxHeight: '85%',
     ...SHADOWS.lg,
   },
   header: {
@@ -868,6 +898,7 @@ const styles = StyleSheet.create({
     paddingTop: SPACING.base,
   },
   body: {
+    flexShrink: 1,
     flexGrow: 0,
   },
   bodyContent: {

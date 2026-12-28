@@ -201,7 +201,7 @@ const WalletSummaryCard = memo<WalletSummaryCardProps>(({ summary, colors, isLoa
           <TrendingUp size={14} color={colors.success} strokeWidth={2} />
           <View>
             <Text style={[styles.walletStatValue, { color: colors.success }]}>
-              {summary.totalEarned.toLocaleString()}
+              {summary.totalEarned.toLocaleString()} pts
             </Text>
             <Text style={[styles.walletStatLabel, { color: colors.textMuted }]}>Earned</Text>
           </View>

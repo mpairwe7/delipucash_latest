@@ -1401,7 +1401,7 @@ const styles = StyleSheet.create({
   },
   tabsScroll: {
     paddingVertical: SPACING.xs,
-    paddingHorizontal: SPACING.xs,
+    paddingHorizontal: SPACING.sm,
     gap: SPACING.xs,
   },
   tab: {

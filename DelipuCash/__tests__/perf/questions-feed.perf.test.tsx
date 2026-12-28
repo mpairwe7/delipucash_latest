@@ -32,7 +32,7 @@ jest.mock('@/services/notificationHooks', () => ({
   useUnreadNotificationCount: () => ({ data: 0 }),
 }));
 jest.mock('@/services/configHooks', () => ({
-  __esModule: true,
+  ...jest.requireActual('@/services/configHooks'),
   useRewardConfig: () => ({ data: undefined }),
 }));
 jest.mock('@/services/useShouldShowAds', () => ({

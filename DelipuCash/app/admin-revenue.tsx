@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import {
   ArrowLeft,
   ShieldAlert,
@@ -83,7 +83,11 @@ export default function AdminRevenueScreen() {
 
   const handleBack = () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    router.back();
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)/profile-new' as Href);
+    }
   };
 
   if (!isStrictAdmin) {
@@ -296,25 +300,29 @@ export default function AdminRevenueScreen() {
 
             <View style={[styles.card, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>
               <Text style={[styles.sectionTitle, { color: colors.text }]}>Feature Split</Text>
-              {(data.byFeature ?? []).map((item) => {
-                const pct = featureTotal > 0 ? Math.round((item.grossUGX / featureTotal) * 100) : 0;
-                const barColor = item.featureType === 'VIDEO' ? colors.warning : colors.primary;
-                return (
-                  <View key={item.featureType} style={styles.featureRow}>
-                    <View style={styles.featureMeta}>
-                      <Text style={[styles.rowTitle, { color: colors.text }]}>
-                        {item.featureType === 'VIDEO' ? 'Video Premium' : 'Survey Premium'}
-                      </Text>
-                      <Text style={[styles.rowSub, { color: colors.textMuted }]}>
-                        {formatUgx(item.grossUGX)} ({pct}%)
-                      </Text>
+              {(data.byFeature ?? []).length === 0 ? (
+                <Text style={[styles.emptyText, { color: colors.textMuted }]}>No feature breakdown in this range.</Text>
+              ) : (
+                (data.byFeature ?? []).map((item) => {
+                  const pct = featureTotal > 0 ? Math.round((item.grossUGX / featureTotal) * 100) : 0;
+                  const barColor = item.featureType === 'VIDEO' ? colors.warning : colors.primary;
+                  return (
+                    <View key={item.featureType} style={styles.featureRow}>
+                      <View style={styles.featureMeta}>
+                        <Text style={[styles.rowTitle, { color: colors.text }]}>
+                          {item.featureType === 'VIDEO' ? 'Video Premium' : 'Survey Premium'}
+                        </Text>
+                        <Text style={[styles.rowSub, { color: colors.textMuted }]}>
+                          {formatUgx(item.grossUGX)} ({pct}%)
+                        </Text>
+                      </View>
+                      <View style={[styles.barTrack, { backgroundColor: withAlpha(colors.text, 0.08) }]}>
+                        <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: barColor }]} />
+                      </View>
                     </View>
-                    <View style={[styles.barTrack, { backgroundColor: withAlpha(colors.text, 0.08) }]}>
-                      <View style={[styles.barFill, { width: `${pct}%`, backgroundColor: barColor }]} />
-                    </View>
-                  </View>
-                );
-              })}
+                  );
+                })
+              )}
             </View>
 
             <View style={[styles.card, { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) }]}>

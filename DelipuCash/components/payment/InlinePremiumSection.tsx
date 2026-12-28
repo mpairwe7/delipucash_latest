@@ -105,6 +105,7 @@ export interface InlinePremiumSectionProps {
   features: FeatureItem[];
   title: string;
   accentColor?: string;
+  hideRestoreButton?: boolean;
   onPurchaseComplete?: () => void;
 }
 
@@ -135,6 +136,7 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
   features,
   title,
   accentColor,
+  hideRestoreButton = false,
   onPurchaseComplete,
 }, ref) => {
   const { colors } = useTheme();
@@ -572,22 +574,23 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
                 </Pressable>
               )}
 
-              {/* Restore purchases */}
-              <Pressable
-                onPress={() => restore()}
-                disabled={isRestoring}
-                accessibilityRole="button"
-                accessibilityLabel="Restore previous purchases"
-                style={styles.restoreBtn}
-              >
-                <Text
-                  allowFontScaling
-                  maxFontSizeMultiplier={FONT_SCALE.button}
-                  style={[styles.restoreText, { color: colors.primaryAccent }]}
+              {!hideRestoreButton && (
+                <Pressable
+                  onPress={() => restore()}
+                  disabled={isRestoring}
+                  accessibilityRole="button"
+                  accessibilityLabel="Restore previous purchases"
+                  style={styles.restoreBtn}
                 >
-                  {isRestoring ? 'Restoring...' : 'Restore Purchases'}
-                </Text>
-              </Pressable>
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.button}
+                    style={[styles.restoreText, { color: colors.primaryAccent }]}
+                  >
+                    {isRestoring ? 'Restoring...' : 'Restore Purchases'}
+                  </Text>
+                </Pressable>
+              )}
             </Animated.View>
           )}
 

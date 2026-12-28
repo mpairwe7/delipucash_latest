@@ -10,7 +10,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { router } from 'expo-router';
+import { router, type Href } from 'expo-router';
 import {
   ArrowLeft,
   Crown,
@@ -243,7 +243,11 @@ export default function SubscriptionScreen() {
         <Pressable
           onPress={() => {
             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-            router.back();
+            if (router.canGoBack()) {
+              router.back();
+            } else {
+              router.replace('/(tabs)/profile-new' as Href);
+            }
           }}
           style={[styles.backButton, { backgroundColor: withAlpha(colors.text, 0.08) }]}
           accessibilityRole="button"
@@ -342,6 +346,7 @@ export default function SubscriptionScreen() {
           featureType="SURVEY"
           title="Survey Premium"
           accentColor={colors.primary}
+          hideRestoreButton
           features={[
             { icon: FileText, text: 'Create unlimited surveys' },
             { icon: BarChart3, text: 'Advanced analytics and data export' },
@@ -357,6 +362,7 @@ export default function SubscriptionScreen() {
           featureType="VIDEO"
           title="Video Premium"
           accentColor={colors.warning}
+          hideRestoreButton
           features={[
             { icon: Upload, text: 'Upload videos up to 500 MB' },
             { icon: Wifi, text: 'Livestream up to 2 hours' },

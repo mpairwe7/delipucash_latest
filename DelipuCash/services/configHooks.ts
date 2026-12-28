@@ -96,7 +96,7 @@ export const SUBSCRIPTION_PRICE_BOUNDS = {
   max: 5_000_000,
 } as const;
 
-const DEFAULT_CONFIG: RewardConfig = {
+export const DEFAULT_CONFIG: RewardConfig = {
   surveyCompletionPoints: 10,
   pointsToCashNumerator: 2000,
   pointsToCashDenominator: 50,

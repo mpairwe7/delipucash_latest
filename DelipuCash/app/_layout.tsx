@@ -3,7 +3,7 @@ import { SplashScreen, Stack, usePathname, router } from 'expo-router';
 import { setStatusBarHidden, setStatusBarStyle } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, LogBox, Platform, ErrorUtils } from 'react-native';
+import { AppState, LogBox, Platform, ErrorUtils, View } from 'react-native';
 import type { AppStateStatus } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import 'react-native-reanimated';
@@ -236,6 +236,15 @@ function RootLayoutInner() {
     ...MaterialIcons.font,
     ...Feather.font,
   });
+  const [fontTimedOut, setFontTimedOut] = useState(false);
+
+  useEffect(() => {
+    if (fontsLoaded || fontError) return;
+    const timer = setTimeout(() => setFontTimedOut(true), 3000);
+    return () => clearTimeout(timer);
+  }, [fontsLoaded, fontError]);
+
+  const fontsSettled = fontsLoaded || Boolean(fontError) || fontTimedOut;
 
   // Log font loading errors but don't block the app — system fonts are the fallback
   useEffect(() => {
@@ -277,29 +286,52 @@ function RootLayoutInner() {
   // Read auth state for RevenueCat user sync + passive logout detection
   const auth = useAuthStore(s => s.auth);
 
-  // 2026 best-practice: Navigate to login when auth is passively cleared.
-  // Passive auth clears happen from 403 responses or failed token refresh —
-  // unlike explicit signOut() which calls router.replace() directly, these
-  // paths only call setAuth(null). This effect catches all cases by watching
-  // the auth state transition. Uses a ref to detect the non-null → null
-  // transition (not just "auth is null", which is also true on cold start
-  // before the user has ever signed in).
   const wasAuthenticatedRef = useRef(!!auth);
+  const pendingLogoutRedirectRef = useRef(false);
   useEffect(() => {
     const wasAuthenticated = wasAuthenticatedRef.current;
     const isNowAuthenticated = !!auth;
     wasAuthenticatedRef.current = isNowAuthenticated;
 
-    if (wasAuthenticated && !isNowAuthenticated && isReady) {
-      const timer = setTimeout(() => {
-        try {
-          router.replace('/(auth)/login');
-        } catch {
-        }
-      }, 50);
-      return () => clearTimeout(timer);
+    if (isNowAuthenticated) {
+      pendingLogoutRedirectRef.current = false;
+      return;
     }
-  }, [auth, isReady]);
+
+    if (wasAuthenticated) {
+      pendingLogoutRedirectRef.current = true;
+    }
+
+    if (!pendingLogoutRedirectRef.current || !fontsSettled || !isReady) {
+      return;
+    }
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempts = 0;
+
+    const attemptRedirect = () => {
+      if (cancelled || !pendingLogoutRedirectRef.current || useAuthStore.getState().auth) {
+        if (useAuthStore.getState().auth) pendingLogoutRedirectRef.current = false;
+        return;
+      }
+      try {
+        router.replace('/(auth)/login');
+        pendingLogoutRedirectRef.current = false;
+      } catch {
+        attempts += 1;
+        if (attempts < 5 && !cancelled) {
+          timer = setTimeout(attemptRedirect, 100);
+        }
+      }
+    };
+
+    timer = setTimeout(attemptRedirect, 50);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [auth, isReady, fontsSettled]);
 
   const [rcReady, setRcReady] = useState(false);
   const syncedBillingUserRef = useRef<string | null>(null);
@@ -405,10 +437,14 @@ function RootLayoutInner() {
   // This prevents flash-of-unstyled-text and ExpoAsset download errors
   // by keeping the splash visible until all assets are available.
   useEffect(() => {
-    if (isReady && (fontsLoaded || fontError)) {
+    if (isReady && fontsSettled) {
       SplashScreen.hideAsync().catch(() => {});
     }
-  }, [isReady, fontsLoaded, fontError]);
+  }, [isReady, fontsSettled]);
+
+  if (!fontsSettled) {
+    return <View style={{ flex: 1, backgroundColor: '#0f0f23' }} />;
+  }
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>

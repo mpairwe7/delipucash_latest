@@ -99,9 +99,8 @@ import {
   AdPlacementWrapper,
 } from "@/components/ads";
 
-// Hooks & Services — consolidated: removed duplicate hooks.ts prefetch calls
 import { useUnreadNotificationCount } from "@/services/notificationHooks";
-import { useRewardConfig } from "@/services/configHooks";
+import { DEFAULT_CONFIG, getRedemptionOptions, useRewardConfig, type RewardConfig } from "@/services/configHooks";
 import {
   useInfiniteQuestionsFeed,
   useQuestionsLeaderboard,
@@ -119,6 +118,7 @@ import {
 import { useShouldShowAds } from "@/services/useShouldShowAds";
 import { useSearch } from "@/hooks/useSearch";
 import { useAuth } from "@/utils/auth/useAuth";
+import useUser from "@/utils/useUser";
 import { useReducedMotion } from "@/utils/accessibility";
 
 import { useQuestionUIStore, selectSelectedTab } from "@/store";
@@ -238,6 +238,8 @@ interface FeedHeaderProps {
   onOpenCreateWizard: () => void;
   pointsPerQuestion: number;
   instantRewardAmount: number;
+  rewardConfig?: RewardConfig;
+  spendablePoints: number;
   prefersReducedMotion: boolean;
 }
 
@@ -265,8 +267,14 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
   onOpenCreateWizard,
   pointsPerQuestion,
   instantRewardAmount,
+  rewardConfig,
+  spendablePoints,
   prefersReducedMotion,
 }) {
+  const effectiveConfig = rewardConfig ?? DEFAULT_CONFIG;
+  const tiers = getRedemptionOptions(effectiveConfig);
+  const nextOption =
+    tiers.find((t) => t.points > spendablePoints) ?? tiers[tiers.length - 1];
   return (
     <View>
       {!isStatsLoading ? (
@@ -374,11 +382,14 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
         />
       )}
 
-      {/* Reward Progress — wired to real stats */}
       <RewardProgress
-        currentPoints={userStats?.totalEarnings || 0}
-        nextTier={{ points: 2500, cashValue: 25000, label: "25,000 UGX" }}
-        canRedeem={(userStats?.totalEarnings || 0) >= 500}
+        currentPoints={spendablePoints}
+        nextTier={{
+          points: nextOption.points,
+          cashValue: nextOption.cashValue,
+          label: `UGX ${nextOption.cashValue.toLocaleString()}`,
+        }}
+        canRedeem={spendablePoints >= effectiveConfig.minWithdrawalPoints}
         onRedeem={() => router.push("/(tabs)/withdraw" as Href)}
       />
 
@@ -467,6 +478,8 @@ export default function QuestionsScreen(): React.ReactElement {
   const { colors } = useStatusBar();
   const layout = useResponsiveLayout();
   const { isReady: authReady, isAuthenticated } = useAuth();
+  const { data: appUser, refetch: refetchUser } = useUser();
+  const spendablePoints = appUser?.points ?? 0;
   const prefersReducedMotion = useReducedMotion();
 
   const horizontalPadding = useMemo(() => layout.select({
@@ -668,11 +681,11 @@ export default function QuestionsScreen(): React.ReactElement {
     setRefreshing(true);
     triggerHaptic("light");
     try {
-      await Promise.all([refetchFeed(), refetchUserStats()]);
+      await Promise.all([refetchFeed(), refetchUserStats(), refetchUser?.()]);
     } finally {
       setRefreshing(false);
     }
-  }, [refetchFeed, refetchUserStats]);
+  }, [refetchFeed, refetchUserStats, refetchUser]);
 
   const handleTabChange = useCallback(
     (tabId: string) => {
@@ -917,6 +930,8 @@ export default function QuestionsScreen(): React.ReactElement {
         onOpenCreateWizard={handleOpenCreateWizard}
         pointsPerQuestion={rewardConfig?.surveyCompletionPoints ?? 10}
         instantRewardAmount={rewardConfig?.defaultInstantRewardAmount ?? 500}
+        rewardConfig={rewardConfig}
+        spendablePoints={spendablePoints}
         prefersReducedMotion={prefersReducedMotion}
       />
     ),
@@ -924,6 +939,7 @@ export default function QuestionsScreen(): React.ReactElement {
       isStatsLoading,
       isFeedLoading,
       userStats,
+      spendablePoints,
       feedStats,
       selectedTab,
       leaderboard,
@@ -942,8 +958,7 @@ export default function QuestionsScreen(): React.ReactElement {
       handleClearSearch,
       handleOpenCreateWizard,
       colors,
-      rewardConfig?.surveyCompletionPoints,
-      rewardConfig?.defaultInstantRewardAmount,
+      rewardConfig,
       prefersReducedMotion,
     ]
   );

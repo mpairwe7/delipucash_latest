@@ -34,6 +34,7 @@ import {
 import { Question, Response, AppUser, ApiResponse } from '@/types';
 import { FeedQuestion, QuestionAuthor, LeaderboardUser } from '@/components/feed';
 import { useAuthStore } from '@/utils/auth/store';
+import { queryKeys } from './hooks';
 export type { LeaderboardUser };
 
 export type FeedTabId = 'for-you' | 'latest' | 'unanswered' | 'rewards' | 'my-activity';
@@ -687,6 +688,7 @@ export function useSubmitQuestionResponse(): UseMutationResult<
         refetchType: 'active',
       });
       queryClient.invalidateQueries({ queryKey: questionQueryKeys.userStatsRoot() });
+      queryClient.invalidateQueries({ queryKey: queryKeys.user });
     },
   });
 }
