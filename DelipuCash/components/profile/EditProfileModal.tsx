@@ -144,6 +144,7 @@ export interface FormFieldProps {
   icon: React.ReactNode;
   readOnly?: boolean;
   readOnlyHint?: string;
+  editable?: boolean;
   required?: boolean;
   keyboardType?: TextInput['props']['keyboardType'];
   autoCapitalize?: TextInput['props']['autoCapitalize'];
@@ -168,6 +169,7 @@ export function FormField({
   icon,
   readOnly = false,
   readOnlyHint,
+  editable = true,
   required = false,
   keyboardType,
   autoCapitalize = 'none',
@@ -271,7 +273,7 @@ export function FormField({
             formFieldStyles.textInput,
             { color: readOnly ? colors.textMuted : colors.text },
           ]}
-          editable={!readOnly}
+          editable={!readOnly && editable}
           autoCapitalize={autoCapitalize}
           autoCorrect={false}
           keyboardType={keyboardType}
@@ -284,7 +286,7 @@ export function FormField({
           onBlur={() => setIsFocused(false)}
           accessibilityLabel={accessibilityLabel}
           accessibilityHint={readOnly ? readOnlyHint || 'This field cannot be edited' : accessibilityHint}
-          accessibilityState={{ disabled: readOnly }}
+          accessibilityState={{ disabled: readOnly || !editable }}
           selectionColor={colors.primary}
         />
         {rightElement}
@@ -475,6 +477,7 @@ export function EditProfileModal({
   }, [formData, user]);
 
   const hasChanges = changedFieldCount > 0;
+  const isFormLocked = isSaving || showSuccessCheck;
 
   // Validate individual field
   const validateField = useCallback((field: keyof FormErrors, value: string): string | undefined => {
@@ -515,6 +518,7 @@ export function EditProfileModal({
 
   // Handle input change with inline validation
   const handleChange = useCallback((field: keyof EditProfileData, value: string) => {
+    if (isFormLocked || isSavingRef.current) return;
     setFormData(prev => ({ ...prev, [field]: value }));
     setIsDirty(true);
 
@@ -523,10 +527,11 @@ export function EditProfileModal({
     if (errors[errorField]) {
       setErrors(prev => ({ ...prev, [errorField]: undefined }));
     }
-  }, [errors]);
+  }, [errors, isFormLocked]);
 
   // Handle avatar picker
   const handlePickAvatar = useCallback(async () => {
+    if (isFormLocked || isSavingRef.current) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
     /**
@@ -592,7 +597,7 @@ export function EditProfileModal({
       },
       { text: 'Cancel', style: 'cancel' },
     ]);
-  }, []);
+  }, [isFormLocked]);
 
   // Handle save — shows success animation then auto-closes (Instagram pattern)
   const handleSave = useCallback(async () => {
@@ -752,7 +757,7 @@ export function EditProfileModal({
                 onPressIn={handleSavePressIn}
                 onPressOut={handleSavePressOut}
                 onPress={handleSave}
-                disabled={isSaving || !hasChanges}
+                disabled={isFormLocked || !hasChanges}
                 style={[
                   styles.saveButton,
                   {
@@ -770,7 +775,7 @@ export function EditProfileModal({
                     : 'No changes to save'
                 }
                 accessibilityRole="button"
-                accessibilityState={{ disabled: isSaving || !hasChanges }}
+                accessibilityState={{ disabled: isFormLocked || !hasChanges, busy: isSaving }}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
                 {isSaving ? (
@@ -801,6 +806,7 @@ export function EditProfileModal({
               >
                 <TouchableOpacity
                   onPress={handlePickAvatar}
+                  disabled={isFormLocked}
                   style={styles.avatarContainer}
                   accessibilityLabel="Change profile photo"
                   accessibilityRole="button"
@@ -859,6 +865,7 @@ export function EditProfileModal({
                   placeholder="Enter your first name"
                   error={errors.firstName}
                   icon={<User size={ICON_SIZE.base} color={colors.textMuted} strokeWidth={1.5} />}
+                  editable={!isFormLocked}
                   required
                   autoCapitalize="words"
                   returnKeyType="next"
@@ -879,6 +886,7 @@ export function EditProfileModal({
                   placeholder="Enter your last name"
                   error={errors.lastName}
                   icon={<User size={ICON_SIZE.base} color={colors.textMuted} strokeWidth={1.5} />}
+                  editable={!isFormLocked}
                   required
                   autoCapitalize="words"
                   returnKeyType="next"
@@ -914,6 +922,7 @@ export function EditProfileModal({
                   placeholder="+256 700 000 000"
                   error={errors.telephone}
                   icon={<Phone size={ICON_SIZE.base} color={colors.textMuted} strokeWidth={1.5} />}
+                  editable={!isFormLocked}
                   keyboardType="phone-pad"
                   returnKeyType="done"
                   onSubmitEditing={handleSave}

@@ -35,6 +35,7 @@ import {
   Pressable,
   StyleSheet,
   ActivityIndicator,
+  Platform,
 } from 'react-native';
 import { ChevronRight, ChevronDown, ChevronUp } from 'lucide-react-native';
 import Animated, {
@@ -152,11 +153,28 @@ function SettingItemRow({
     item.onPress?.();
   }, [item]);
 
+  const handleKeyDown = useCallback(
+    (event: { key?: string; repeat?: boolean; preventDefault?: () => void }) => {
+      if (Platform.OS !== 'web' || item.disabled || item.type !== 'toggle' || event.repeat) return;
+      if (event.key === ' ' || event.key === 'Spacebar') {
+        event.preventDefault?.();
+        handlePress();
+      }
+    },
+    [item.disabled, item.type, handlePress],
+  );
+
+  const webToggleKeyProps =
+    Platform.OS === 'web' && item.type === 'toggle'
+      ? ({ onKeyDown: handleKeyDown } as Record<string, unknown>)
+      : undefined;
+
   const isInteractive = item.type === 'navigation' || item.type === 'action' || item.type === 'toggle';
   const textColor = item.destructive ? colors.error : colors.text;
 
   return (
     <AnimatedPressable
+      {...webToggleKeyProps}
       style={[
         styles.itemRow,
         !isLast && { borderBottomWidth: 1, borderBottomColor: withAlpha(colors.border, 0.6) },

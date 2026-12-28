@@ -92,42 +92,47 @@ test('getReferralStats aggregates both referral_bonus and referral_qualified rew
 });
 
 test('getUserStats returns aggregated stats and streak', async () => {
-  const today = new Date();
-  const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  mock.timers.enable({ apis: ['Date'], now: new Date('2026-06-15T12:00:00.000Z') });
+  try {
+    const today = new Date();
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-  prismaMock.appUser.findUnique.mock.mockImplementationOnce(async () => ({
-    email: 'grace@example.com',
-    points: 500,
-  }));
-  prismaMock.surveyResponse.count.mock.mockImplementationOnce(async () => 2);
-  prismaMock.questionAttempt.count.mock.mockImplementationOnce(async () => 9);
-  prismaMock.reward.count.mock.mockImplementationOnce(async () => 12);
-  prismaMock.reward.aggregate.mock.mockImplementation(async (args) => {
-    if (args.where?.createdAt) return { _sum: { points: 120 } };
-    return { _sum: { points: 1500 } };
-  });
-  prismaMock.videoEvent.count.mock.mockImplementationOnce(async () => 4);
-  prismaMock.reward.findMany.mock.mockImplementationOnce(async () => [
-    { createdAt: today },
-    { createdAt: yesterday },
-  ]);
+    prismaMock.appUser.findUnique.mock.mockImplementationOnce(async () => ({
+      email: 'grace@example.com',
+      points: 500,
+    }));
+    prismaMock.surveyResponse.count.mock.mockImplementationOnce(async () => 2);
+    prismaMock.questionAttempt.count.mock.mockImplementationOnce(async () => 9);
+    prismaMock.reward.count.mock.mockImplementationOnce(async () => 12);
+    prismaMock.reward.aggregate.mock.mockImplementation(async (args) => {
+      if (args.where?.createdAt) return { _sum: { points: 120 } };
+      return { _sum: { points: 1500 } };
+    });
+    prismaMock.videoEvent.count.mock.mockImplementationOnce(async () => 4);
+    prismaMock.reward.findMany.mock.mockImplementationOnce(async () => [
+      { createdAt: today },
+      { createdAt: yesterday },
+    ]);
 
-  const res = makeRes();
-  await getUserStats({ user: { id: 'u-1' } }, res);
+    const res = makeRes();
+    await getUserStats({ user: { id: 'u-1' } }, res);
 
-  assert.equal(res.statusCode, 200);
-  assert.equal(res.body.success, true);
-  assert.deepEqual(res.body.data, {
-    surveysCompleted: 2,
-    questionsAnswered: 9,
-    rewardsEarned: 12,
-    totalEarnings: 1500,
-    rewardsThisWeek: 120,
-    totalRewards: 500,
-    totalPoints: 500,
-    totalAnswers: 9,
-    totalSurveysCompleted: 2,
-    totalVideosWatched: 4,
-    currentStreak: 2,
-  });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.success, true);
+    assert.deepEqual(res.body.data, {
+      surveysCompleted: 2,
+      questionsAnswered: 9,
+      rewardsEarned: 12,
+      totalEarnings: 1500,
+      rewardsThisWeek: 120,
+      totalRewards: 500,
+      totalPoints: 500,
+      totalAnswers: 9,
+      totalSurveysCompleted: 2,
+      totalVideosWatched: 4,
+      currentStreak: 2,
+    });
+  } finally {
+    mock.timers.reset();
+  }
 });

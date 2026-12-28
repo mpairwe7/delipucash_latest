@@ -200,6 +200,14 @@ describe('Welcome / Home / Profile hardening', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockReduceMotion = false;
+    jest.spyOn(userApi, 'getProfile').mockResolvedValue({
+      success: true,
+      data: sampleUser,
+    });
+    jest.spyOn(userApi, 'getStats').mockResolvedValue({
+      success: true,
+      data: sampleStats,
+    });
     useAuthStore.getState().setAuth(null);
     useAuthStore.setState({ isReady: true });
     mockUseAuth.mockReturnValue({
@@ -665,5 +673,58 @@ describe('Welcome / Home / Profile hardening', () => {
     const indicator = screen.getByLabelText('Step 1 of 3');
     expect(indicator.props.accessible).toBe(true);
     expect(indicator.props.accessibilityRole).toBe('adjustable');
+  });
+
+  it('useUser updates userStats even when profile fails, and skips overwriting newer stats', async () => {
+    jest.spyOn(userApi, 'getProfile').mockResolvedValueOnce({
+      success: false,
+      data: null as unknown as typeof sampleUser,
+      error: 'Profile failed',
+    });
+    jest.spyOn(userApi, 'getStats').mockResolvedValueOnce({
+      success: true,
+      data: sampleStats,
+    });
+    useAuthStore.getState().setAuth({ token: 'tok', refreshToken: 'ref', user: sampleUser });
+
+    const queryClient = createTestQueryClient();
+    const { result } = renderHook(() => useUser(), {
+      wrapper: createProvidersWrapper(queryClient),
+    });
+
+    await waitFor(() => {
+      expect(queryClient.getQueryData(queryKeys.userStats)).toEqual(sampleStats);
+    });
+    expect(result.current.error).toBeTruthy();
+
+    const newerStats = { ...sampleStats, totalEarnings: 9999 };
+    let resolveDelayedStats: ((value: { success: true; data: typeof sampleStats }) => void) | undefined;
+    jest.spyOn(userApi, 'getProfile').mockResolvedValueOnce({
+      success: true,
+      data: sampleUser,
+    });
+    jest.spyOn(userApi, 'getStats').mockImplementationOnce(
+      () => new Promise((resolve) => { resolveDelayedStats = resolve; }),
+    );
+
+    const staleClient = createTestQueryClient();
+    const { result: staleResult } = renderHook(() => useUser(), {
+      wrapper: createProvidersWrapper(staleClient),
+    });
+
+    await waitFor(() => {
+      expect(resolveDelayedStats).toBeDefined();
+    });
+
+    await act(async () => {
+      staleClient.setQueryData(queryKeys.userStats, newerStats);
+      resolveDelayedStats?.({ success: true, data: sampleStats });
+    });
+
+    await waitFor(() => {
+      expect(staleResult.current.loading).toBe(false);
+    });
+
+    expect(staleClient.getQueryData(queryKeys.userStats)).toEqual(newerStats);
   });
 });

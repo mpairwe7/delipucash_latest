@@ -151,24 +151,35 @@ export default function useUser(): UseUserResult {
     queryKey: queryKeys.user,
     queryFn: async (): Promise<UserProfile | null> => {
       const initiatingUserId = useAuthStore.getState().auth?.user?.id ?? null;
-      const [profileResponse, statsResponse] = await Promise.all([
+      const statsUpdatedAtBefore =
+        queryClient.getQueryState(queryKeys.userStats)?.dataUpdatedAt ?? 0;
+      const [profileSettled, statsSettled] = await Promise.allSettled([
         userApi.getProfile(),
         userApi.getStats(),
       ]);
 
-      if (!profileResponse.success) {
-        throw new Error("Failed to fetch user profile");
-      }
-
-      const stats = statsResponse.success ? statsResponse.data : undefined;
+      const stats =
+        statsSettled.status === "fulfilled" && statsSettled.value.success
+          ? statsSettled.value.data
+          : undefined;
       if (
         stats &&
         initiatingUserId &&
-        useAuthStore.getState().auth?.user?.id === initiatingUserId
+        useAuthStore.getState().auth?.user?.id === initiatingUserId &&
+        (queryClient.getQueryState(queryKeys.userStats)?.dataUpdatedAt ?? 0) ===
+          statsUpdatedAtBefore
       ) {
         queryClient.setQueryData(queryKeys.userStats, stats);
       }
-      return transformUserProfile(profileResponse.data, stats);
+
+      if (profileSettled.status === "rejected") {
+        throw profileSettled.reason;
+      }
+      if (!profileSettled.value.success) {
+        throw new Error("Failed to fetch user profile");
+      }
+
+      return transformUserProfile(profileSettled.value.data, stats);
     },
     enabled: shouldFetchUser,
     staleTime: 1000 * 60 * 5,
