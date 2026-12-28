@@ -16,7 +16,7 @@ The app uses **RevenueCat** to manage in-app purchases and subscriptions. Revenu
 
 ### Payment Methods in Uganda
 
-In Uganda, Google Play accepts eligible international Visa/Mastercard/Amex debit or credit cards and Google Play gift card balances. Direct MTN/Airtel carrier billing is not currently supported natively by Google Play in Uganda.
+In Uganda, Google Play accepts eligible international Visa/Mastercard/Amex debit or credit cards. Direct MTN/Airtel carrier billing is not currently supported natively by Google Play in Uganda.
 
 ## Setup Steps
 
@@ -83,21 +83,15 @@ Create these subscription products:
 
 ### 7. Configure the App
 
-Add the API key to your environment:
+Add the API keys to your environment:
 
 ```bash
 # In .env file (create if not exists)
 EXPO_PUBLIC_REVENUECAT_ANDROID_KEY=goog_your_api_key_here
+EXPO_PUBLIC_REVENUECAT_IOS_KEY=appl_your_ios_api_key_here
 ```
 
-Or update directly in [services/purchasesService.ts](../services/purchasesService.ts):
-
-```typescript
-const REVENUECAT_API_KEYS = {
-  android: 'goog_your_actual_api_key',
-  ios: 'appl_your_ios_api_key', // Add later for iOS
-};
-```
+`getRevenueCatApiKey()` in [services/purchasesService.ts](../services/purchasesService.ts) reads these environment variables dynamically at runtime.
 
 ## File Structure
 

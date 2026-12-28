@@ -622,7 +622,13 @@ export function useSubscriptionListener(
         const now = Date.now();
         if (useAuthStore.getState().auth?.token && now - lastSyncAtRef.current > 5000) {
           lastSyncAtRef.current = now;
-          syncBilling().catch(() => {});
+          syncBilling()
+            .then(() => {
+              queryClient.invalidateQueries({ queryKey: subscriptionPaymentKeys.unified() });
+              queryClient.invalidateQueries({ queryKey: billingQueryKeys.status() });
+              queryClient.invalidateQueries({ queryKey: ['user'] });
+            })
+            .catch(() => {});
         }
 
         onSubscriptionChange?.(isActive, customerInfo);

@@ -192,7 +192,12 @@ export default function SubscriptionScreen() {
   const surveyPremium = useSurveyPremium();
   const videoPremium = useVideoPremium();
   const { billingIssue } = useBillingIssueDetection();
-  const { data: billingStatus, refetch: refetchBillingStatus } = useBillingStatus(isAuthenticated);
+  const {
+    data: billingStatus,
+    isLoading: billingLoading,
+    isError: billingError,
+    refetch: refetchBillingStatus,
+  } = useBillingStatus(isAuthenticated);
   const { mutateAsync: syncNow } = useSyncBilling();
   const { mutate: restorePurchases, isPending: isRestoring } = useRestorePurchases();
 
@@ -411,7 +416,41 @@ export default function SubscriptionScreen() {
             </Text>
           </View>
 
-          {recentPayments.length === 0 ? (
+          {billingLoading ? (
+            <View
+              style={[
+                styles.emptyCard,
+                { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.4) },
+              ]}
+            >
+              <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                Loading billing receipts...
+              </Text>
+            </View>
+          ) : billingError ? (
+            <View
+              style={[
+                styles.emptyCard,
+                { backgroundColor: colors.card, borderColor: withAlpha(colors.error, 0.35) },
+              ]}
+            >
+              <Text style={[styles.emptyText, { color: colors.error }]}>
+                Could not load billing receipts.
+              </Text>
+              <Pressable
+                onPress={() => {
+                  refetchBillingStatus().catch(() => {});
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Retry loading billing receipts"
+                style={[styles.secondaryAction, { marginTop: SPACING.sm, borderColor: withAlpha(colors.primary, 0.35) }]}
+              >
+                <Text style={[styles.secondaryActionText, { color: colors.primaryAccent }]}>
+                  Retry
+                </Text>
+              </Pressable>
+            </View>
+          ) : recentPayments.length === 0 ? (
             <View
               style={[
                 styles.emptyCard,

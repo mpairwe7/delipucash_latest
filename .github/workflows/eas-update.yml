@@ -63,11 +63,18 @@ jobs:
         id: vars
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "channel=${{ inputs.channel }}" >> "$GITHUB_OUTPUT"
+            CHANNEL="${{ inputs.channel }}"
+            echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
             echo "message=${{ inputs.message }}" >> "$GITHUB_OUTPUT"
           else
-            echo "channel=production" >> "$GITHUB_OUTPUT"
+            CHANNEL="production"
+            echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
             echo "message=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$CHANNEL" = "preview" ]; then
+            echo "direct_momo=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "direct_momo=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish update
@@ -79,3 +86,4 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          EXPO_PUBLIC_ENABLE_DIRECT_MOMO: ${{ steps.vars.outputs.direct_momo }}

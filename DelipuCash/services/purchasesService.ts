@@ -163,6 +163,7 @@ export class PurchasesService {
     this.configured = true;
     this.initPromise = (async () => {
       try {
+        await Promise.resolve();
         if (__DEV__) {
           Purchases.setLogLevel(LOG_LEVEL.DEBUG);
         }

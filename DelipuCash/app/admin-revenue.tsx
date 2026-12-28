@@ -348,10 +348,10 @@ export default function AdminRevenueScreen() {
                 })
               )}
 
-              {data.pagination.totalPages > 1 && (
+              {(data.pagination.totalPages > 1 || page > 1) && (
                 <View style={styles.paginationRow}>
                   <Pressable
-                    onPress={() => setPage((p) => Math.max(1, p - 1))}
+                    onPress={() => setPage((p) => Math.max(1, Math.min(p - 1, data.pagination.totalPages)))}
                     disabled={page <= 1}
                     accessibilityRole="button"
                     style={[styles.pageBtn, { opacity: page <= 1 ? 0.4 : 1, borderColor: withAlpha(colors.border, 0.5) }]}

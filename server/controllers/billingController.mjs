@@ -1,7 +1,7 @@
 import prisma from '../lib/prisma.mjs';
 import { createPaymentLogger, maskPhone } from '../lib/paymentLogger.mjs';
 import { publishEvent } from '../lib/eventBus.mjs';
-import { redisEnabled, rSetNXResult, rDel } from '../lib/redis.mjs';
+import { redisEnabled, rGet, rSet, rSetNXResult, rDel } from '../lib/redis.mjs';
 import { getSubscriptionConfig } from '../lib/subscriptionConfig.mjs';
 import { isValidUuid } from '../lib/validation.ts';
 import { isProduction } from '../lib/env.ts';
@@ -23,7 +23,9 @@ import {
   getPlayPackageName,
   hashPurchaseToken,
   isGooglePlayConfigured,
+  isPermanentBillingError,
   isRevenueCatConfigured,
+  matchesExternalAccountId,
   verifyPlayProductPurchase,
   verifyPlaySubscriptionV2,
   verifyPubSubOidcJwt,
@@ -33,6 +35,7 @@ import {
 const log = createPaymentLogger('billing');
 
 const EVENT_DEDUP_TTL_SEC = 24 * 60 * 60;
+const EVENT_INFLIGHT_TTL_SEC = 60;
 const MAX_SEEN_EVENTS = 10_000;
 const seenEventsLocal = new Map();
 
@@ -59,8 +62,8 @@ export function resetBillingEventCacheForTests() {
 
 function pruneSeenEvents(nowMs) {
   if (seenEventsLocal.size < MAX_SEEN_EVENTS) return;
-  for (const [k, expiresAt] of seenEventsLocal.entries()) {
-    if (expiresAt <= nowMs) seenEventsLocal.delete(k);
+  for (const [k, entry] of seenEventsLocal.entries()) {
+    if (!entry || entry.expiresAt <= nowMs) seenEventsLocal.delete(k);
   }
   while (seenEventsLocal.size >= MAX_SEEN_EVENTS) {
     const oldest = seenEventsLocal.keys().next().value;
@@ -70,21 +73,33 @@ function pruneSeenEvents(nowMs) {
 }
 
 async function claimWebhookEvent(eventKey) {
-  if (!eventKey) return true;
-  const nowMs = Date.now();
+  if (!eventKey) return 'claimed';
+  const redisKey = `billing:evt:${eventKey}`;
   if (redisEnabled) {
-    const res = await rSetNXResult(`billing:evt:${eventKey}`, '1', EVENT_DEDUP_TTL_SEC, 800);
+    const res = await rSetNXResult(redisKey, 'inflight', EVENT_INFLIGHT_TTL_SEC, 800);
     if (res.ok) {
-      return res.value === 'OK';
+      if (res.value === 'OK') return 'claimed';
+      const existingState = await rGet(redisKey, 800);
+      return existingState === 'done' ? 'duplicate' : 'inflight';
     }
   }
+  const nowMs = Date.now();
   const existing = seenEventsLocal.get(eventKey);
-  if (existing && existing > nowMs) {
-    return false;
+  if (existing && existing.expiresAt > nowMs) {
+    return existing.state === 'done' ? 'duplicate' : 'inflight';
   }
   pruneSeenEvents(nowMs);
-  seenEventsLocal.set(eventKey, nowMs + EVENT_DEDUP_TTL_SEC * 1000);
-  return true;
+  seenEventsLocal.set(eventKey, { state: 'inflight', expiresAt: nowMs + EVENT_INFLIGHT_TTL_SEC * 1000 });
+  return 'claimed';
+}
+
+async function completeWebhookEvent(eventKey) {
+  if (!eventKey) return;
+  const nowMs = Date.now();
+  seenEventsLocal.set(eventKey, { state: 'done', expiresAt: nowMs + EVENT_DEDUP_TTL_SEC * 1000 });
+  if (redisEnabled) {
+    await rSet(`billing:evt:${eventKey}`, 'done', { ex: EVENT_DEDUP_TTL_SEC }, 800);
+  }
 }
 
 async function releaseWebhookEvent(eventKey) {
@@ -128,22 +143,27 @@ function featureLabel(featureType) {
   return featureType === 'VIDEO' ? 'Video Premium' : 'Survey Premium';
 }
 
-function resolveFeatureFallbackMeta(entitlementIds) {
-  if (!Array.isArray(entitlementIds)) return null;
+function resolveFeatureFallbackMetas(entitlementIds) {
+  if (!Array.isArray(entitlementIds)) return [];
+  const seen = new Set();
+  const metas = [];
   for (const id of entitlementIds) {
     const features = ENTITLEMENT_TO_FEATURES[id];
-    if (features && features.length > 0) {
-      return {
-        featureType: features[0],
+    if (!Array.isArray(features)) continue;
+    for (const featureType of features) {
+      if (seen.has(featureType)) continue;
+      seen.add(featureType);
+      metas.push({
+        featureType,
         subscriptionType: 'MONTHLY',
         durationDays: 30,
-        priceField: features[0] === 'VIDEO' ? 'subVideoMonthlyPrice' : 'subSurveyMonthlyPrice',
-        fallbackPriceUGX: features[0] === 'VIDEO' ? 3500 : 5000,
+        priceField: featureType === 'VIDEO' ? 'subVideoMonthlyPrice' : 'subSurveyMonthlyPrice',
+        fallbackPriceUGX: featureType === 'VIDEO' ? 3500 : 5000,
         isOneTime: false,
-      };
+      });
     }
   }
-  return null;
+  return metas;
 }
 
 function resolveAmountFromEvent(event, meta, dbConfig) {
@@ -151,15 +171,18 @@ function resolveAmountFromEvent(event, meta, dbConfig) {
     event?.currency === 'UGX' &&
     typeof event?.price_in_purchased_currency === 'number' &&
     Number.isFinite(event.price_in_purchased_currency) &&
-    event.price_in_purchased_currency > 0
+    event.price_in_purchased_currency >= 0
   ) {
-    return Math.round(event.price_in_purchased_currency);
+    return { amountUGX: Math.round(event.price_in_purchased_currency), authoritative: true };
   }
-  if (meta) return resolveCatalogPriceUGX(meta, dbConfig);
-  return 0;
+  return { amountUGX: meta ? resolveCatalogPriceUGX(meta, dbConfig) : 0, authoritative: false };
 }
 
 export async function reconcileUserEntitlements(tx, userId, now = new Date()) {
+  if (typeof tx.$executeRaw === 'function') {
+    await tx.$executeRaw`SELECT id FROM "AppUser" WHERE id = ${userId}::uuid FOR UPDATE`;
+  }
+
   const activePayments = await tx.payment.findMany({
     where: {
       userId,
@@ -179,7 +202,6 @@ export async function reconcileUserEntitlements(tx, userId, now = new Date()) {
     data: {
       surveysubscriptionStatus: activeSurvey ? 'ACTIVE' : 'INACTIVE',
       videoSubscriptionStatus: activeVideo ? 'ACTIVE' : 'INACTIVE',
-      subscriptionStatus: activeSurvey || activeVideo ? 'ACTIVE' : 'INACTIVE',
       currentSubscriptionId: latestActive ? latestActive.id : null,
     },
     select: {
@@ -200,17 +222,30 @@ export async function recordBillingPayment(
     provider,
     transactionId,
     idempotencyKey = null,
+    tokenHash = null,
     amountUGX,
+    amountAuthoritative = false,
     featureType,
     subscriptionType,
     status,
     startDate,
     endDate,
+    allowRevokeOverride = false,
   },
 ) {
   let existing = await tx.payment.findUnique({ where: { TransactionId: transactionId } });
   const isTokenPlaceholderTx =
     typeof transactionId === 'string' && transactionId.startsWith('gplay_token:');
+  let promotedPlaceholder = false;
+  if (!existing && tokenHash && !isTokenPlaceholderTx) {
+    const placeholder = await tx.payment.findFirst({
+      where: { userId, TransactionId: tokenHash },
+    });
+    if (placeholder) {
+      existing = placeholder;
+      promotedPlaceholder = true;
+    }
+  }
   if (!existing && idempotencyKey && isTokenPlaceholderTx) {
     existing = await tx.payment.findFirst({
       where: { userId, idempotencyKey },
@@ -224,19 +259,25 @@ export async function recordBillingPayment(
   const normalizedAmount = Number.isFinite(amountUGX) && amountUGX >= 0 ? Math.round(amountUGX) : 0;
 
   if (existing) {
+    if (existing.status === 'FAILED' && status !== 'FAILED' && !allowRevokeOverride) {
+      return { payment: existing, created: false, previousStatus: 'FAILED', skippedRevoked: true };
+    }
+
+    const shouldUpdateAmount = amountAuthoritative || existing.amount === 0;
     const payment = await tx.payment.update({
       where: { id: existing.id },
       data: {
+        ...(promotedPlaceholder ? { TransactionId: transactionId, idempotencyKey } : {}),
         status,
         endDate,
         startDate,
         featureType,
         subscriptionType,
-        ...(normalizedAmount > 0 ? { amount: normalizedAmount } : {}),
-        ...(idempotencyKey && !existing.idempotencyKey ? { idempotencyKey } : {}),
+        ...(shouldUpdateAmount ? { amount: normalizedAmount } : {}),
+        ...(!promotedPlaceholder && idempotencyKey && !existing.idempotencyKey ? { idempotencyKey } : {}),
       },
     });
-    return { payment, created: false, previousStatus: existing.status };
+    return { payment, created: false, previousStatus: existing.status, skippedRevoked: false };
   }
 
   const payment = await tx.payment.create({
@@ -254,7 +295,7 @@ export async function recordBillingPayment(
       endDate,
     },
   });
-  return { payment, created: true, previousStatus: null };
+  return { payment, created: true, previousStatus: null, skippedRevoked: false };
 }
 
 function formatBillingPaymentSummary(payment) {
@@ -275,15 +316,13 @@ function formatBillingPaymentSummary(payment) {
   };
 }
 
-function buildFeatureResponse(payment, userStatus, now) {
-  const isActive = Boolean(payment) || userStatus === 'ACTIVE';
+function buildFeatureResponse(payment, now) {
+  const isActive = Boolean(payment);
   const source = payment
     ? isStoreProvider(payment.provider)
       ? 'GOOGLE_PLAY'
       : 'MOBILE_MONEY'
-    : userStatus === 'ACTIVE'
-      ? 'GOOGLE_PLAY'
-      : 'NONE';
+    : 'NONE';
 
   return {
     isActive,
@@ -292,8 +331,28 @@ function buildFeatureResponse(payment, userStatus, now) {
     planType: payment?.subscriptionType ?? null,
     expirationDate: payment ? payment.endDate.toISOString() : null,
     remainingDays: payment ? Math.max(0, Math.ceil((payment.endDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))) : 0,
-    autoRenew: payment ? isStoreProvider(payment.provider) : false,
+    autoRenew: false,
   };
+}
+
+async function assertTokenOwnershipBeforeAck(tokenHash, orderId, userId) {
+  if (orderId) {
+    const byOrder = await prisma.payment.findUnique({
+      where: { TransactionId: orderId },
+      select: { userId: true },
+    });
+    if (byOrder && byOrder.userId !== userId) {
+      throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This purchase is already linked to another account.');
+    }
+  }
+  const byToken = await prisma.payment.findFirst({
+    where: { idempotencyKey: { startsWith: tokenHash } },
+    orderBy: { createdAt: 'asc' },
+    select: { userId: true },
+  });
+  if (byToken && byToken.userId !== userId) {
+    throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This purchase token is already linked to another account.');
+  }
 }
 
 async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, purchaseType }) {
@@ -312,9 +371,10 @@ async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, p
 
   if (effectiveType === 'inapp') {
     const verified = await verifyPlayProductPurchase(requestedMeta.productId, purchaseToken);
-    if (verified.obfuscatedExternalAccountId && verified.obfuscatedExternalAccountId !== userId) {
+    if (verified.obfuscatedExternalAccountId && !matchesExternalAccountId(verified.obfuscatedExternalAccountId, userId)) {
       throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This purchase token belongs to another user.');
     }
+    await assertTokenOwnershipBeforeAck(tokenHash, verified.orderId, userId);
 
     const status = verified.purchaseState === 0
       ? 'SUCCESSFUL'
@@ -324,6 +384,9 @@ async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, p
 
     if (status === 'SUCCESSFUL' && verified.acknowledgementState === 0) {
       acknowledged = await acknowledgePlayProduct(requestedMeta.productId, purchaseToken);
+      if (!acknowledged) {
+        throw buildBillingError(502, 'PLAY_ACK_FAILED', 'Google Play product acknowledgement failed; please retry.', true);
+      }
     } else {
       acknowledged = verified.acknowledgementState === 1;
     }
@@ -333,7 +396,9 @@ async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, p
       provider: 'GOOGLE_PLAY',
       transactionId: verified.orderId || tokenHash,
       idempotencyKey: buildOrderIdempotencyKey(tokenHash, verified.orderId),
+      tokenHash,
       amountUGX: resolveCatalogPriceUGX(requestedMeta, dbConfig),
+      amountAuthoritative: false,
       featureType: requestedMeta.featureType,
       subscriptionType: requestedMeta.subscriptionType,
       status,
@@ -342,9 +407,10 @@ async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, p
     };
   } else {
     const verified = await verifyPlaySubscriptionV2(purchaseToken);
-    if (verified.obfuscatedExternalAccountId && verified.obfuscatedExternalAccountId !== userId) {
+    if (verified.obfuscatedExternalAccountId && !matchesExternalAccountId(verified.obfuscatedExternalAccountId, userId)) {
       throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This subscription token belongs to another user.');
     }
+    await assertTokenOwnershipBeforeAck(tokenHash, verified.latestOrderId, userId);
 
     const resolvedMeta = (verified.productId && resolveProductMeta(verified.productId)) || requestedMeta;
     const classified = classifyPlaySubscriptionState(verified.subscriptionState, verified.expiryTime, now);
@@ -355,6 +421,9 @@ async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, p
 
     if (isActiveState && verified.acknowledgementState === 'ACKNOWLEDGEMENT_STATE_PENDING') {
       acknowledged = await acknowledgePlaySubscription(resolvedMeta.productId, purchaseToken);
+      if (!acknowledged) {
+        throw buildBillingError(502, 'PLAY_ACK_FAILED', 'Google Play subscription acknowledgement failed; please retry.', true);
+      }
     } else {
       acknowledged = verified.acknowledgementState === 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED';
     }
@@ -364,7 +433,9 @@ async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, p
       provider: 'GOOGLE_PLAY',
       transactionId: verified.latestOrderId || tokenHash,
       idempotencyKey: buildOrderIdempotencyKey(tokenHash, verified.latestOrderId),
+      tokenHash,
       amountUGX: resolveCatalogPriceUGX(resolvedMeta, dbConfig),
+      amountAuthoritative: false,
       featureType: resolvedMeta.featureType,
       subscriptionType: resolvedMeta.subscriptionType,
       status,
@@ -535,8 +606,8 @@ async function loadUserBillingStatus(userId) {
   if (!user) return null;
 
   return {
-    survey: buildFeatureResponse(surveyPayment, user.surveysubscriptionStatus, now),
-    video: buildFeatureResponse(videoPayment, user.videoSubscriptionStatus, now),
+    survey: buildFeatureResponse(surveyPayment, now),
+    video: buildFeatureResponse(videoPayment, now),
     manageUrl: getManageUrl(),
     providersConfigured: {
       revenueCat: isRevenueCatConfigured(),
@@ -670,46 +741,70 @@ export const handleRevenueCatWebhook = async (req, res) => {
 
   const rcEventKey = event.id ? `rc:${event.id}` : null;
   if (rcEventKey) {
-    const claimed = await claimWebhookEvent(rcEventKey);
-    if (!claimed) {
+    const claimState = await claimWebhookEvent(rcEventKey);
+    if (claimState === 'duplicate') {
       return res.json({ received: true, duplicate: true });
+    }
+    if (claimState === 'inflight') {
+      return res.status(503).json({ received: false, retry: true });
     }
   }
 
   try {
     const now = new Date();
     if (event.type === 'TRANSFER') {
-      const impacted = [
-        ...(Array.isArray(event.transferred_from) ? event.transferred_from : []),
-        ...(Array.isArray(event.transferred_to) ? event.transferred_to : []),
-      ].filter((id) => isValidUuid(id));
+      const fromIds = [...new Set((Array.isArray(event.transferred_from) ? event.transferred_from : []).filter((id) => isValidUuid(id)))];
+      const toIds = [...new Set((Array.isArray(event.transferred_to) ? event.transferred_to : []).filter((id) => isValidUuid(id)))];
+      const recipientId = toIds[0] || null;
+      const recipient = recipientId
+        ? await prisma.appUser.findUnique({ where: { id: recipientId }, select: { id: true } })
+        : null;
+      const txFilter = event.transaction_id || event.original_transaction_id || null;
 
-      for (const targetId of new Set(impacted)) {
-        const exists = await prisma.appUser.findUnique({ where: { id: targetId }, select: { id: true } });
-        if (!exists) continue;
-        if (isRevenueCatConfigured()) {
-          await syncFromRevenueCatSubscriber(targetId, now);
-        } else {
-          await prisma.$transaction((tx) => reconcileUserEntitlements(tx, targetId, now));
+      await prisma.$transaction(async (tx) => {
+        if (recipient && fromIds.length > 0) {
+          await tx.payment.updateMany({
+            where: {
+              userId: { in: fromIds },
+              provider: { in: ['GOOGLE_PLAY', 'APP_STORE'] },
+              status: 'SUCCESSFUL',
+              endDate: { gt: now },
+              ...(txFilter ? { TransactionId: txFilter } : {}),
+            },
+            data: { userId: recipient.id },
+          });
         }
+        const impacted = [...new Set([...fromIds, ...toIds])];
+        for (const targetId of impacted) {
+          const exists = await tx.appUser.findUnique({ where: { id: targetId }, select: { id: true } });
+          if (!exists) continue;
+          await reconcileUserEntitlements(tx, targetId, now);
+        }
+      });
+
+      if (recipient && isRevenueCatConfigured()) {
+        await syncFromRevenueCatSubscriber(recipient.id, now);
       }
-      return res.json({ received: true, handled: 'TRANSFER', users: impacted.length });
+      await completeWebhookEvent(rcEventKey);
+      return res.json({ received: true, handled: 'TRANSFER', users: new Set([...fromIds, ...toIds]).size });
     }
 
     const appUserId = typeof event.app_user_id === 'string' ? event.app_user_id.trim() : '';
     if (!isValidUuid(appUserId)) {
+      await completeWebhookEvent(rcEventKey);
       return res.json({ received: true, ignored: true, reason: 'non_uuid_app_user_id' });
     }
 
     const user = await prisma.appUser.findUnique({ where: { id: appUserId }, select: { id: true } });
     if (!user) {
+      await completeWebhookEvent(rcEventKey);
       return res.json({ received: true, ignored: true, reason: 'user_not_found' });
     }
 
     const provider = mapStoreToProvider(event.store);
-    const meta =
-      resolveProductMeta(event.product_id) ||
-      resolveFeatureFallbackMeta(event.entitlement_ids);
+    const primaryMeta = resolveProductMeta(event.product_id);
+    const metas = primaryMeta ? [primaryMeta] : resolveFeatureFallbackMetas(event.entitlement_ids);
+    const meta = metas[0] || null;
     const dbConfig = await getSubscriptionConfig();
 
     const purchasedMs = Number(event.purchased_at_ms);
@@ -726,7 +821,7 @@ export const handleRevenueCatWebhook = async (req, res) => {
       event.id ||
       `rc:${appUserId}:${normalizeProductId(event.product_id) || 'sub'}:${startDate.getTime()}`;
 
-    const amountUGX = resolveAmountFromEvent(event, meta, dbConfig);
+    const amountInfo = resolveAmountFromEvent(event, meta, dbConfig);
 
     switch (event.type) {
       case 'INITIAL_PURCHASE':
@@ -734,25 +829,35 @@ export const handleRevenueCatWebhook = async (req, res) => {
       case 'NON_RENEWING_PURCHASE':
       case 'PRODUCT_CHANGE':
       case 'UNCANCELLATION': {
-        if (!meta) {
+        if (metas.length === 0) {
+          await completeWebhookEvent(rcEventKey);
           return res.json({ received: true, ignored: true, reason: 'unknown_product' });
         }
-        await prisma.$transaction(async (tx) => {
-          await recordBillingPayment(tx, {
-            userId: appUserId,
-            provider,
-            transactionId,
-            amountUGX,
-            featureType: meta.featureType,
-            subscriptionType: meta.subscriptionType,
-            status: 'SUCCESSFUL',
-            startDate,
-            endDate,
-          });
+        const txResult = await prisma.$transaction(async (tx) => {
+          let skippedRevoked = false;
+          for (let i = 0; i < metas.length; i++) {
+            const itemMeta = metas[i];
+            const itemTxId = i === 0 ? transactionId : `${transactionId}:${itemMeta.featureType}`;
+            const rec = await recordBillingPayment(tx, {
+              userId: appUserId,
+              provider,
+              transactionId: itemTxId,
+              amountUGX: i === 0 ? amountInfo.amountUGX : 0,
+              amountAuthoritative: i === 0 ? amountInfo.authoritative : true,
+              featureType: itemMeta.featureType,
+              subscriptionType: itemMeta.subscriptionType,
+              status: 'SUCCESSFUL',
+              startDate,
+              endDate,
+            });
+            if (rec.skippedRevoked) skippedRevoked = true;
+          }
           await reconcileUserEntitlements(tx, appUserId, now);
+          return { skippedRevoked };
         });
 
-        if (event.type === 'INITIAL_PURCHASE' || event.type === 'RENEWAL' || event.type === 'NON_RENEWING_PURCHASE') {
+        await completeWebhookEvent(rcEventKey);
+        if (!txResult.skippedRevoked && (event.type === 'INITIAL_PURCHASE' || event.type === 'RENEWAL' || event.type === 'NON_RENEWING_PURCHASE')) {
           createNotificationFromTemplateHelper(appUserId, 'SUBSCRIPTION_ACTIVE', {
             subscriptionType: featureLabel(meta.featureType),
             featureType: meta.featureType,
@@ -763,7 +868,7 @@ export const handleRevenueCatWebhook = async (req, res) => {
             featureType: meta.featureType,
           }).catch(() => {});
         }
-        return res.json({ received: true, handled: event.type });
+        return res.json({ received: true, handled: event.type, skippedRevoked: txResult.skippedRevoked });
       }
 
       case 'CANCELLATION': {
@@ -771,7 +876,13 @@ export const handleRevenueCatWebhook = async (req, res) => {
         if (isRefund) {
           await prisma.$transaction(async (tx) => {
             await tx.payment.updateMany({
-              where: { userId: appUserId, TransactionId: transactionId },
+              where: {
+                userId: appUserId,
+                OR: [
+                  { TransactionId: transactionId },
+                  { TransactionId: { startsWith: `${transactionId}:` } },
+                ],
+              },
               data: { status: 'FAILED' },
             });
             await reconcileUserEntitlements(tx, appUserId, now);
@@ -779,6 +890,7 @@ export const handleRevenueCatWebhook = async (req, res) => {
         } else {
           await prisma.$transaction((tx) => reconcileUserEntitlements(tx, appUserId, now));
         }
+        await completeWebhookEvent(rcEventKey);
         return res.json({ received: true, handled: event.type, refunded: isRefund });
       }
 
@@ -786,19 +898,27 @@ export const handleRevenueCatWebhook = async (req, res) => {
       case 'REVOCATION': {
         await prisma.$transaction(async (tx) => {
           await tx.payment.updateMany({
-            where: { userId: appUserId, TransactionId: transactionId },
+            where: {
+              userId: appUserId,
+              OR: [
+                { TransactionId: transactionId },
+                { TransactionId: { startsWith: `${transactionId}:` } },
+              ],
+            },
             data: { status: 'FAILED' },
           });
           await reconcileUserEntitlements(tx, appUserId, now);
         });
+        await completeWebhookEvent(rcEventKey);
         return res.json({ received: true, handled: event.type });
       }
 
       case 'BILLING_ISSUE': {
-        createNotificationFromTemplateHelper(appUserId, 'PAYMENT_FAILED', {
-          amount: amountUGX,
-        }).catch(() => {});
         await prisma.$transaction((tx) => reconcileUserEntitlements(tx, appUserId, now));
+        await completeWebhookEvent(rcEventKey);
+        createNotificationFromTemplateHelper(appUserId, 'PAYMENT_FAILED', {
+          amount: amountInfo.amountUGX,
+        }).catch(() => {});
         return res.json({ received: true, handled: event.type });
       }
 
@@ -807,12 +927,20 @@ export const handleRevenueCatWebhook = async (req, res) => {
         await prisma.$transaction(async (tx) => {
           if (event.type === 'EXPIRATION') {
             await tx.payment.updateMany({
-              where: { userId: appUserId, TransactionId: transactionId, endDate: { gt: now } },
+              where: {
+                userId: appUserId,
+                OR: [
+                  { TransactionId: transactionId },
+                  { TransactionId: { startsWith: `${transactionId}:` } },
+                ],
+                endDate: { gt: now },
+              },
               data: { endDate: now },
             });
           }
           await reconcileUserEntitlements(tx, appUserId, now);
         });
+        await completeWebhookEvent(rcEventKey);
         if (meta) {
           createNotificationFromTemplateHelper(appUserId, 'SUBSCRIPTION_EXPIRED', {
             subscriptionType: featureLabel(meta.featureType),
@@ -823,10 +951,12 @@ export const handleRevenueCatWebhook = async (req, res) => {
       }
 
       default:
+        await completeWebhookEvent(rcEventKey);
         return res.json({ received: true, ignored: true, reason: `unhandled_type:${event.type}` });
     }
   } catch (err) {
     if (err?.code === 'TOKEN_OWNED_BY_ANOTHER_USER') {
+      await completeWebhookEvent(rcEventKey);
       log.warn({ eventId: event.id }, 'RevenueCat webhook token conflict');
       return res.json({ received: true, conflict: true });
     }
@@ -867,13 +997,17 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
   const messageId = req.body?.message?.messageId;
   const gplayEventKey = messageId ? `gplay:${messageId}` : null;
   if (gplayEventKey) {
-    const claimed = await claimWebhookEvent(gplayEventKey);
-    if (!claimed) {
+    const claimState = await claimWebhookEvent(gplayEventKey);
+    if (claimState === 'duplicate') {
       return res.json({ received: true, duplicate: true });
+    }
+    if (claimState === 'inflight') {
+      return res.status(503).json({ received: false, retry: true });
     }
   }
 
   if (notification?.testNotification) {
+    await completeWebhookEvent(gplayEventKey);
     return res.json({ received: true, test: true });
   }
 
@@ -883,6 +1017,7 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
       const { orderId, purchaseToken } = notification.voidedPurchaseNotification;
       const tokenHash = purchaseToken ? hashPurchaseToken(purchaseToken) : null;
       if (!orderId && !tokenHash) {
+        await completeWebhookEvent(gplayEventKey);
         return res.json({ received: true, ignored: true, reason: 'missing_void_identifiers' });
       }
       let existing = orderId
@@ -895,6 +1030,7 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
         });
       }
       if (!existing) {
+        await completeWebhookEvent(gplayEventKey);
         return res.json({ received: true, ignored: true, reason: 'payment_not_found' });
       }
       await prisma.$transaction(async (tx) => {
@@ -904,12 +1040,14 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
         });
         await reconcileUserEntitlements(tx, existing.userId, now);
       });
+      await completeWebhookEvent(gplayEventKey);
       return res.json({ received: true, handled: 'voidedPurchaseNotification' });
     }
 
     if (notification?.subscriptionNotification) {
       const { purchaseToken, subscriptionId, notificationType } = notification.subscriptionNotification;
       if (!purchaseToken) {
+        await completeWebhookEvent(gplayEventKey);
         return res.json({ received: true, ignored: true, reason: 'missing_purchase_token' });
       }
       const tokenHash = hashPurchaseToken(purchaseToken);
@@ -931,11 +1069,13 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
         }
       }
       if (!isValidUuid(userId)) {
+        await completeWebhookEvent(gplayEventKey);
         return res.json({ received: true, ignored: true, reason: 'user_not_resolved' });
       }
 
       const meta = resolveProductMeta(verified.productId || subscriptionId);
       if (!meta) {
+        await completeWebhookEvent(gplayEventKey);
         return res.json({ received: true, ignored: true, reason: 'unknown_product' });
       }
 
@@ -950,12 +1090,7 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
       const dbConfig = await getSubscriptionConfig();
       const isRevoked = notificationType === 12;
       const isPending = notificationType === 20 || classified.status === 'PENDING';
-      const shouldClamp =
-        isRevoked ||
-        classified.clampExpiry ||
-        notificationType === 13 ||
-        notificationType === 5 ||
-        notificationType === 10;
+      const shouldClamp = isRevoked || classified.clampExpiry;
 
       const status = isRevoked ? 'FAILED' : isPending ? 'PENDING' : classified.status;
       const endDate = shouldClamp
@@ -968,7 +1103,9 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
           provider: 'GOOGLE_PLAY',
           transactionId: verified.latestOrderId || tokenHash,
           idempotencyKey: buildOrderIdempotencyKey(tokenHash, verified.latestOrderId),
+          tokenHash,
           amountUGX: resolveCatalogPriceUGX(meta, dbConfig),
+          amountAuthoritative: false,
           featureType: meta.featureType,
           subscriptionType: meta.subscriptionType,
           status,
@@ -977,6 +1114,8 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
         });
         await reconcileUserEntitlements(tx, userId, now);
       });
+
+      await completeWebhookEvent(gplayEventKey);
 
       if (notificationType === 2 || notificationType === 4 || notificationType === 7) {
         createNotificationFromTemplateHelper(userId, 'SUBSCRIPTION_ACTIVE', {
@@ -987,7 +1126,7 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
         createNotificationFromTemplateHelper(userId, 'PAYMENT_FAILED', {
           amount: resolveCatalogPriceUGX(meta, dbConfig),
         }).catch(() => {});
-      } else if (notificationType === 12 || notificationType === 13) {
+      } else if (notificationType === 12 || (notificationType === 13 && !classified.isActiveState)) {
         createNotificationFromTemplateHelper(userId, 'SUBSCRIPTION_EXPIRED', {
           subscriptionType: featureLabel(meta.featureType),
           featureType: meta.featureType,
@@ -1000,10 +1139,12 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
     if (notification?.oneTimeProductNotification) {
       const { purchaseToken, sku } = notification.oneTimeProductNotification;
       if (!purchaseToken || !sku) {
+        await completeWebhookEvent(gplayEventKey);
         return res.json({ received: true, ignored: true, reason: 'missing_onetime_fields' });
       }
       const meta = resolveProductMeta(sku);
       if (!meta) {
+        await completeWebhookEvent(gplayEventKey);
         return res.json({ received: true, ignored: true, reason: 'unknown_product' });
       }
       const tokenHash = hashPurchaseToken(purchaseToken);
@@ -1025,6 +1166,7 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
         }
       }
       if (!isValidUuid(userId)) {
+        await completeWebhookEvent(gplayEventKey);
         return res.json({ received: true, ignored: true, reason: 'user_not_resolved' });
       }
 
@@ -1047,7 +1189,9 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
           provider: 'GOOGLE_PLAY',
           transactionId: verified.orderId || tokenHash,
           idempotencyKey: buildOrderIdempotencyKey(tokenHash, verified.orderId),
+          tokenHash,
           amountUGX: resolveCatalogPriceUGX(meta, dbConfig),
+          amountAuthoritative: false,
           featureType: meta.featureType,
           subscriptionType: meta.subscriptionType,
           status,
@@ -1056,21 +1200,25 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
         });
         await reconcileUserEntitlements(tx, userId, now);
       });
+      await completeWebhookEvent(gplayEventKey);
       return res.json({ received: true, handled: 'oneTimeProductNotification' });
     }
 
+    await completeWebhookEvent(gplayEventKey);
     return res.json({ received: true, ignored: true, reason: 'unsupported_notification' });
   } catch (err) {
     if (err?.code === 'TOKEN_OWNED_BY_ANOTHER_USER') {
+      await completeWebhookEvent(gplayEventKey);
       return res.json({ received: true, conflict: true });
     }
-    if (err?.transient) {
-      await releaseWebhookEvent(gplayEventKey);
-      log.warn({ err: err.message }, 'Transient RTDN error — requesting Pub/Sub retry');
-      return res.status(500).json({ received: false, error: 'Transient billing error' });
+    if (isPermanentBillingError(err)) {
+      await completeWebhookEvent(gplayEventKey);
+      log.error({ err: err.message, code: err.code }, 'Irrecoverable RTDN error — acknowledging');
+      return res.json({ received: true, error: err.code || 'verification_failed' });
     }
-    log.error({ err: err.message, code: err.code }, 'Irrecoverable RTDN error — acknowledging');
-    return res.json({ received: true, error: err.code || 'verification_failed' });
+    await releaseWebhookEvent(gplayEventKey);
+    log.warn({ err: err.message, code: err.code }, 'Operational RTDN error — requesting Pub/Sub retry');
+    return res.status(500).json({ received: false, error: 'Transient billing error' });
   }
 };
 
@@ -1137,7 +1285,16 @@ export const getAdminRevenueCollections = async (req, res, next) => {
           },
         },
       }),
-      prisma.appUser.count({ where: { deletedAt: null, subscriptionStatus: 'ACTIVE' } }),
+      prisma.appUser.count({
+        where: {
+          deletedAt: null,
+          OR: [
+            { surveysubscriptionStatus: 'ACTIVE' },
+            { videoSubscriptionStatus: 'ACTIVE' },
+            { subscriptionStatus: 'ACTIVE' },
+          ],
+        },
+      }),
       prisma.appUser.count({ where: { deletedAt: null, surveysubscriptionStatus: 'ACTIVE' } }),
       prisma.appUser.count({ where: { deletedAt: null, videoSubscriptionStatus: 'ACTIVE' } }),
     ]);

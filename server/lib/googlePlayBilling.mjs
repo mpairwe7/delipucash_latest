@@ -52,6 +52,22 @@ export function hashPurchaseToken(purchaseToken) {
   return `gplay_token:${digest}`;
 }
 
+export function matchesExternalAccountId(obfuscatedId, userId) {
+  if (typeof obfuscatedId !== 'string' || typeof userId !== 'string') return false;
+  const candidate = obfuscatedId.trim();
+  if (!candidate || !userId) return false;
+  if (candidate === userId) return true;
+  const sha256Hex = crypto.createHash('sha256').update(userId).digest('hex');
+  return candidate.toLowerCase() === sha256Hex;
+}
+
+export function isPermanentBillingError(err) {
+  if (!err) return false;
+  if (err.permanent === true) return true;
+  if (err.code === 'UNKNOWN_PRODUCT' || err.code === 'TOKEN_OWNED_BY_ANOTHER_USER') return true;
+  return err.statusCode === 400 || err.statusCode === 404;
+}
+
 export function buildBillingError(statusCode, code, message, transient = false) {
   const err = new Error(message);
   err.statusCode = statusCode;

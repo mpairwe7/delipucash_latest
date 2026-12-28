@@ -2,7 +2,7 @@ import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native
 import { SplashScreen, Stack, usePathname, router } from 'expo-router';
 import { setStatusBarHidden, setStatusBarStyle } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, LogBox, Platform, ErrorUtils } from 'react-native';
 import type { AppStateStatus } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -120,18 +120,25 @@ function GlobalProcessors() {
   return null;
 }
 
-function BillingLifecycleBridge() {
+function BillingLifecycleBridge({
+  onForegroundRetrySync,
+}: {
+  onForegroundRetrySync: () => void;
+}) {
   useSubscriptionListener();
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
     const subscription = AppState.addEventListener('change', (nextState: AppStateStatus) => {
-      if (nextState === 'active' && purchasesService.isReady()) {
-        purchasesService.showInAppMessages().catch(() => {});
+      if (nextState === 'active') {
+        if (purchasesService.isReady()) {
+          purchasesService.showInAppMessages().catch(() => {});
+        }
+        onForegroundRetrySync();
       }
     });
     return () => subscription.remove();
-  }, []);
+  }, [onForegroundRetrySync]);
 
   return null;
 }
@@ -295,6 +302,27 @@ function RootLayoutInner() {
   const [rcReady, setRcReady] = useState(false);
   const syncedBillingUserRef = useRef<string | null>(null);
   const rcLoggedInUserRef = useRef<string | null>(null);
+  const syncAttemptsRef = useRef(0);
+  const lastSyncAttemptAtRef = useRef(0);
+
+  const attemptBillingSync = useCallback((userId: string) => {
+    if (syncedBillingUserRef.current === userId) return;
+    if (!useAuthStore.getState().auth?.token) return;
+    if (syncAttemptsRef.current >= 3) return;
+    const now = Date.now();
+    if (now - lastSyncAttemptAtRef.current < 30_000) return;
+
+    syncAttemptsRef.current += 1;
+    lastSyncAttemptAtRef.current = now;
+    syncBilling()
+      .then((res) => {
+        if (res?.success) {
+          syncedBillingUserRef.current = userId;
+          syncAttemptsRef.current = 0;
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -317,24 +345,34 @@ function RootLayoutInner() {
 
     const userId = auth?.user?.id ?? null;
     if (userId) {
+      if (rcLoggedInUserRef.current !== userId) {
+        syncAttemptsRef.current = 0;
+        lastSyncAttemptAtRef.current = 0;
+      }
       rcLoggedInUserRef.current = userId;
       purchasesService
         .login(userId)
         .then(() => {
-          if (syncedBillingUserRef.current !== userId && useAuthStore.getState().auth?.token) {
-            syncedBillingUserRef.current = userId;
-            syncBilling().catch(() => {});
-          }
+          attemptBillingSync(userId);
         })
         .catch((err) => console.warn('Failed to identify RevenueCat user:', err));
     } else if (rcLoggedInUserRef.current) {
       rcLoggedInUserRef.current = null;
       syncedBillingUserRef.current = null;
+      syncAttemptsRef.current = 0;
+      lastSyncAttemptAtRef.current = 0;
       purchasesService.logout().catch((err) =>
         console.warn('Failed to logout RevenueCat user:', err)
       );
     }
-  }, [rcReady, auth?.user?.id]);
+  }, [rcReady, auth?.user?.id, attemptBillingSync]);
+
+  const handleForegroundRetrySync = useCallback(() => {
+    const userId = useAuthStore.getState().auth?.user?.id ?? null;
+    if (rcReady && userId && syncedBillingUserRef.current !== userId) {
+      attemptBillingSync(userId);
+    }
+  }, [rcReady, attemptBillingSync]);
 
   // Initialize Ad Frequency Manager (loads persisted caps/session from AsyncStorage)
   useEffect(() => {
@@ -378,7 +416,7 @@ function RootLayoutInner() {
           <ThemeProvider value={navigationTheme}>
             <ToastProvider>
             <GlobalProcessors />
-            <BillingLifecycleBridge />
+            <BillingLifecycleBridge onForegroundRetrySync={handleForegroundRetrySync} />
             <Stack screenOptions={{ contentStyle: { backgroundColor: colors.background } }}>
               <Stack.Screen name="index" options={{ headerShown: false }} />
               <Stack.Screen name="(auth)" options={{ headerShown: false }} />

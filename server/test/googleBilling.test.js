@@ -172,6 +172,7 @@ const prismaMock = {
       const rows = state.payments.filter((p) => matchesWhere(p, where));
       if (orderBy?.endDate === 'desc') rows.sort((a, b) => b.endDate - a.endDate);
       if (orderBy?.createdAt === 'desc') rows.sort((a, b) => b.createdAt - a.createdAt);
+      if (orderBy?.createdAt === 'asc') rows.sort((a, b) => a.createdAt - b.createdAt);
       return rows[0] || null;
     }),
     findMany: mock.fn(async ({ where, orderBy, skip = 0, take, include }) => {
@@ -519,16 +520,18 @@ test('POST /api/billing/webhooks/google-play verifies Pub/Sub OIDC JWT and handl
       return new Response(JSON.stringify({ access_token: 'mock-google-token', expires_in: 3600 }), { status: 200 });
     }
     if (s.includes('/subscriptionsv2/tokens/')) {
-      return new Response(JSON.stringify({
-        subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
-        latestOrderId: 'GPA.RTDN-100',
-        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
-        startTime: new Date().toISOString(),
-        externalAccountIdentifiers: { obfuscatedExternalAccountId: USER_ID },
-        lineItems: [{ productId: 'survey_subscription_weekly', expiryTime: new Date(Date.now() + 7 * 86400_000).toISOString() }],
-      }), { status: 200 });
+      return new Response(JSON.stringify(playSubscriptionState), { status: 200 });
     }
     return realFetch(url, init);
+  };
+
+  let playSubscriptionState = {
+    subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+    latestOrderId: 'GPA.RTDN-100',
+    acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+    startTime: new Date().toISOString(),
+    externalAccountIdentifiers: { obfuscatedExternalAccountId: USER_ID },
+    lineItems: [{ productId: 'survey_subscription_weekly', expiryTime: new Date(Date.now() + 7 * 86400_000).toISOString() }],
   };
 
   const badJwt = signPubSubJwt({ aud: 'https://wrong.example.com' });
@@ -557,6 +560,7 @@ test('POST /api/billing/webhooks/google-play verifies Pub/Sub OIDC JWT and handl
   });
   assert.equal(res.status, 200);
   assert.equal(state.users.get(USER_ID).surveysubscriptionStatus, 'ACTIVE');
+  assert.equal(state.users.get(USER_ID).subscriptionStatus, 'INACTIVE');
 
   const expirePayload = {
     packageName: 'com.arolainc.DelipuCash',
@@ -570,6 +574,21 @@ test('POST /api/billing/webhooks/google-play verifies Pub/Sub OIDC JWT and handl
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${validJwt}` },
     body: JSON.stringify({
+      message: { messageId: 'msg-rtdn-stale-expire', data: Buffer.from(JSON.stringify(expirePayload)).toString('base64') },
+    }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(state.users.get(USER_ID).surveysubscriptionStatus, 'ACTIVE');
+
+  playSubscriptionState = {
+    ...playSubscriptionState,
+    subscriptionState: 'SUBSCRIPTION_STATE_EXPIRED',
+    lineItems: [{ productId: 'survey_subscription_weekly', expiryTime: new Date(Date.now() - 60_000).toISOString() }],
+  };
+  res = await realFetch(`${baseUrl}/api/billing/webhooks/google-play`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${validJwt}` },
+    body: JSON.stringify({
       message: { messageId: 'msg-rtdn-expire', data: Buffer.from(JSON.stringify(expirePayload)).toString('base64') },
     }),
   });
@@ -577,6 +596,11 @@ test('POST /api/billing/webhooks/google-play verifies Pub/Sub OIDC JWT and handl
   assert.equal(state.users.get(USER_ID).surveysubscriptionStatus, 'INACTIVE');
   assert.equal(state.payments.find((p) => p.TransactionId === 'GPA.RTDN-100')?.status, 'SUCCESSFUL');
 
+  playSubscriptionState = {
+    ...playSubscriptionState,
+    subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+    lineItems: [{ productId: 'survey_subscription_weekly', expiryTime: new Date(Date.now() + 7 * 86400_000).toISOString() }],
+  };
   const renewPayload = {
     packageName: 'com.arolainc.DelipuCash',
     subscriptionNotification: {
@@ -839,4 +863,232 @@ test('unified-status and transactions expose google_play cleanly without garbled
   const row = txBody.data.transactions[0];
   assert.equal(row.paymentMethod, 'google_play');
   assert.equal(row.phoneNumber, null);
+});
+
+test('CodeRabbit regressions: SHA-256 ownership, refund ordering, TRANSFER, zero price, amount preservation, unclassified RTDN retry', async () => {
+  process.env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON = TEST_SA_JSON;
+  process.env.REVENUECAT_WEBHOOK_SECRET = TEST_RC_HMAC;
+  process.env.REVENUECAT_SECRET_API_KEY = TEST_RC_API_KEY;
+  process.env.GOOGLE_PLAY_PUBSUB_AUDIENCE = TEST_PUBSUB_AUDIENCE;
+  process.env.GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL = TEST_PUBSUB_EMAIL;
+
+  const userSha256 = crypto.createHash('sha256').update(USER_ID).digest('hex');
+  const futureIso = new Date(Date.now() + 30 * 86400_000).toISOString();
+  const futureMs = Date.now() + 30 * 86400_000;
+  let verifyOrder = 'GPA.SHA-1';
+
+  globalThis.fetch = async (url, init) => {
+    const s = String(url);
+    if (s.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'mock-google-token', expires_in: 3600 }), { status: 200 });
+    }
+    if (s.includes('oauth2/v3/certs')) {
+      return new Response(JSON.stringify({ keys: [oidcPublicJwk] }), {
+        status: 200,
+        headers: { 'cache-control': 'max-age=3600' },
+      });
+    }
+    if (s.includes('/subscriptionsv2/tokens/')) {
+      return new Response(JSON.stringify({
+        subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE',
+        latestOrderId: verifyOrder,
+        acknowledgementState: 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED',
+        startTime: new Date().toISOString(),
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: userSha256 },
+        lineItems: [{ productId: 'survey_subscription_monthly', expiryTime: futureIso }],
+      }), { status: 200 });
+    }
+    if (s.includes('/v1/subscribers/')) {
+      return new Response(JSON.stringify({
+        subscriber: { subscriptions: {}, non_subscriptions: {} },
+      }), { status: 200 });
+    }
+    return realFetch(url, init);
+  };
+
+  let res = await realFetch(`${baseUrl}/api/billing/google-play/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: authFor(USER_ID) },
+    body: JSON.stringify({ purchaseToken: 'sha_token_1234567890', productId: 'survey_subscription_monthly' }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(state.users.get(USER_ID).surveysubscriptionStatus, 'ACTIVE');
+  assert.equal(state.users.get(USER_ID).subscriptionStatus, 'INACTIVE');
+
+  verifyOrder = 'GPA.SHA-2';
+  res = await realFetch(`${baseUrl}/api/billing/google-play/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: authFor(OTHER_USER_ID) },
+    body: JSON.stringify({ purchaseToken: 'sha_token_1234567890', productId: 'survey_subscription_monthly' }),
+  });
+  assert.equal(res.status, 409);
+
+  const zeroBody = JSON.stringify({
+    event: {
+      id: 'evt-zero-1',
+      type: 'INITIAL_PURCHASE',
+      app_user_id: USER_ID,
+      store: 'PLAY_STORE',
+      product_id: 'survey_subscription_monthly',
+      transaction_id: 'GPA.ZERO-1',
+      purchased_at_ms: Date.now(),
+      expiration_at_ms: futureMs,
+      currency: 'UGX',
+      price_in_purchased_currency: 0,
+    },
+  });
+  res = await realFetch(`${baseUrl}/api/billing/webhooks/revenuecat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-RevenueCat-Webhook-Signature': hmacHeader(zeroBody, TEST_RC_HMAC) },
+    body: zeroBody,
+  });
+  assert.equal(res.status, 200);
+  assert.equal(state.payments.find((p) => p.TransactionId === 'GPA.ZERO-1')?.amount, 0);
+  state.payments.find((p) => p.TransactionId === 'GPA.ZERO-1').status = 'FAILED';
+
+  const authPriceBody = JSON.stringify({
+    event: {
+      id: 'evt-auth-price',
+      type: 'INITIAL_PURCHASE',
+      app_user_id: USER_ID,
+      store: 'PLAY_STORE',
+      product_id: 'survey_subscription_monthly',
+      transaction_id: 'GPA.AUTH-1',
+      purchased_at_ms: Date.now(),
+      expiration_at_ms: futureMs,
+      currency: 'UGX',
+      price_in_purchased_currency: 4200,
+    },
+  });
+  await realFetch(`${baseUrl}/api/billing/webhooks/revenuecat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-RevenueCat-Webhook-Signature': hmacHeader(authPriceBody, TEST_RC_HMAC) },
+    body: authPriceBody,
+  });
+  const estBody = JSON.stringify({
+    event: {
+      id: 'evt-est-price',
+      type: 'RENEWAL',
+      app_user_id: USER_ID,
+      store: 'PLAY_STORE',
+      product_id: 'survey_subscription_monthly',
+      transaction_id: 'GPA.AUTH-1',
+      purchased_at_ms: Date.now(),
+      expiration_at_ms: futureMs,
+      currency: 'USD',
+      price_in_purchased_currency: 1.5,
+    },
+  });
+  await realFetch(`${baseUrl}/api/billing/webhooks/revenuecat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-RevenueCat-Webhook-Signature': hmacHeader(estBody, TEST_RC_HMAC) },
+    body: estBody,
+  });
+  assert.equal(state.payments.find((p) => p.TransactionId === 'GPA.AUTH-1')?.amount, 4200);
+
+  const refundBody = JSON.stringify({
+    event: {
+      id: 'evt-ref-ord',
+      type: 'REFUND',
+      app_user_id: USER_ID,
+      store: 'PLAY_STORE',
+      product_id: 'survey_subscription_monthly',
+      transaction_id: 'GPA.AUTH-1',
+    },
+  });
+  await realFetch(`${baseUrl}/api/billing/webhooks/revenuecat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-RevenueCat-Webhook-Signature': hmacHeader(refundBody, TEST_RC_HMAC) },
+    body: refundBody,
+  });
+  const staleActBody = JSON.stringify({
+    event: {
+      id: 'evt-stale-act',
+      type: 'RENEWAL',
+      app_user_id: USER_ID,
+      store: 'PLAY_STORE',
+      product_id: 'survey_subscription_monthly',
+      transaction_id: 'GPA.AUTH-1',
+      purchased_at_ms: Date.now(),
+      expiration_at_ms: futureMs,
+      currency: 'UGX',
+      price_in_purchased_currency: 4200,
+    },
+  });
+  res = await realFetch(`${baseUrl}/api/billing/webhooks/revenuecat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-RevenueCat-Webhook-Signature': hmacHeader(staleActBody, TEST_RC_HMAC) },
+    body: staleActBody,
+  });
+  assert.equal((await res.json()).skippedRevoked, true);
+  assert.equal(state.payments.find((p) => p.TransactionId === 'GPA.AUTH-1')?.status, 'FAILED');
+
+  state.payments.push({
+    id: '00000000-0000-4000-8000-888888888888',
+    userId: USER_ID,
+    provider: 'MTN',
+    phoneNumber: '256771234567',
+    TransactionId: 'momo-keep-1',
+    amount: 3500,
+    status: 'SUCCESSFUL',
+    featureType: 'VIDEO',
+    subscriptionType: 'MONTHLY',
+    startDate: new Date(),
+    endDate: new Date(futureMs),
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  const transferBody = JSON.stringify({
+    event: {
+      id: 'evt-transfer-1',
+      type: 'TRANSFER',
+      transferred_from: [USER_ID],
+      transferred_to: [OTHER_USER_ID],
+      transaction_id: 'GPA.SHA-1',
+    },
+  });
+  res = await realFetch(`${baseUrl}/api/billing/webhooks/revenuecat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-RevenueCat-Webhook-Signature': hmacHeader(transferBody, TEST_RC_HMAC) },
+    body: transferBody,
+  });
+  assert.equal(res.status, 200);
+  assert.equal(state.payments.find((p) => p.TransactionId === 'GPA.SHA-1')?.userId, OTHER_USER_ID);
+  assert.equal(state.payments.find((p) => p.TransactionId === 'momo-keep-1')?.userId, USER_ID);
+  assert.equal(state.users.get(USER_ID).surveysubscriptionStatus, 'INACTIVE');
+  assert.equal(state.users.get(USER_ID).videoSubscriptionStatus, 'ACTIVE');
+  assert.equal(state.users.get(OTHER_USER_ID).surveysubscriptionStatus, 'ACTIVE');
+
+  const origTx = prismaMock.$transaction;
+  let throwDbOnce = true;
+  prismaMock.$transaction = mock.fn(async (fn) => {
+    if (throwDbOnce) {
+      throwDbOnce = false;
+      throw new Error('connection reset');
+    }
+    return origTx(fn);
+  });
+  const validJwt = signPubSubJwt();
+  const rtdnRetryBody = JSON.stringify({
+    message: {
+      messageId: 'msg-unclassified-1',
+      data: Buffer.from(JSON.stringify({
+        packageName: 'com.arolainc.DelipuCash',
+        subscriptionNotification: { notificationType: 4, purchaseToken: 'sha_token_1234567890', subscriptionId: 'survey_subscription_monthly' },
+      })).toString('base64'),
+    },
+  });
+  res = await realFetch(`${baseUrl}/api/billing/webhooks/google-play`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${validJwt}` },
+    body: rtdnRetryBody,
+  });
+  assert.equal(res.status, 500);
+  res = await realFetch(`${baseUrl}/api/billing/webhooks/google-play`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${validJwt}` },
+    body: rtdnRetryBody,
+  });
+  assert.equal(res.status, 200);
+  prismaMock.$transaction = origTx;
 });

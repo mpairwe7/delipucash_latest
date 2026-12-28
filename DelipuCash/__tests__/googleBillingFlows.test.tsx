@@ -227,6 +227,7 @@ describe('Google Play billing flows', () => {
     const initPromise = service.initialize();
     const loginPromise = service.login('user-concurrent');
 
+    await Promise.resolve();
     expect(typeof resolveInit).toBe('function');
     resolveInit();
     await initPromise;
