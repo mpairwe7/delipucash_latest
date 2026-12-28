@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma.mjs';
 import { maskPhone } from '../lib/paymentLogger.mjs';
+import { isStoreProvider } from '../lib/billingCatalog.mjs';
 
 const VALID_TYPES = new Set(['reward', 'withdrawal', 'deposit', 'payment']);
 const VALID_STATUSES = new Set(['PENDING', 'SUCCESSFUL', 'FAILED']);
@@ -8,6 +9,8 @@ const MAX_PAGE = 50;
 function mapPaymentMethod(provider) {
   if (provider === 'MTN') return 'mtn_mobile_money';
   if (provider === 'AIRTEL') return 'airtel_money';
+  if (provider === 'GOOGLE_PLAY') return 'google_play';
+  if (provider === 'APP_STORE') return 'app_store';
   return provider?.toLowerCase() ?? null;
 }
 
@@ -64,7 +67,7 @@ function mapPayment(p) {
     description: `${feature} Premium${sub ? ` — ${sub}` : ''}`,
     referenceId: p.TransactionId ?? null,
     paymentMethod: mapPaymentMethod(p.provider),
-    phoneNumber: p.phoneNumber ? maskPhone(p.phoneNumber) : null,
+    phoneNumber: isStoreProvider(p.provider) ? null : (p.phoneNumber ? maskPhone(p.phoneNumber) : null),
     source: 'Payment',
     sourceId: p.id,
     createdAt: (p.createdAt ?? new Date()).toISOString(),

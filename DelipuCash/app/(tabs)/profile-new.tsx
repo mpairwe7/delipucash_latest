@@ -81,6 +81,8 @@ import {
   CreditCard,
   Download,
   Trash2,
+  Crown,
+  BarChart3,
 } from 'lucide-react-native';
 
 // Components
@@ -758,6 +760,15 @@ export default function ProfileScreen(): React.ReactElement {
       accessibilityHint: 'View your transaction history',
     },
     {
+      id: 'manage-subscription',
+      title: 'Subscription & Billing',
+      icon: Crown,
+      iconColor: '#F59E0B',
+      iconBgColor: 'rgba(245, 158, 11, 0.12)',
+      route: '/subscription',
+      accessibilityHint: 'Manage your Survey and Video Premium subscriptions',
+    },
+    {
       id: 'create-ad',
       title: 'Create Ad',
       icon: Megaphone,
@@ -816,6 +827,16 @@ export default function ProfileScreen(): React.ReactElement {
       onPress: () => setShowSubscriptionSettings(true),
       strictAdminOnly: true,
       accessibilityHint: 'Configure subscription plan prices',
+    },
+    {
+      id: 'revenue-collections',
+      title: 'Revenue Collections',
+      icon: BarChart3,
+      iconColor: '#10B981',
+      iconBgColor: 'rgba(16, 185, 129, 0.12)',
+      route: '/admin-revenue',
+      strictAdminOnly: true,
+      accessibilityHint: 'View Google Play and Mobile Money revenue analytics',
     },
     {
       id: 'upload-questions-file',
@@ -915,7 +936,7 @@ export default function ProfileScreen(): React.ReactElement {
         { text: 'Maybe Later', style: 'cancel' },
         {
           text: 'Subscribe',
-          onPress: () => router.push('/(tabs)/surveys-new' as Href),
+          onPress: () => router.push('/subscription' as Href),
           style: 'default',
         },
       ]

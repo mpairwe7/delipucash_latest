@@ -1,19 +1,9 @@
 /**
  * RevenueCat Purchases Service
- * 
+ *
  * Handles in-app purchases and subscriptions via RevenueCat.
  * RevenueCat manages Google Play Billing (Android) and App Store (iOS).
- * 
- * IMPORTANT: In Uganda, users can pay with MTN/Airtel Mobile Money through
- * Google Play's carrier billing integration - no direct mobile money needed.
- * 
- * Setup Required:
- * 1. Create RevenueCat account at https://app.revenuecat.com
- * 2. Create a project and get API keys
- * 3. Connect Google Play Console to RevenueCat
- * 4. Create products in Google Play Console
- * 5. Add products to RevenueCat Offerings
- * 
+ *
  * @module services/purchasesService
  */
 
@@ -40,10 +30,20 @@ import Purchases, {
  * IMPORTANT: Never commit real API keys to git.
  * Use environment variables in production.
  */
-const REVENUECAT_API_KEYS = {
-  android: process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY || 'your_android_api_key',
-  ios: process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY || 'your_ios_api_key',
-};
+function getRevenueCatApiKey(): string {
+  return Platform.OS === 'ios'
+    ? (process.env.EXPO_PUBLIC_REVENUECAT_IOS_KEY || '')
+    : (process.env.EXPO_PUBLIC_REVENUECAT_ANDROID_KEY || '');
+}
+
+function isValidRevenueCatKey(key: string): boolean {
+  const trimmed = key.trim();
+  return Boolean(
+    trimmed &&
+    trimmed !== 'your_android_api_key' &&
+    trimmed !== 'your_ios_api_key',
+  );
+}
 
 /**
  * Entitlement identifiers
@@ -58,25 +58,46 @@ export const ENTITLEMENTS = {
 /**
  * Product identifiers
  * These must match products in Google Play Console / App Store Connect
+ * and server/lib/billingCatalog.mjs
  */
 export const PRODUCTS = {
-  // Subscription products
   SURVEY_DAILY: 'survey_subscription_daily',
   SURVEY_WEEKLY: 'survey_subscription_weekly',
   SURVEY_MONTHLY: 'survey_subscription_monthly',
   SURVEY_QUARTERLY: 'survey_subscription_quarterly',
   SURVEY_HALF_YEARLY: 'survey_subscription_half_yearly',
   SURVEY_YEARLY: 'survey_subscription_yearly',
-  
-  // One-time purchases
   SURVEY_SINGLE: 'survey_single_access',
   SURVEY_LIFETIME: 'survey_lifetime_access',
-
-  // Video premium products
+  VIDEO_PREMIUM_DAILY: 'video_premium_daily',
   VIDEO_PREMIUM_WEEKLY: 'video_premium_weekly',
   VIDEO_PREMIUM_MONTHLY: 'video_premium_monthly',
-  VIDEO_UPLOAD_SINGLE: 'video_upload_single', // Single large upload (up to 500MB)
-  VIDEO_LIVESTREAM_EXTENDED: 'video_livestream_extended', // Single extended livestream session
+  VIDEO_PREMIUM_QUARTERLY: 'video_premium_quarterly',
+  VIDEO_PREMIUM_HALF_YEARLY: 'video_premium_half_yearly',
+  VIDEO_PREMIUM_YEARLY: 'video_premium_yearly',
+  VIDEO_PREMIUM_LIFETIME: 'video_premium_lifetime',
+  VIDEO_UPLOAD_SINGLE: 'video_upload_single',
+  VIDEO_LIVESTREAM_EXTENDED: 'video_livestream_extended',
+} as const;
+
+export const PRODUCT_CATALOG_META = {
+  [PRODUCTS.SURVEY_DAILY]: { featureType: 'SURVEY', subscriptionType: 'DAILY', isOneTime: false },
+  [PRODUCTS.SURVEY_WEEKLY]: { featureType: 'SURVEY', subscriptionType: 'WEEKLY', isOneTime: false },
+  [PRODUCTS.SURVEY_MONTHLY]: { featureType: 'SURVEY', subscriptionType: 'MONTHLY', isOneTime: false },
+  [PRODUCTS.SURVEY_QUARTERLY]: { featureType: 'SURVEY', subscriptionType: 'QUARTERLY', isOneTime: false },
+  [PRODUCTS.SURVEY_HALF_YEARLY]: { featureType: 'SURVEY', subscriptionType: 'HALF_YEARLY', isOneTime: false },
+  [PRODUCTS.SURVEY_YEARLY]: { featureType: 'SURVEY', subscriptionType: 'YEARLY', isOneTime: false },
+  [PRODUCTS.SURVEY_SINGLE]: { featureType: 'SURVEY', subscriptionType: 'ONCE', isOneTime: true },
+  [PRODUCTS.SURVEY_LIFETIME]: { featureType: 'SURVEY', subscriptionType: 'LIFETIME', isOneTime: true },
+  [PRODUCTS.VIDEO_PREMIUM_DAILY]: { featureType: 'VIDEO', subscriptionType: 'DAILY', isOneTime: false },
+  [PRODUCTS.VIDEO_PREMIUM_WEEKLY]: { featureType: 'VIDEO', subscriptionType: 'WEEKLY', isOneTime: false },
+  [PRODUCTS.VIDEO_PREMIUM_MONTHLY]: { featureType: 'VIDEO', subscriptionType: 'MONTHLY', isOneTime: false },
+  [PRODUCTS.VIDEO_PREMIUM_QUARTERLY]: { featureType: 'VIDEO', subscriptionType: 'QUARTERLY', isOneTime: false },
+  [PRODUCTS.VIDEO_PREMIUM_HALF_YEARLY]: { featureType: 'VIDEO', subscriptionType: 'HALF_YEARLY', isOneTime: false },
+  [PRODUCTS.VIDEO_PREMIUM_YEARLY]: { featureType: 'VIDEO', subscriptionType: 'YEARLY', isOneTime: false },
+  [PRODUCTS.VIDEO_PREMIUM_LIFETIME]: { featureType: 'VIDEO', subscriptionType: 'LIFETIME', isOneTime: true },
+  [PRODUCTS.VIDEO_UPLOAD_SINGLE]: { featureType: 'VIDEO', subscriptionType: 'ONCE', isOneTime: true },
+  [PRODUCTS.VIDEO_LIVESTREAM_EXTENDED]: { featureType: 'VIDEO', subscriptionType: 'ONCE', isOneTime: true },
 } as const;
 
 // ============================================================================
@@ -108,64 +129,83 @@ export interface OfferingsResult {
 // SERVICE CLASS
 // ============================================================================
 
-class PurchasesService {
+export class PurchasesService {
   private isInitialized = false;
+  private configured = false;
+  private initPromise: Promise<boolean> | null = null;
+  private pendingListeners = new Set<(customerInfo: CustomerInfo) => void>();
+  private readyListeners = new Set<(ready: boolean) => void>();
 
-  /**
-   * Initialize RevenueCat SDK
-   * Call this once on app startup (e.g., in _layout.tsx)
-   */
-  async initialize(): Promise<void> {
-    if (this.isInitialized) {
-      if (__DEV__) console.log('[Purchases] Already initialized');
-      return;
-    }
+  subscribeReady(listener: (ready: boolean) => void): () => void {
+    this.readyListeners.add(listener);
+    return () => {
+      this.readyListeners.delete(listener);
+    };
+  }
 
-    const apiKey = Platform.OS === 'ios' 
-      ? REVENUECAT_API_KEYS.ios 
-      : REVENUECAT_API_KEYS.android;
-
-    if (apiKey === 'your_android_api_key' || apiKey === 'your_ios_api_key') {
-      console.debug('[Purchases] RevenueCat API key not configured. Using mock mode.');
-      return;
-    }
-
-    try {
-      // Enable debug logs in development
-      if (__DEV__) {
-        Purchases.setLogLevel(LOG_LEVEL.DEBUG);
-      }
-
-      // Configure RevenueCat
-      await Purchases.configure({ apiKey });
-      
-      this.isInitialized = true;
-      if (__DEV__) console.log('[Purchases] RevenueCat initialized successfully');
-    } catch (error) {
-      console.error('[Purchases] Failed to initialize RevenueCat:', error);
-      throw error;
+  private notifyReady(ready: boolean): void {
+    for (const listener of this.readyListeners) {
+      listener(ready);
     }
   }
 
-  /**
-   * Check if SDK is initialized
-   */
+  async initialize(): Promise<boolean> {
+    if (this.isInitialized) return true;
+    if (this.initPromise) return this.initPromise;
+
+    const apiKey = getRevenueCatApiKey();
+
+    if (!isValidRevenueCatKey(apiKey)) {
+      this.configured = false;
+      return false;
+    }
+
+    this.configured = true;
+    this.initPromise = (async () => {
+      try {
+        if (__DEV__) {
+          Purchases.setLogLevel(LOG_LEVEL.DEBUG);
+        }
+
+        await Purchases.configure({
+          apiKey: apiKey.trim(),
+          shouldShowInAppMessagesAutomatically: false,
+        });
+        this.isInitialized = true;
+
+        for (const listener of this.pendingListeners) {
+          Purchases.addCustomerInfoUpdateListener(listener);
+        }
+        this.pendingListeners.clear();
+        this.notifyReady(true);
+        return true;
+      } catch (error) {
+        this.initPromise = null;
+        this.isInitialized = false;
+        console.error('[Purchases] Failed to initialize RevenueCat:', error);
+        throw error;
+      }
+    })();
+
+    return this.initPromise;
+  }
+
+  isConfigured(): boolean {
+    return this.configured || isValidRevenueCatKey(getRevenueCatApiKey());
+  }
+
   isReady(): boolean {
     return this.isInitialized;
   }
 
-  /**
-   * Identify user (call after login)
-   * This syncs the user's purchases across devices
-   */
-  async login(userId: string): Promise<CustomerInfo> {
-    if (!this.isInitialized) {
-      throw new Error('RevenueCat not initialized');
+  async login(userId: string): Promise<CustomerInfo | null> {
+    if (this.initPromise && !this.isInitialized) {
+      await this.initPromise.catch(() => false);
     }
+    if (!this.isInitialized) return null;
 
     try {
       const { customerInfo } = await Purchases.logIn(userId);
-      if (__DEV__) console.log('[Purchases] User logged in:', userId);
       return customerInfo;
     } catch (error) {
       console.error('[Purchases] Login failed:', error);
@@ -173,18 +213,14 @@ class PurchasesService {
     }
   }
 
-  /**
-   * Log out user (call on sign out)
-   */
-  async logout(): Promise<CustomerInfo> {
-    if (!this.isInitialized) {
-      throw new Error('RevenueCat not initialized');
+  async logout(): Promise<CustomerInfo | null> {
+    if (this.initPromise && !this.isInitialized) {
+      await this.initPromise.catch(() => false);
     }
+    if (!this.isInitialized) return null;
 
     try {
-      const customerInfo = await Purchases.logOut();
-      if (__DEV__) console.log('[Purchases] User logged out');
-      return customerInfo;
+      return await Purchases.logOut();
     } catch (error) {
       console.error('[Purchases] Logout failed:', error);
       throw error;
@@ -265,11 +301,7 @@ class PurchasesService {
   }
 
   /**
-   * Purchase a package (subscription or one-time)
-   * 
-   * This triggers the native Google Play / App Store purchase flow.
-   * In Uganda, users will see MTN/Airtel Mobile Money as payment options
-   * through Google Play's carrier billing.
+   * Purchase a package (subscription or one-time) via Google Play / App Store.
    */
   async purchasePackage(packageToBuy: PurchasesPackage): Promise<PurchaseResult> {
     if (!this.isInitialized) {
@@ -346,23 +378,31 @@ class PurchasesService {
   }
 
   /**
-   * Add listener for customer info changes
-   * Useful for real-time subscription status updates
-   *
+   * Add listener for customer info changes.
    * Returns an unsubscribe function that removes the native listener.
-   * RevenueCat v9: addCustomerInfoUpdateListener returns a remove function.
    */
   addCustomerInfoListener(
     callback: (customerInfo: CustomerInfo) => void
   ): () => void {
     if (!this.isInitialized) {
-      return () => {};
+      if (!this.isConfigured() && !this.initPromise) {
+        return () => {};
+      }
+      this.pendingListeners.add(callback);
+      return () => {
+        this.pendingListeners.delete(callback);
+        if (this.isInitialized && typeof Purchases.removeCustomerInfoUpdateListener === 'function') {
+          Purchases.removeCustomerInfoUpdateListener(callback);
+        }
+      };
     }
 
-    const removeListener = Purchases.addCustomerInfoUpdateListener(callback);
-
-    // RevenueCat v9 returns an unsubscribe function
-    return typeof removeListener === 'function' ? removeListener : () => {};
+    Purchases.addCustomerInfoUpdateListener(callback);
+    return () => {
+      if (typeof Purchases.removeCustomerInfoUpdateListener === 'function') {
+        Purchases.removeCustomerInfoUpdateListener(callback);
+      }
+    };
   }
 
   /**
@@ -374,13 +414,10 @@ class PurchasesService {
     if (!this.isInitialized) return;
 
     try {
-      // RevenueCat v9: showInAppMessages shows pending billing messages
-      // from Google Play (e.g., grace period payment fix prompts)
       if (typeof Purchases.showInAppMessages === 'function') {
         await Purchases.showInAppMessages();
       }
     } catch (error) {
-      // Non-critical — log and continue
       console.warn('[Purchases] Failed to show in-app messages:', error);
     }
   }

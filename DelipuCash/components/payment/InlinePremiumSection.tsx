@@ -76,6 +76,8 @@ import {
   useVideoPremium,
   useBillingIssueDetection,
 } from '@/services/purchasesHooks';
+import { purchasesService } from '@/services/purchasesService';
+import { isDirectMoMoEnabled, openManageSubscriptions } from '@/utils/billingConfig';
 import {
   useMoMoPlans,
   useMoMoPaymentFlow,
@@ -120,7 +122,6 @@ const maskPhone = (phone: string): string =>
 // CONSTANTS
 // ============================================================================
 
-// Uganda phone number validation patterns (MSISDN format: 256 prefix)
 const UG_MTN_REGEX = /^256(77|78|76|39)\d{7}$/;
 const UG_AIRTEL_REGEX = /^256(70|75)\d{7}$/;
 const UG_LOCAL_9_DIGIT = /^7\d{8}$/;
@@ -140,15 +141,17 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
   const reduceMotion = useReducedMotion();
   const accent = accentColor ?? colors.primary;
 
-  // ── Persisted tab preference ──
   const storedTab = usePaymentFlowStore(
     featureType === 'SURVEY' ? selectSurveyPreferredTab : selectVideoPreferredTab
   );
   const setFeaturePreferredTab = usePaymentFlowStore((s) => s.setFeaturePreferredTab);
+  const momoEnabled = isDirectMoMoEnabled();
 
-  // ── State ──
   const [isExpanded, setIsExpanded] = useState(false);
-  const [activeTab, setActiveTab] = useState<PaymentTab>(storedTab ?? 'google_play');
+  const [activeTab, setActiveTab] = useState<PaymentTab>(
+    momoEnabled ? (storedTab ?? 'google_play') : 'google_play',
+  );
+  const effectiveTab: PaymentTab = momoEnabled ? activeTab : 'google_play';
   const [selectedPackage, setSelectedPackage] = useState<PurchasesPackage | null>(null);
   const [isPurchasing, setIsPurchasing] = useState(false);
 
@@ -162,7 +165,12 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
   const surveyPremium = useSurveyPremium();
   const videoPremium = useVideoPremium();
   const premium = featureType === 'SURVEY' ? surveyPremium : videoPremium;
-  const { data: offerings, isLoading: offeringsLoading } = useOfferings();
+  const {
+    data: offerings,
+    isLoading: offeringsLoading,
+    isError: offeringsError,
+    refetch: refetchOfferings,
+  } = useOfferings();
   const { mutate: purchase } = usePurchase();
   const { mutate: restore, isPending: isRestoring } = useRestorePurchases();
   const { data: momoPlans, isLoading: momoPlansLoading } = useMoMoPlans(featureType);
@@ -190,7 +198,6 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
     };
   }, []);
 
-  // ── Handlers (defined before hooks that depend on them) ──
   const resetMoMoState = useCallback(() => {
     setMoMoStep('select_plan');
     setSelectedMomoPlan(null);
@@ -201,10 +208,8 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
 
   const handleProviderSelect = useCallback((provider: 'MTN' | 'AIRTEL') => {
     if (provider !== selectedProvider) {
-      // Clear phone input when switching providers to avoid network mismatch
       setPhoneNumber('');
       setPhoneError(null);
-      // Reset to plan selection if user was past the phone step
       if (momoStep === 'enter_phone' || momoStep === 'confirm') {
         setMoMoStep('select_plan');
       }
@@ -212,7 +217,6 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
     setSelectedProvider(provider);
   }, [selectedProvider, momoStep]);
 
-  // ── Imperative handle ──
   useImperativeHandle(ref, () => ({
     expand: () => {
       setIsExpanded(true);
@@ -425,6 +429,20 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
           <Text style={[styles.billingWarningText, { color: colors.warning }]}>
             {billingIssue.message}
           </Text>
+          {billingIssue.source === 'GOOGLE_PLAY' && (
+            <Pressable
+              onPress={() => {
+                openManageSubscriptions().catch(() => {});
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Fix payment method in Google Play"
+              style={styles.billingActionBtn}
+            >
+              <Text style={[styles.billingActionText, { color: colors.warning }]}>
+                Fix Payment Method
+              </Text>
+            </Pressable>
+          )}
         </View>
       )}
 
@@ -447,25 +465,61 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
             ))}
           </View>
 
-          {/* Payment Tab Switcher */}
-          <PaymentTabSwitcher
-            activeTab={activeTab}
-            onTabChange={(tab) => {
-              setActiveTab(tab);
-              setFeaturePreferredTab(featureType === 'SURVEY' ? 'SURVEY' : 'VIDEO', tab);
-            }}
-          />
+          {momoEnabled && (
+            <PaymentTabSwitcher
+              activeTab={effectiveTab}
+              onTabChange={(tab) => {
+                setActiveTab(tab);
+                setFeaturePreferredTab(featureType === 'SURVEY' ? 'SURVEY' : 'VIDEO', tab);
+              }}
+            />
+          )}
 
-          {/* Google Play Tab */}
-          {activeTab === 'google_play' && (
+          {effectiveTab === 'google_play' && (
             <Animated.View
               entering={reduceMotion ? undefined : FadeIn.duration(200)}
               style={styles.tabPanel}
             >
-              {packages.length === 0 && !offeringsLoading ? (
-                <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-                  No Google Play plans available yet. Try Mobile Money instead.
-                </Text>
+              {offeringsError ? (
+                <View style={styles.offeringsState}>
+                  <Text style={[styles.emptyText, { color: colors.error }]}>
+                    Could not load Google Play plans. Check your connection and try again.
+                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      refetchOfferings().catch(() => {});
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry loading Google Play plans"
+                    style={styles.retryBtn}
+                  >
+                    <Text style={[styles.restoreText, { color: colors.primaryAccent }]}>
+                      Retry
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : packages.length === 0 && !offeringsLoading ? (
+                <View style={styles.offeringsState}>
+                  <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+                    {!purchasesService.isConfigured()
+                      ? 'Google Play Billing is not configured for this build yet.'
+                      : momoEnabled
+                        ? 'No Google Play plans available yet. Try Mobile Money instead.'
+                        : 'No Google Play plans available yet. Please check back shortly.'}
+                  </Text>
+                  <Pressable
+                    onPress={() => {
+                      refetchOfferings().catch(() => {});
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry loading Google Play plans"
+                    style={styles.retryBtn}
+                  >
+                    <Text style={[styles.restoreText, { color: colors.primaryAccent }]}>
+                      Retry
+                    </Text>
+                  </Pressable>
+                </View>
               ) : (
                 <View accessibilityRole="radiogroup" accessibilityLabel="Google Play subscription plans">
                   {packages.map((pkg) => (
@@ -485,6 +539,10 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
                 </View>
               )}
 
+              <Text style={[styles.carrierNote, { color: colors.textMuted }]}>
+                Pay securely with card or eligible Google Play payment methods.
+              </Text>
+
               {packages.length > 0 && (
                 <PrimaryButton
                   title={isPurchasing ? 'Processing...' : 'Subscribe via Google Play'}
@@ -493,6 +551,25 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
                   disabled={!selectedPackage || isPurchasing}
                   style={{ marginTop: SPACING.md }}
                 />
+              )}
+
+              {premium.isPremium && premium.source === 'GOOGLE_PLAY' && (
+                <Pressable
+                  onPress={() => {
+                    openManageSubscriptions().catch(() => {});
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Manage subscription in Google Play"
+                  style={styles.restoreBtn}
+                >
+                  <Text
+                    allowFontScaling
+                    maxFontSizeMultiplier={FONT_SCALE.button}
+                    style={[styles.restoreText, { color: colors.primaryAccent }]}
+                  >
+                    Manage in Google Play
+                  </Text>
+                </Pressable>
               )}
 
               {/* Restore purchases */}
@@ -514,8 +591,7 @@ export const InlinePremiumSection = forwardRef<InlinePremiumSectionRef, InlinePr
             </Animated.View>
           )}
 
-          {/* Mobile Money Tab */}
-          {activeTab === 'mobile_money' && (
+          {momoEnabled && effectiveTab === 'mobile_money' && (
             <Animated.View
               entering={reduceMotion ? undefined : FadeIn.duration(200)}
               style={styles.tabPanel}
@@ -785,6 +861,7 @@ const styles = StyleSheet.create({
   },
   billingWarning: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: SPACING.sm,
     borderWidth: BORDER_WIDTH.thin,
@@ -794,8 +871,33 @@ const styles = StyleSheet.create({
   },
   billingWarningText: {
     flex: 1,
+    minWidth: 160,
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.xs,
+  },
+  billingActionBtn: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.xs,
+  },
+  billingActionText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    textDecorationLine: 'underline',
+  },
+  offeringsState: {
+    alignItems: 'center',
+  },
+  retryBtn: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.md,
+  },
+  carrierNote: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+    textAlign: 'center',
+    marginTop: SPACING.xs,
   },
   expandedContainer: {
     marginTop: SPACING.sm,

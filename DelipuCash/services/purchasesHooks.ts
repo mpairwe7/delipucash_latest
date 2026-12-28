@@ -11,13 +11,15 @@
  */
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useCallback, useMemo } from 'react';
+import { useEffect, useCallback, useMemo, useRef, useState } from 'react';
 import { PurchasesPackage, CustomerInfo } from 'react-native-purchases';
 import { purchasesService, ENTITLEMENTS } from './purchasesService';
 import { purchasesQueryKeys } from './purchasesQueryKeys';
-import { useUnifiedSubscription, type FeatureSubscriptionStatus } from './subscriptionPaymentHooks';
+import { useUnifiedSubscription, subscriptionPaymentKeys, type FeatureSubscriptionStatus } from './subscriptionPaymentHooks';
+import { syncBilling } from './billingApi';
+import { billingQueryKeys } from './billingHooks';
 import { useAuthStore } from '@/utils/auth/store';
-import { UserRole } from '@/types';
+import { hasStaffPremiumBypass } from '@/utils/permissions';
 import {
   MAX_UPLOAD_SIZE_FREE,
   MAX_UPLOAD_SIZE_PREMIUM,
@@ -47,11 +49,24 @@ export { purchasesQueryKeys } from './purchasesQueryKeys';
  * ));
  * ```
  */
+function usePurchasesReady(): boolean {
+  const [ready, setReady] = useState(() => purchasesService.isReady());
+
+  useEffect(() => {
+    setReady(purchasesService.isReady());
+    return purchasesService.subscribeReady(setReady);
+  }, []);
+
+  return ready;
+}
+
 export function useOfferings() {
+  const rcReady = usePurchasesReady();
   return useQuery({
     queryKey: purchasesQueryKeys.offerings(),
     queryFn: () => purchasesService.getOfferings(),
-    staleTime: 1000 * 60 * 5, // 5 minutes
+    enabled: rcReady,
+    staleTime: 1000 * 60 * 5,
     retry: 3,
     retryDelay: 1000,
     refetchOnReconnect: true,
@@ -85,11 +100,12 @@ export function useSubscriptionStatus() {
  * Hook to get full customer info
  */
 export function useCustomerInfo() {
+  const rcReady = usePurchasesReady();
   return useQuery({
     queryKey: purchasesQueryKeys.customerInfo(),
     queryFn: () => purchasesService.getCustomerInfo(),
-    staleTime: 1000 * 60, // 1 minute
-    enabled: purchasesService.isReady(),
+    staleTime: 1000 * 60,
+    enabled: rcReady,
   });
 }
 
@@ -148,7 +164,7 @@ export function useUnifiedSubscriptionStatus() {
 
   let source: 'GOOGLE_PLAY' | 'MOBILE_MONEY' | 'NONE' = 'NONE';
   if (rcActive) source = 'GOOGLE_PLAY';
-  else if (momoActive) source = 'MOBILE_MONEY';
+  else if (momoActive) source = momoSub?.source === 'GOOGLE_PLAY' ? 'GOOGLE_PLAY' : 'MOBILE_MONEY';
 
   // Use the latest expiration between the two
   let expirationDate: string | null = null;
@@ -171,7 +187,7 @@ export function useUnifiedSubscriptionStatus() {
       remainingDays = Math.max(0, Math.ceil(
         (momoExpiry.getTime() - Date.now()) / (1000 * 60 * 60 * 24)
       ));
-      source = 'MOBILE_MONEY';
+      source = momoSub.source === 'GOOGLE_PLAY' ? 'GOOGLE_PLAY' : 'MOBILE_MONEY';
     }
   }
 
@@ -195,8 +211,7 @@ export function useSurveyPremium() {
   const userRole = useAuthStore((s) => s.auth?.user?.role);
 
   return useMemo(() => {
-    // Admin/Moderator roles get premium access by default
-    if (userRole === UserRole.ADMIN || userRole === UserRole.MODERATOR) {
+    if (hasStaffPremiumBypass(userRole)) {
       return {
         isPremium: true,
         isLoading: false,
@@ -212,13 +227,12 @@ export function useSurveyPremium() {
     const activeEntitlement = surveyEntitlement ?? legacyEntitlement;
     const rcActive = Boolean(activeEntitlement?.isActive);
 
-    // Use per-feature status if available, fall back to legacy flat
     const momoFeature: FeatureSubscriptionStatus | undefined = momoSub?.survey;
     const momoActive = momoFeature?.isActive ?? false;
 
     let source: 'GOOGLE_PLAY' | 'MOBILE_MONEY' | 'NONE' = 'NONE';
     if (rcActive) source = 'GOOGLE_PLAY';
-    else if (momoActive) source = 'MOBILE_MONEY';
+    else if (momoActive) source = momoFeature?.source === 'GOOGLE_PLAY' ? 'GOOGLE_PLAY' : 'MOBILE_MONEY';
 
     // Pull expiration from the active source
     let expirationDate: string | null = null;
@@ -257,8 +271,7 @@ export function useVideoPremium() {
   const userRole = useAuthStore((s) => s.auth?.user?.role);
 
   return useMemo(() => {
-    // Admin/Moderator roles get premium access by default
-    if (userRole === UserRole.ADMIN || userRole === UserRole.MODERATOR) {
+    if (hasStaffPremiumBypass(userRole)) {
       return {
         isPremium: true,
         isLoading: false,
@@ -274,13 +287,12 @@ export function useVideoPremium() {
     const activeEntitlement = videoEntitlement ?? legacyEntitlement;
     const rcActive = Boolean(activeEntitlement?.isActive);
 
-    // Use per-feature status if available, fall back to legacy flat
     const momoFeature: FeatureSubscriptionStatus | undefined = momoSub?.video;
     const momoActive = momoFeature?.isActive ?? false;
 
     let source: 'GOOGLE_PLAY' | 'MOBILE_MONEY' | 'NONE' = 'NONE';
     if (rcActive) source = 'GOOGLE_PLAY';
-    else if (momoActive) source = 'MOBILE_MONEY';
+    else if (momoActive) source = momoFeature?.source === 'GOOGLE_PLAY' ? 'GOOGLE_PLAY' : 'MOBILE_MONEY';
 
     // Pull expiration from the active source
     let expirationDate: string | null = null;
@@ -338,17 +350,15 @@ export function usePremiumStatus() {
  */
 export function useBillingIssueDetection() {
   const { data: customerInfo, isLoading: rcLoading } = useCustomerInfo();
-  const { data: subscription } = useSubscriptionStatus();
-
   const { data: momoSub, isLoading: momoLoading } = useUnifiedSubscription();
 
   const billingIssue = (() => {
-    // ── RevenueCat (Google Play) billing issues ──
-    // Check both survey and video entitlements for billing issues
-    if (customerInfo && subscription) {
+    if (customerInfo) {
       const entitlementIds = [ENTITLEMENTS.SURVEY_CREATOR, ENTITLEMENTS.VIDEO_PREMIUM, ENTITLEMENTS.PREMIUM];
       for (const entitlementId of entitlementIds) {
-        const entitlement = customerInfo.entitlements.active[entitlementId];
+        const entitlement =
+          customerInfo.entitlements.all?.[entitlementId] ??
+          customerInfo.entitlements.active?.[entitlementId];
         if (entitlement) {
           if (entitlement.isActive && entitlement.billingIssueDetectedAt) {
             return {
@@ -482,15 +492,24 @@ export function usePurchase() {
       purchasesService.purchasePackage(packageToBuy),
     onSuccess: (result) => {
       if (result.success && result.customerInfo) {
-        // Optimistically update cache with returned customerInfo
         queryClient.setQueryData(
           purchasesQueryKeys.customerInfo(),
-          result.customerInfo
+          result.customerInfo,
         );
-        // Invalidate to refetch fresh data from both sources
-        queryClient.invalidateQueries({ queryKey: purchasesQueryKeys.subscription() });
-        // Also invalidate MoMo unified cache so premium status updates immediately
-        queryClient.invalidateQueries({ queryKey: ['subscription-payment', 'unified'] });
+        queryClient.invalidateQueries({ queryKey: purchasesQueryKeys.all });
+        queryClient.invalidateQueries({ queryKey: subscriptionPaymentKeys.unified() });
+        queryClient.invalidateQueries({ queryKey: billingQueryKeys.status() });
+        queryClient.invalidateQueries({ queryKey: ['user'] });
+
+        if (useAuthStore.getState().auth?.token) {
+          syncBilling()
+            .then(() => {
+              queryClient.invalidateQueries({ queryKey: subscriptionPaymentKeys.unified() });
+              queryClient.invalidateQueries({ queryKey: billingQueryKeys.status() });
+              queryClient.invalidateQueries({ queryKey: ['user'] });
+            })
+            .catch(() => {});
+        }
       }
     },
   });
@@ -517,9 +536,20 @@ export function useRestorePurchases() {
   return useMutation({
     mutationFn: () => purchasesService.restorePurchases(),
     onSuccess: () => {
-      // Refresh subscription status after restore
-      queryClient.invalidateQueries({ queryKey: purchasesQueryKeys.subscription() });
-      queryClient.invalidateQueries({ queryKey: purchasesQueryKeys.customerInfo() });
+      queryClient.invalidateQueries({ queryKey: purchasesQueryKeys.all });
+      queryClient.invalidateQueries({ queryKey: subscriptionPaymentKeys.unified() });
+      queryClient.invalidateQueries({ queryKey: billingQueryKeys.status() });
+      queryClient.invalidateQueries({ queryKey: ['user'] });
+
+      if (useAuthStore.getState().auth?.token) {
+        syncBilling()
+          .then(() => {
+            queryClient.invalidateQueries({ queryKey: subscriptionPaymentKeys.unified() });
+            queryClient.invalidateQueries({ queryKey: billingQueryKeys.status() });
+            queryClient.invalidateQueries({ queryKey: ['user'] });
+          })
+          .catch(() => {});
+      }
     },
   });
 }
@@ -570,6 +600,7 @@ export function useSubscriptionListener(
   onSubscriptionChange?: (isActive: boolean, customerInfo: CustomerInfo) => void
 ) {
   const queryClient = useQueryClient();
+  const lastSyncAtRef = useRef(0);
 
   useEffect(() => {
     const removeListener = purchasesService.addCustomerInfoListener(
@@ -580,23 +611,20 @@ export function useSubscriptionListener(
           customerInfo.entitlements.active[ENTITLEMENTS.PREMIUM]?.isActive
         );
 
-        // Update cache with new customer info
         queryClient.setQueryData(
           purchasesQueryKeys.customerInfo(),
-          customerInfo
+          customerInfo,
         );
+        queryClient.invalidateQueries({ queryKey: purchasesQueryKeys.subscription() });
+        queryClient.invalidateQueries({ queryKey: subscriptionPaymentKeys.unified() });
+        queryClient.invalidateQueries({ queryKey: billingQueryKeys.status() });
 
-        // Invalidate subscription status to refetch
-        queryClient.invalidateQueries({
-          queryKey: purchasesQueryKeys.subscription()
-        });
+        const now = Date.now();
+        if (useAuthStore.getState().auth?.token && now - lastSyncAtRef.current > 5000) {
+          lastSyncAtRef.current = now;
+          syncBilling().catch(() => {});
+        }
 
-        // Cross-source invalidation: also refresh MoMo unified cache
-        queryClient.invalidateQueries({
-          queryKey: ['subscription-payment', 'unified']
-        });
-
-        // Notify callback
         onSubscriptionChange?.(isActive, customerInfo);
       }
     );

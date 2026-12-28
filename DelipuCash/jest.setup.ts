@@ -127,18 +127,25 @@ jest.mock('@/utils/usePushNotifications', () => ({
 jest.mock('react-native-purchases', () => ({
   __esModule: true,
   default: {
-    configure: jest.fn(),
+    configure: jest.fn(() => Promise.resolve()),
     setLogLevel: jest.fn(),
     getOfferings: jest.fn(() => Promise.resolve({ current: null, all: {} })),
-    getCustomerInfo: jest.fn(() => Promise.resolve({ entitlements: { active: {} } })),
+    getCustomerInfo: jest.fn(() => Promise.resolve({ entitlements: { active: {}, all: {} } })),
     addCustomerInfoUpdateListener: jest.fn(),
-    removeCustomerInfoUpdateListener: jest.fn(),
+    removeCustomerInfoUpdateListener: jest.fn(() => true),
     purchasePackage: jest.fn(),
-    restorePurchases: jest.fn(() => Promise.resolve({ entitlements: { active: {} } })),
-    logIn: jest.fn(() => Promise.resolve({})),
-    logOut: jest.fn(() => Promise.resolve({})),
+    restorePurchases: jest.fn(() => Promise.resolve({ entitlements: { active: {}, all: {} } })),
+    logIn: jest.fn(() => Promise.resolve({ customerInfo: { entitlements: { active: {}, all: {} } } })),
+    logOut: jest.fn(() => Promise.resolve({ entitlements: { active: {}, all: {} } })),
+    showInAppMessages: jest.fn(() => Promise.resolve()),
+    syncPurchases: jest.fn(() => Promise.resolve()),
   },
   LOG_LEVEL: { VERBOSE: 'VERBOSE', DEBUG: 'DEBUG', INFO: 'INFO', WARN: 'WARN', ERROR: 'ERROR' },
+  PURCHASES_ERROR_CODE: {
+    PURCHASE_CANCELLED_ERROR: '1',
+    PAYMENT_PENDING_ERROR: '20',
+    PRODUCT_ALREADY_PURCHASED_ERROR: '6',
+  },
 }));
 jest.mock('react-native-purchases-ui', () => ({
   __esModule: true,

@@ -14,14 +14,9 @@ The app uses **RevenueCat** to manage in-app purchases and subscriptions. Revenu
 4. **Receipt validation** - Server-side validation included
 5. **Free tier** - Up to $2.5k/month revenue at no cost
 
-### Mobile Money in Uganda
+### Payment Methods in Uganda
 
-In Uganda, users can pay using **MTN Mobile Money** and **Airtel Money** through Google Play's **carrier billing** integration. This means:
-
-- ✅ Users see MTN/Airtel as payment options in Google Play
-- ✅ No need for direct mobile money integration
-- ✅ Google handles all payment processing
-- ✅ Compliant with Google Play policies
+In Uganda, Google Play accepts eligible international Visa/Mastercard/Amex debit or credit cards and Google Play gift card balances. Direct MTN/Airtel carrier billing is not currently supported natively by Google Play in Uganda.
 
 ## Setup Steps
 
@@ -207,17 +202,47 @@ async function onLogout() {
 - All purchases in sandbox mode are free
 - Subscriptions renew quickly for testing (5 min instead of 1 week)
 
-## Backend Integration (Optional)
+## Backend Integration
 
-RevenueCat can send webhooks to your backend:
+The Express backend exposes unified Google Play Billing, RevenueCat, and revenue collection endpoints mounted at `/api/billing`:
 
-1. In RevenueCat Dashboard → **Project Settings** → **Webhooks**
-2. Add your backend URL: `https://your-api.com/webhooks/revenuecat`
-3. Handle these events:
-   - `INITIAL_PURCHASE` - New subscription
-   - `RENEWAL` - Subscription renewed
-   - `CANCELLATION` - User cancelled
-   - `EXPIRATION` - Subscription expired
+| Endpoint | Auth | Purpose |
+|----------|------|---------|
+| `GET /api/billing/status` | Bearer JWT | Returns per-feature Survey/Video status, `manageUrl`, provider config status, and latest 10 receipts |
+| `POST /api/billing/sync` | Bearer JWT | Authoritatively syncs entitlements via RevenueCat REST API and/or Play Developer API v3 |
+| `POST /api/billing/google-play/verify` | Bearer JWT | Verifies Play `purchaseToken` via `subscriptionsv2.get` / `products.get`, auto-acknowledges, prevents cross-user hijacking |
+| `POST /api/billing/webhooks/revenuecat` | Bearer token or HMAC (`X-RevenueCat-Webhook-Signature`) | Handles `INITIAL_PURCHASE`, `RENEWAL`, `NON_RENEWING_PURCHASE`, `CANCELLATION`, `BILLING_ISSUE`, `EXPIRATION`, `REFUND`, `TRANSFER`, `TEST` |
+| `POST /api/billing/webhooks/google-play` | Google Pub/Sub OIDC JWT | Handles Play RTDN `subscriptionNotification`, `oneTimeProductNotification`, `voidedPurchaseNotification`, `testNotification` |
+| `GET /api/billing/admin/revenue` | Bearer JWT (`ADMIN` only) | Gross/net UGX collections (15% estimated store fee on store rows), active subscribers, channel/feature breakdowns |
+
+### RevenueCat Dashboard Setup
+
+1. RevenueCat Dashboard → **Project Settings** → **Webhooks**
+2. Set URL: `https://delipucash-latest.vercel.app/api/billing/webhooks/revenuecat`
+3. Set Authorization header matching `REVENUECAT_WEBHOOK_AUTH_TOKEN` (and/or configure HMAC secret `REVENUECAT_WEBHOOK_SECRET`).
+4. Set `REVENUECAT_SECRET_API_KEY` on the server so `POST /api/billing/sync` fetches authoritative subscriber state from `GET /v1/subscribers/{app_user_id}`.
+
+### Google Play Console RTDN (Pub/Sub Push) Setup
+
+1. Create a Google Cloud Pub/Sub topic and grant `google-play-developer-notifications@system.gserviceaccount.com` the **Pub/Sub Publisher** role.
+2. Link the topic in Google Play Console → **Monetization setup** → **Real-time developer notifications**.
+3. Create an authenticated push subscription targeting `https://delipucash-latest.vercel.app/api/billing/webhooks/google-play` using a service account OIDC token.
+4. Set server env vars:
+   - `GOOGLE_PLAY_PACKAGE_NAME=com.arolainc.DelipuCash`
+   - `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (service account with Android Publisher access)
+   - `GOOGLE_PLAY_PUBSUB_AUDIENCE` (exact push endpoint audience)
+   - `GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL` (expected push sender email)
+
+## Play Store Compliance Flag (`EXPO_PUBLIC_ENABLE_DIRECT_MOMO`)
+
+Direct MTN/Airtel Mobile Money subscription checkout is gated by `isDirectMoMoEnabled()` (`utils/billingConfig.ts`):
+- `production` (AAB for Play Store): `EXPO_PUBLIC_ENABLE_DIRECT_MOMO=false` — Google Play Billing only (credit/debit cards and eligible Google Play payment methods).
+- `development`, `preview`, `production-apk` (sideloaded APKs) and web: `EXPO_PUBLIC_ENABLE_DIRECT_MOMO=true`.
+
+## Screens
+
+- `/subscription` (`app/subscription.tsx`) — unified Survey & Video Premium hub, billing-issue recovery, restore purchases, Google Play subscription management deep link, recent receipts.
+- `/admin-revenue` (`app/admin-revenue.tsx`) — strict `ADMIN`-only revenue collections dashboard.
 
 ## Migration Notes
 

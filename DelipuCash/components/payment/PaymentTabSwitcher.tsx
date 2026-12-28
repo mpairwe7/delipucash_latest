@@ -115,7 +115,7 @@ export const PaymentTabSwitcher = React.memo<PaymentTabSwitcherProps>(({
         accessibilityRole="tab"
         accessibilityState={{ selected: activeTab === 'google_play' }}
         accessibilityLabel="Google Play"
-        accessibilityHint="Pay with credit card, debit card, or carrier billing"
+        accessibilityHint="Pay with credit card, debit card, or Google Play balance"
       >
         <CreditCard
           size={16}

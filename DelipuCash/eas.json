@@ -9,6 +9,7 @@
       "distribution": "internal",
       "env": {
         "NODE_ENV": "development",
+        "EXPO_PUBLIC_ENABLE_DIRECT_MOMO": "true",
         "EXPO_PUBLIC_TAWK_PROPERTY_ID": "69a126362b22dd1c3aff0c4d",
         "EXPO_PUBLIC_TAWK_WIDGET_ID": "1jienqhi6"
       }
@@ -23,6 +24,7 @@
       "env": {
         "NODE_ENV": "production",
         "EXPO_PUBLIC_API_URL": "https://delipucash-latest.vercel.app",
+        "EXPO_PUBLIC_ENABLE_DIRECT_MOMO": "true",
         "EXPO_PUBLIC_TAWK_PROPERTY_ID": "69a126362b22dd1c3aff0c4d",
         "EXPO_PUBLIC_TAWK_WIDGET_ID": "1jienqhi6"
       }
@@ -33,6 +35,7 @@
       "env": {
         "NODE_ENV": "production",
         "EXPO_PUBLIC_API_URL": "https://delipucash-latest.vercel.app",
+        "EXPO_PUBLIC_ENABLE_DIRECT_MOMO": "false",
         "EXPO_PUBLIC_TAWK_PROPERTY_ID": "69a126362b22dd1c3aff0c4d",
         "EXPO_PUBLIC_TAWK_WIDGET_ID": "1jienqhi6",
         "GRADLE_OPTS": "-Xmx4096m -XX:MaxMetaspaceSize=512m"
@@ -45,6 +48,9 @@
     "production-apk": {
       "extends": "production",
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_ENABLE_DIRECT_MOMO": "true"
+      },
       "android": {
         "buildType": "apk",
         "gradleCommand": ":app:assembleRelease -x lint -x lintVitalAnalyzeRelease -x lintVitalRelease"

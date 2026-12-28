@@ -49,6 +49,7 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import { PaymentMethodCard, type PaymentMethodType } from './PaymentMethodCard';
 import { MoMoProcessingStatus } from './MoMoProcessingStatus';
 import { useMoMoPaymentFlow, useMoMoPlans, type FeatureType } from '@/services/subscriptionPaymentHooks';
+import { isDirectMoMoEnabled } from '@/utils/billingConfig';
 import { useReducedMotion } from '@/utils/accessibility';
 import { FONT_SCALE, useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
@@ -115,6 +116,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
   const momoFlow = useMoMoPaymentFlow(featureType);
   const { reset: resetMoMoFlow } = momoFlow;
   const { data: momoPlans } = useMoMoPlans(featureType);
+  const momoEnabled = isDirectMoMoEnabled();
 
   const [step, setStep] = useState<Step>('SELECT_METHOD');
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodType>('GOOGLE_PLAY');
@@ -350,7 +352,7 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
                     <PaymentMethodCard
                       method="GOOGLE_PLAY"
                       name="Google Play"
-                      description="Credit card, debit card, or carrier billing (MTN/Airtel)"
+                      description="Credit card, debit card, or Google Play balance"
                       icon={<ShoppingBag size={22} color={colors.primary} />}
                       isSelected={selectedMethod === 'GOOGLE_PLAY'}
                       onSelect={handleMethodSelect}
@@ -358,25 +360,38 @@ export const PaymentMethodSheet: React.FC<PaymentMethodSheetProps> = ({
                       brandColor={colors.primary}
                     />
 
-                    <PaymentMethodCard
-                      method="MTN_MOMO"
-                      name="MTN Mobile Money"
-                      description="Pay directly from your MTN MoMo wallet"
-                      icon={<Smartphone size={22} color="#FFCC00" />}
-                      isSelected={selectedMethod === 'MTN_MOMO'}
-                      onSelect={handleMethodSelect}
-                      brandColor="#FFCC00"
-                    />
+                    {momoEnabled && (
+                      <>
+                        <PaymentMethodCard
+                          method="MTN_MOMO"
+                          name="MTN Mobile Money"
+                          description="Pay directly from your MTN MoMo wallet"
+                          icon={<Smartphone size={22} color="#FFCC00" />}
+                          isSelected={selectedMethod === 'MTN_MOMO'}
+                          onSelect={handleMethodSelect}
+                          brandColor="#FFCC00"
+                        />
 
-                    <PaymentMethodCard
-                      method="AIRTEL_MONEY"
-                      name="Airtel Money"
-                      description="Pay directly from your Airtel Money wallet"
-                      icon={<Smartphone size={22} color="#FF0000" />}
-                      isSelected={selectedMethod === 'AIRTEL_MONEY'}
-                      onSelect={handleMethodSelect}
-                      brandColor="#FF0000"
-                    />
+                        <PaymentMethodCard
+                          method="AIRTEL_MONEY"
+                          name="Airtel Money"
+                          description="Pay directly from your Airtel Money wallet"
+                          icon={<Smartphone size={22} color="#FF0000" />}
+                          isSelected={selectedMethod === 'AIRTEL_MONEY'}
+                          onSelect={handleMethodSelect}
+                          brandColor="#FF0000"
+                        />
+                      </>
+                    )}
+                    {!momoEnabled && (
+                      <Text
+                        allowFontScaling
+                        maxFontSizeMultiplier={FONT_SCALE.label}
+                        style={[styles.securityText, { color: colors.textMuted, textAlign: 'center' }]}
+                      >
+                        Pay securely with credit/debit card or eligible Google Play payment methods.
+                      </Text>
+                    )}
                   </View>
 
                   <PrimaryButton

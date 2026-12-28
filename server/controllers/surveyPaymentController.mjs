@@ -11,6 +11,7 @@ import { createPaymentLogger, maskPhone } from '../lib/paymentLogger.mjs';
 import { publishEvent } from '../lib/eventBus.mjs';
 import { getSubscriptionConfig } from '../lib/subscriptionConfig.mjs';
 import { isValidUuid } from '../lib/validation.ts';
+import { isStoreProvider } from '../lib/billingCatalog.mjs';
 
 const log = createPaymentLogger('survey-payment');
 
@@ -117,7 +118,7 @@ function formatPaymentResponse(payment, currency = 'UGX') {
     userId: payment.userId,
     amount: payment.amount,
     currency,
-    phoneNumber: maskPhone(payment.phoneNumber),
+    phoneNumber: isStoreProvider(payment.provider) ? null : maskPhone(payment.phoneNumber),
     provider: payment.provider,
     planType: payment.subscriptionType,
     featureType: payment.featureType,
@@ -143,7 +144,12 @@ async function resolveExpiredMomoFlag(
   currentSubscriptionId = null,
   userUpdatedAt = null,
 ) {
-  if (activePayment) return { isActive: true, source: 'MOBILE_MONEY' };
+  if (activePayment) {
+    return {
+      isActive: true,
+      source: isStoreProvider(activePayment.provider) ? 'GOOGLE_PLAY' : 'MOBILE_MONEY',
+    };
+  }
   if (userStatusValue !== 'ACTIVE') return { isActive: false, source: 'NONE' };
 
   const latestExpired = await prisma.payment.findFirst({
@@ -216,7 +222,7 @@ export const getSubscriptionStatus = async (req, res) => {
       status: 'ACTIVE',
       startDate: latestPayment.startDate.toISOString(),
       endDate: latestPayment.endDate.toISOString(),
-      autoRenew: false,
+      autoRenew: isStoreProvider(latestPayment.provider),
       paymentId: latestPayment.id,
       createdAt: latestPayment.createdAt.toISOString(),
       updatedAt: latestPayment.updatedAt.toISOString(),
@@ -306,12 +312,18 @@ export const initiatePayment = async (req, res) => {
     payment = await prisma.$transaction(async (tx) => {
       const staleCutoff = new Date(Date.now() - STALE_PENDING_MS);
       await tx.payment.updateMany({
-        where: { userId: actualUserId, featureType, status: 'PENDING', createdAt: { lt: staleCutoff } },
+        where: {
+          userId: actualUserId,
+          featureType,
+          provider: { in: VALID_PROVIDERS },
+          status: 'PENDING',
+          createdAt: { lt: staleCutoff },
+        },
         data: { status: 'FAILED' },
       });
 
       const existingPending = await tx.payment.findFirst({
-        where: { userId: actualUserId, featureType, status: 'PENDING' },
+        where: { userId: actualUserId, featureType, provider: { in: VALID_PROVIDERS }, status: 'PENDING' },
         select: { id: true },
       });
       if (existingPending) {
@@ -468,7 +480,7 @@ export const checkPaymentStatus = async (req, res) => {
     return res.status(403).json({ error: 'Access denied', code: 'ACCESS_DENIED' });
   }
 
-  if (payment.status === 'PENDING' && payment.TransactionId) {
+  if (payment.status === 'PENDING' && payment.TransactionId && VALID_PROVIDERS.includes(payment.provider)) {
     const nowMs = Date.now();
     const ageMs = nowMs - new Date(payment.createdAt).getTime();
     const lastCheck = lastProviderCheck.get(paymentId) || 0;
@@ -522,7 +534,7 @@ export const checkPaymentStatus = async (req, res) => {
         status: 'ACTIVE',
         startDate: payment.startDate.toISOString(),
         endDate: payment.endDate.toISOString(),
-        autoRenew: false,
+        autoRenew: isStoreProvider(payment.provider),
         paymentId: payment.id,
         createdAt: payment.createdAt.toISOString(),
         updatedAt: payment.updatedAt.toISOString(),
@@ -693,7 +705,7 @@ export const getUnifiedSubscriptionStatus = async (req, res) => {
 export const cleanupStalePayments = async (_req, res) => {
   const cutoff = new Date(Date.now() - STALE_PENDING_MS);
   const stale = await prisma.payment.findMany({
-    where: { status: 'PENDING', createdAt: { lt: cutoff } },
+    where: { status: 'PENDING', provider: { in: VALID_PROVIDERS }, createdAt: { lt: cutoff } },
     orderBy: { createdAt: 'asc' },
     take: 25,
   });

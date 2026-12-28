@@ -28,6 +28,13 @@ const envSchema = z.object({
   OTEL_SERVICE_NAME: z.string().optional(),
   OTEL_EXPORTER_OTLP_HEADERS: z.string().optional(),
   ENABLE_OPENAPI_SPEC: z.string().optional(),
+  REVENUECAT_SECRET_API_KEY: z.string().optional(),
+  REVENUECAT_WEBHOOK_AUTH_TOKEN: z.string().optional(),
+  REVENUECAT_WEBHOOK_SECRET: z.string().optional(),
+  GOOGLE_PLAY_PACKAGE_NAME: z.string().optional(),
+  GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: z.string().optional(),
+  GOOGLE_PLAY_PUBSUB_AUDIENCE: z.string().optional(),
+  GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL: z.string().optional(),
 });
 
 export type ValidatedEnv = z.infer<typeof envSchema>;
@@ -96,6 +103,15 @@ export function validateEnv(): { env: ValidatedEnv; warnings: string[] } {
     }
     if (env.ALLOW_UNVERIFIED_IOS_PAYOUTS === 'true') {
       warnings.push('ALLOW_UNVERIFIED_IOS_PAYOUTS=true is ignored in production; App Attest stays enforced.');
+    }
+    if (!env.REVENUECAT_WEBHOOK_AUTH_TOKEN && !env.REVENUECAT_WEBHOOK_SECRET) {
+      warnings.push('REVENUECAT_WEBHOOK_AUTH_TOKEN/SECRET not set — RevenueCat webhooks will return 503.');
+    }
+    if (!env.GOOGLE_PLAY_PUBSUB_AUDIENCE || !env.GOOGLE_PLAY_PUBSUB_SERVICE_ACCOUNT_EMAIL) {
+      warnings.push('GOOGLE_PLAY_PUBSUB_AUDIENCE/SERVICE_ACCOUNT_EMAIL not fully set — Google Play RTDN Pub/Sub webhooks will return 503.');
+    }
+    if (!env.REVENUECAT_SECRET_API_KEY && !env.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON) {
+      warnings.push('Neither REVENUECAT_SECRET_API_KEY nor GOOGLE_PLAY_SERVICE_ACCOUNT_JSON is set — billing sync cannot verify store purchases.');
     }
   }
 

@@ -85,6 +85,16 @@ const FILTERS: FilterOption[] = [
 // Helpers
 // ---------------------------------------------------------------------------
 
+export function formatPaymentMethodLabel(method: string): string {
+  switch (method.toLowerCase()) {
+    case "google_play": return "Google Play";
+    case "app_store": return "App Store";
+    case "airtel_money": return "Airtel Money";
+    case "mtn_mobile_money": return "MTN MoMo";
+    default: return method.replace(/_/g, " ");
+  }
+}
+
 function getStatusColor(status: string, colors: ThemeColors): string {
   switch (status) {
     case "SUCCESSFUL": return colors.success;
@@ -347,7 +357,7 @@ const TransactionCard = memo<TransactionCardProps>(({ transaction, colors, index
 
           {transaction.paymentMethod && (
             <Text style={[styles.paymentText, { color: colors.textMuted }]} numberOfLines={1}>
-              {transaction.paymentMethod === "airtel_money" ? "Airtel Money" : "MTN MoMo"}
+              {formatPaymentMethodLabel(transaction.paymentMethod)}
               {transaction.phoneNumber ? ` \u2022 ${transaction.phoneNumber}` : ""}
             </Text>
           )}
@@ -545,7 +555,7 @@ const TransactionDetailContent = memo<{ transaction: UnifiedTransaction; colors:
           <View style={[styles.sheetRow, { borderBottomColor: colors.border }]}>
             <Text style={[styles.sheetRowLabel, { color: colors.textMuted }]}>Payment</Text>
             <Text style={[styles.sheetRowValue, { color: colors.text }]}>
-              {transaction.paymentMethod === "airtel_money" ? "Airtel Money" : "MTN MoMo"}
+              {formatPaymentMethodLabel(transaction.paymentMethod)}
               {transaction.phoneNumber ? ` \u2022 ${transaction.phoneNumber}` : ""}
             </Text>
           </View>
