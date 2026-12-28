@@ -119,8 +119,8 @@ import {
 import { useShouldShowAds } from "@/services/useShouldShowAds";
 import { useSearch } from "@/hooks/useSearch";
 import { useAuth } from "@/utils/auth/useAuth";
+import { useReducedMotion } from "@/utils/accessibility";
 
-// Store — persisted tab selection
 import { useQuestionUIStore, selectSelectedTab } from "@/store";
 
 // Types
@@ -238,6 +238,7 @@ interface FeedHeaderProps {
   onOpenCreateWizard: () => void;
   pointsPerQuestion: number;
   instantRewardAmount: number;
+  prefersReducedMotion: boolean;
 }
 
 const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
@@ -264,13 +265,13 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
   onOpenCreateWizard,
   pointsPerQuestion,
   instantRewardAmount,
+  prefersReducedMotion,
 }) {
   return (
     <View>
-      {/* Gamification Row */}
       {!isStatsLoading ? (
         <Animated.View
-          entering={FadeIn.duration(300)}
+          entering={prefersReducedMotion ? undefined : FadeIn.duration(300)}
           style={styles.gamificationRow}
         >
           <StreakCounter
@@ -296,9 +297,11 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
         <GamificationSkeleton />
       )}
 
-      {/* Stats Row */}
       {!isStatsLoading ? (
-        <Animated.View entering={FadeIn.duration(300)} style={styles.statsRow}>
+        <Animated.View
+          entering={prefersReducedMotion ? undefined : FadeIn.duration(300)}
+          style={styles.statsRow}
+        >
           <StatCard
             icon={<Award size={18} color={colors.primary} strokeWidth={1.5} />}
             title="Answered"
@@ -464,8 +467,8 @@ export default function QuestionsScreen(): React.ReactElement {
   const { colors } = useStatusBar();
   const layout = useResponsiveLayout();
   const { isReady: authReady, isAuthenticated } = useAuth();
+  const prefersReducedMotion = useReducedMotion();
 
-  // Responsive padding — adapts to phone size class
   const horizontalPadding = useMemo(() => layout.select({
     phone: layout.isSmallPhone ? SPACING.md : SPACING.base,
     largePhone: SPACING.lg,
@@ -474,6 +477,7 @@ export default function QuestionsScreen(): React.ReactElement {
 
   // Refs
   const flatListRef = useRef<FlatList>(null);
+  const pendingScrollTaskRef = useRef<{ cancel: () => void } | null>(null);
   const scrollOffsets = useRef<Record<FeedTabId, number>>({
     "for-you": 0,
     latest: 0,
@@ -505,6 +509,7 @@ export default function QuestionsScreen(): React.ReactElement {
   const {
     data: infiniteData,
     isLoading: isFeedLoading,
+    isFetching: isFeedFetching,
     refetch: refetchFeed,
     isError: hasFeedError,
     error: feedError,
@@ -599,7 +604,29 @@ export default function QuestionsScreen(): React.ReactElement {
   const hasNoResults = isSearching && !isFeedLoading && allQuestions.length === 0;
   const displayQuestions = allQuestions;
 
-  // Build feed items with ad insertion
+  const searchSuggestions = useMemo(() => {
+    const trimmed = searchQuery.trim().toLowerCase();
+    if (!trimmed) return recentSearches.slice(0, 5);
+    const seen = new Set<string>();
+    const matches: string[] = [];
+    for (const q of allQuestions) {
+      if (matches.length >= 5) break;
+      const text = q.text?.trim();
+      if (text && text.toLowerCase().includes(trimmed) && !seen.has(text)) {
+        seen.add(text);
+        matches.push(text);
+      } else if (
+        q.category &&
+        q.category.toLowerCase().includes(trimmed) &&
+        !seen.has(q.category)
+      ) {
+        seen.add(q.category);
+        matches.push(q.category);
+      }
+    }
+    return matches;
+  }, [searchQuery, allQuestions, recentSearches]);
+
   const feedItems = useMemo((): FeedItem[] => {
     const items: FeedItem[] = [];
 
@@ -631,12 +658,20 @@ export default function QuestionsScreen(): React.ReactElement {
   }, [displayQuestions, feedAds, selectedTab]);
 
   // ========== EVENT HANDLERS ==========
-  // Pull-to-refresh: only essential data (ads use cache TTL)
+  useEffect(() => {
+    return () => {
+      pendingScrollTaskRef.current?.cancel();
+    };
+  }, []);
+
   const handleRefresh = useCallback(async () => {
     setRefreshing(true);
     triggerHaptic("light");
-    await Promise.all([refetchFeed(), refetchUserStats()]);
-    setRefreshing(false);
+    try {
+      await Promise.all([refetchFeed(), refetchUserStats()]);
+    } finally {
+      setRefreshing(false);
+    }
   }, [refetchFeed, refetchUserStats]);
 
   const handleTabChange = useCallback(
@@ -650,18 +685,23 @@ export default function QuestionsScreen(): React.ReactElement {
       }
       setSelectedTab(tabId as FeedTabId);
       triggerHaptic("light");
-      // Restore scroll position after RN completes the layout pass
-      InteractionManager.runAfterInteractions(() => {
+      const savedOffset = scrollOffsets.current[tabId as FeedTabId] || 0;
+      lastScrollY.current = savedOffset;
+      if (savedOffset <= 0) {
+        fabTranslateY.value = prefersReducedMotion ? 0 : withTiming(0, { duration: 150 });
+      }
+      pendingScrollTaskRef.current?.cancel();
+      pendingScrollTaskRef.current = InteractionManager.runAfterInteractions(() => {
+        pendingScrollTaskRef.current = null;
         flatListRef.current?.scrollToOffset({
-          offset: scrollOffsets.current[tabId as FeedTabId] || 0,
+          offset: savedOffset,
           animated: false,
         });
       });
     },
-    [setSelectedTab, authReady, isAuthenticated]
+    [setSelectedTab, authReady, isAuthenticated, fabTranslateY, prefersReducedMotion]
   );
 
-  // Infinite scroll — load next page when end is reached
   const handleEndReached = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
@@ -693,9 +733,7 @@ export default function QuestionsScreen(): React.ReactElement {
         router.push("/(auth)/login" as Href);
         return;
       }
-      triggerHaptic("light");
       if (isInstantReward) {
-        // Route to listing screen — feed Question.id != RewardQuestion.id
         router.push("/instant-reward-questions" as Href);
       } else {
         router.push(`/question-answer/${questionId}` as Href);
@@ -752,14 +790,20 @@ export default function QuestionsScreen(): React.ReactElement {
     [recordAdImpressionMutate]
   );
 
+  useEffect(() => {
+    const target = showCreateWizard ? 45 : 0;
+    fabRotation.value = prefersReducedMotion ? target : withTiming(target, { duration: 200 });
+  }, [showCreateWizard, prefersReducedMotion, fabRotation]);
+
   const handleFABPress = useCallback(() => {
     triggerHaptic("medium");
-    fabScale.value = withSpring(0.9, {}, () => {
-      fabScale.value = withSpring(1);
-    });
-    fabRotation.value = withTiming(fabRotation.value + 45, { duration: 200 });
+    if (!prefersReducedMotion) {
+      fabScale.value = withSpring(0.9, {}, () => {
+        fabScale.value = withSpring(1);
+      });
+    }
     setShowCreateWizard(true);
-  }, [fabScale, fabRotation]);
+  }, [fabScale, prefersReducedMotion]);
 
   const handleQuestionSubmit = useCallback(
     async (data: QuestionFormData) => {
@@ -789,10 +833,10 @@ export default function QuestionsScreen(): React.ReactElement {
     [createQuestion]
   );
 
-  const handleClearSearch = useCallback(
-    () => setSearchQuery(""),
-    [setSearchQuery]
-  );
+  const handleClearSearch = useCallback(() => {
+    setSearchQuery("");
+    setDebouncedSearch("");
+  }, [setSearchQuery]);
   const handleOpenCreateWizard = useCallback(
     () => setShowCreateWizard(true),
     []
@@ -847,14 +891,6 @@ export default function QuestionsScreen(): React.ReactElement {
   ]);
 
   // ========== RENDER FUNCTIONS ==========
-  // Stable ad identity keys — prevent header re-render when ad objects are
-  // referentially new but content-identical (TanStack Query refetches).
-  const bannerAdIds = useMemo(() => bannerAds?.map(a => a.id).join(',') ?? '', [bannerAds]);
-  const feedAdIds = useMemo(() => feedAds?.map(a => a.id).join(',') ?? '', [feedAds]);
-  const featuredAdIds = useMemo(() => featuredAds?.map(a => a.id).join(',') ?? '', [featuredAds]);
-  const leaderboardKey = leaderboard?.users?.[0]?.id ?? '';
-
-  // Header as element (not function) — avoids extra wrapper View from FlatList
   const headerElement = useMemo(
     () => (
       <FeedHeader
@@ -881,24 +917,19 @@ export default function QuestionsScreen(): React.ReactElement {
         onOpenCreateWizard={handleOpenCreateWizard}
         pointsPerQuestion={rewardConfig?.surveyCompletionPoints ?? 10}
         instantRewardAmount={rewardConfig?.defaultInstantRewardAmount ?? 500}
+        prefersReducedMotion={prefersReducedMotion}
       />
     ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- ad arrays tracked via stable ID keys
     [
       isStatsLoading,
       isFeedLoading,
-      userStats?.totalAnswered,
-      userStats?.questionsAnsweredToday,
-      userStats?.currentStreak,
-      userStats?.totalEarnings,
-      feedStats.totalQuestions,
-      feedStats.unansweredCount,
-      feedStats.rewardsCount,
+      userStats,
+      feedStats,
       selectedTab,
-      leaderboardKey,
-      bannerAdIds,
-      feedAdIds,
-      featuredAdIds,
+      leaderboard,
+      bannerAds,
+      feedAds,
+      featuredAds,
       isSearching,
       searchQuery,
       allQuestions.length,
@@ -910,11 +941,10 @@ export default function QuestionsScreen(): React.ReactElement {
       handleAdImpression,
       handleClearSearch,
       handleOpenCreateWizard,
-      colors.background,
-      colors.text,
-      colors.primary,
+      colors,
       rewardConfig?.surveyCompletionPoints,
       rewardConfig?.defaultInstantRewardAmount,
+      prefersReducedMotion,
     ]
   );
 
@@ -1029,9 +1059,8 @@ export default function QuestionsScreen(): React.ReactElement {
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
-      {/* Header */}
       <Animated.View
-        entering={FadeIn.duration(300)}
+        entering={prefersReducedMotion ? undefined : FadeIn.duration(300)}
         style={[
           styles.header,
           {
@@ -1105,8 +1134,7 @@ export default function QuestionsScreen(): React.ReactElement {
           // Scroll tracking — FAB auto-hide + per-tab position
           onScroll={handleScroll}
           scrollEventThrottle={200}
-          // Performance optimizations
-          removeClippedSubviews={true}
+          removeClippedSubviews={Platform.OS === "ios"}
           maxToRenderPerBatch={3}
           windowSize={5}
           initialNumToRender={3}
@@ -1123,7 +1151,7 @@ export default function QuestionsScreen(): React.ReactElement {
       <Animated.View
         style={[
           styles.fabWrapper,
-          { bottom: insets.bottom + SPACING.lg },
+          { bottom: layout.isTablet ? insets.bottom + SPACING.lg : SPACING.md + 4 },
           fabScrollStyle,
         ]}
       >
@@ -1172,7 +1200,8 @@ export default function QuestionsScreen(): React.ReactElement {
         recentSearches={recentSearches}
         onRemoveFromHistory={removeFromHistory}
         onClearHistory={clearHistory}
-        suggestions={[]}
+        suggestions={searchSuggestions}
+        resultsCount={debouncedSearch.length > 0 && !isFeedLoading && !isFeedFetching ? allQuestions.length : null}
         placeholder="Search questions..."
         searchContext="Questions"
         trendingSearches={["How to earn", "Rewards", "Survey tips", "Cash out"]}

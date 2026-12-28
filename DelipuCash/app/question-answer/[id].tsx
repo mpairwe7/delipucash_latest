@@ -56,6 +56,7 @@ import {
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
+  ActivityIndicator,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -242,6 +243,7 @@ export default function QuestionAnswerScreen(): React.ReactElement {
   const {
     data: question,
     isLoading,
+    isPlaceholderData,
     error,
     isFetching,
     refetch,
@@ -273,8 +275,8 @@ export default function QuestionAnswerScreen(): React.ReactElement {
   );
   const keyExtractor = useCallback((item: (typeof responses)[number]) => item.id, []);
 
-  // ── Effects ──
   useEffect(() => {
+    setRewardEarned(0);
     if (questionId) setActiveQuestion(questionId);
   }, [questionId, setActiveQuestion]);
 
@@ -422,9 +424,153 @@ export default function QuestionAnswerScreen(): React.ReactElement {
   const onRefresh = useCallback(async () => {
     triggerHaptic('light');
     setRefreshing(true);
-    await refetch();
-    setRefreshing(false);
+    try {
+      await refetch();
+    } finally {
+      setRefreshing(false);
+    }
   }, [refetch]);
+
+  const listHeaderElement = useMemo(() => {
+    if (!question) return null;
+    return (
+      <>
+        {wasSubmitted && (
+          <SubmittedBanner colors={colors} rewardEarned={rewardEarned} />
+        )}
+
+        <View
+          style={[
+            styles.hero,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+        >
+          <View style={styles.heroHeader}>
+            <View
+              style={[
+                styles.badge,
+                { backgroundColor: withAlpha(colors.primary, 0.12) },
+              ]}
+            >
+              <HelpCircle
+                size={ICON_SIZE.sm}
+                color={colors.primary}
+                strokeWidth={1.5}
+              />
+              <Text style={[styles.badgeText, { color: colors.primary }]}>
+                {question.category || "Question"}
+              </Text>
+            </View>
+            <Text style={[styles.heroMeta, { color: colors.textMuted }]}>
+              {formatDate(question.createdAt)}
+            </Text>
+          </View>
+          <Text style={[styles.questionText, { color: colors.text }]}>
+            {question.text}
+          </Text>
+          <View style={styles.heroStats}>
+            <View
+              style={[styles.statCard, { backgroundColor: colors.secondary }]}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING.xs }}>
+                <Users size={ICON_SIZE.sm} color={colors.textMuted} strokeWidth={1.5} />
+                <Text style={[styles.statLabel, { color: colors.textMuted }]}>
+                  Answers
+                </Text>
+              </View>
+              <Text style={[styles.statValue, { color: colors.text }]}>
+                {responseCount}
+              </Text>
+            </View>
+            <View
+              style={[styles.statCard, { backgroundColor: colors.secondary }]}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING.xs }}>
+                <Clock size={ICON_SIZE.sm} color={colors.textMuted} strokeWidth={1.5} />
+                <Text style={[styles.statLabel, { color: colors.textMuted }]}>
+                  Posted
+                </Text>
+              </View>
+              <Text style={[styles.statValue, { color: colors.text }]}>
+                {formatDate(question.createdAt)}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <View style={styles.responsesHeader}>
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>
+            Responses
+          </Text>
+          <Text style={[styles.sectionMeta, { color: colors.textMuted }]}>
+            {responseCount} total
+          </Text>
+        </View>
+      </>
+    );
+  }, [wasSubmitted, colors, rewardEarned, question, responseCount]);
+
+  const listFooterElement = useMemo(
+    () => (
+      <>
+        {wasSubmitted && shouldShowPostAnswerAd && (
+          <PostQuestionAdSlot
+            ad={postAnswerAd}
+            onImpression={trackPostAnswerImpression}
+          />
+        )}
+
+        <Pressable
+          style={[styles.discussionButton, { borderColor: colors.border, marginBottom: SPACING.md }]}
+          onPress={handleDiscussion}
+          accessibilityRole="button"
+          accessibilityLabel="Open discussion"
+          accessibilityHint="View the full discussion thread"
+          hitSlop={4}
+        >
+          <MessageSquare
+            size={ICON_SIZE.sm}
+            color={colors.text}
+            strokeWidth={1.5}
+          />
+          <Text style={[styles.discussionText, { color: colors.text }]}>
+            View full discussion ({responseCount})
+          </Text>
+        </Pressable>
+      </>
+    ),
+    [
+      wasSubmitted,
+      shouldShowPostAnswerAd,
+      postAnswerAd,
+      trackPostAnswerImpression,
+      colors.border,
+      colors.text,
+      handleDiscussion,
+      responseCount,
+    ]
+  );
+
+  const listEmptyElement = useMemo(() => {
+    if (isPlaceholderData && (question?.totalAnswers ?? 0) > 0) {
+      return (
+        <View style={styles.emptyResponseState}>
+          <ActivityIndicator size="small" color={colors.primary} />
+          <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+            Loading answers…
+          </Text>
+        </View>
+      );
+    }
+    return (
+      <View style={styles.emptyResponseState}>
+        <MessageSquare size={ICON_SIZE.lg} color={colors.textMuted} strokeWidth={1} />
+        <Text style={[styles.emptyText, { color: colors.textMuted }]}>
+          No answers yet. Be the first to share your knowledge!
+        </Text>
+      </View>
+    );
+  }, [isPlaceholderData, question?.totalAnswers, colors.primary, colors.textMuted]);
 
   // ── Auth loading / redirect ──
   if (userLoading) {
@@ -580,7 +726,7 @@ export default function QuestionAnswerScreen(): React.ReactElement {
         }}
         accessibilityRole="list"
         accessibilityLabel={`${responseCount} responses`}
-        removeClippedSubviews
+        removeClippedSubviews={Platform.OS === "ios"}
         maxToRenderPerBatch={8}
         windowSize={5}
         initialNumToRender={6}
@@ -592,122 +738,9 @@ export default function QuestionAnswerScreen(): React.ReactElement {
             colors={[colors.primary]}
           />
         }
-        ListEmptyComponent={
-          <View style={styles.emptyResponseState}>
-            <MessageSquare size={ICON_SIZE.lg} color={colors.textMuted} strokeWidth={1} />
-            <Text style={[styles.emptyText, { color: colors.textMuted }]}>
-              No answers yet. Be the first to share your knowledge!
-            </Text>
-          </View>
-        }
-        ListHeaderComponent={
-          <>
-        {/* Submission confirmation banner */}
-        {wasSubmitted && (
-          <SubmittedBanner colors={colors} rewardEarned={rewardEarned} />
-        )}
-
-        {/* Hero card */}
-        <View
-          style={[
-            styles.hero,
-            { backgroundColor: colors.card, borderColor: colors.border },
-          ]}
-        >
-          <View style={styles.heroHeader}>
-            <View
-              style={[
-                styles.badge,
-                { backgroundColor: withAlpha(colors.primary, 0.12) },
-              ]}
-            >
-              <HelpCircle
-                size={ICON_SIZE.sm}
-                color={colors.primary}
-                strokeWidth={1.5}
-              />
-              <Text style={[styles.badgeText, { color: colors.primary }]}>
-                {question.category || "Question"}
-              </Text>
-            </View>
-            <Text style={[styles.heroMeta, { color: colors.textMuted }]}>
-              {formatDate(question.createdAt)}
-            </Text>
-          </View>
-          <Text style={[styles.questionText, { color: colors.text }]}>
-            {question.text}
-          </Text>
-          <View style={styles.heroStats}>
-            <View
-              style={[styles.statCard, { backgroundColor: colors.secondary }]}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING.xs }}>
-                <Users size={ICON_SIZE.sm} color={colors.textMuted} strokeWidth={1.5} />
-                <Text style={[styles.statLabel, { color: colors.textMuted }]}>
-                  Answers
-                </Text>
-              </View>
-              <Text style={[styles.statValue, { color: colors.text }]}>
-                {responseCount}
-              </Text>
-            </View>
-            <View
-              style={[styles.statCard, { backgroundColor: colors.secondary }]}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", gap: SPACING.xs }}>
-                <Clock size={ICON_SIZE.sm} color={colors.textMuted} strokeWidth={1.5} />
-                <Text style={[styles.statLabel, { color: colors.textMuted }]}>
-                  Posted
-                </Text>
-              </View>
-              <Text style={[styles.statValue, { color: colors.text }]}>
-                {formatDate(question.createdAt)}
-              </Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Responses section header */}
-        <View style={styles.responsesHeader}>
-          <Text style={[styles.sectionTitle, { color: colors.text }]}>
-            Responses
-          </Text>
-          <Text style={[styles.sectionMeta, { color: colors.textMuted }]}>
-            {responseCount} total
-          </Text>
-        </View>
-          </>
-        }
-        ListFooterComponent={
-          <>
-        {/* Post-Submission Ad — shown after user submits their answer */}
-        {wasSubmitted && shouldShowPostAnswerAd && (
-          <PostQuestionAdSlot
-            ad={postAnswerAd}
-            onImpression={trackPostAnswerImpression}
-          />
-        )}
-
-        {/* View full discussion link */}
-        <Pressable
-          style={[styles.discussionButton, { borderColor: colors.border, marginBottom: SPACING.md }]}
-          onPress={handleDiscussion}
-          accessibilityRole="button"
-          accessibilityLabel="Open discussion"
-          accessibilityHint="View the full discussion thread"
-          hitSlop={4}
-        >
-          <MessageSquare
-            size={ICON_SIZE.sm}
-            color={colors.text}
-            strokeWidth={1.5}
-          />
-          <Text style={[styles.discussionText, { color: colors.text }]}>
-            View full discussion ({responseCount})
-          </Text>
-        </Pressable>
-          </>
-        }
+        ListEmptyComponent={listEmptyElement}
+        ListHeaderComponent={listHeaderElement}
+        ListFooterComponent={listFooterElement}
       />
 
       {/* ── Bottom Input Bar ────────────────────────────────────────── */}

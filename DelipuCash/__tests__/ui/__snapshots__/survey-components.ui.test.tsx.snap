@@ -14,7 +14,6 @@ exports[`SurveyCard snapshots ended (completed) variant 1`] = `
 >
   <View
     entering={BaseAnimationMock {}}
-    layout={BaseAnimationMock {}}
   >
     <View
       accessibilityActions={
@@ -619,7 +618,6 @@ exports[`SurveyCard snapshots running variant 1`] = `
 >
   <View
     entering={BaseAnimationMock {}}
-    layout={BaseAnimationMock {}}
   >
     <View
       accessibilityActions={

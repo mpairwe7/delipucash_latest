@@ -36,9 +36,7 @@ import { useUnreadNotificationCount } from "@/services/notificationHooks";
 import { useSurveyCreatorAccess } from "@/services/purchasesHooks";
 import { InlinePremiumSection, type InlinePremiumSectionRef } from "@/components/payment";
 import {
-  useAdsForPlacement,
-  useBannerAds,
-  useFeaturedAds,
+  useScreenAds,
   useRecordAdClick,
   useRecordAdImpression,
 } from "@/services/adHooksRefactored";
@@ -48,6 +46,7 @@ import {
   BetweenContentAd,
   InFeedAd,
 } from "@/components/ads";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { useAuth, useAuthModal } from "@/utils/auth";
 import { useSearch } from "@/hooks/useSearch";
 import { Survey, Ad, UserRole } from "@/types";
@@ -76,12 +75,14 @@ import {
   Sparkles,
   X,
 } from "lucide-react-native";
-import React, { useCallback, useMemo, useState, useRef, memo } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useRef, memo } from "react";
 import {
   Alert,
   FlatList,
+  InteractionManager,
   NativeSyntheticEvent,
   NativeScrollEvent,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -100,40 +101,35 @@ import { useResponsiveLayout, FONT_SCALE } from "@/hooks/useResponsiveLayout";
 // MEMOIZED COMPONENTS
 // ============================================================================
 
-/**
- * MemoizedSurveyItem — Optimized survey card wrapper
- * Prevents re-renders when unrelated list items change
- */
 interface MemoizedSurveyItemProps {
   survey: Survey;
-  onPress: () => void;
+  onPressById: (id: string) => void;
   isOwner: boolean;
-  onViewResponses: () => void;
+  onViewResponsesById: (id: string) => void;
   variant?: 'compact' | undefined;
+  index: number;
   isTablet: boolean;
 }
 
 const MemoizedSurveyItem = memo(({
   survey,
-  onPress,
+  onPressById,
   isOwner,
-  onViewResponses,
+  onViewResponsesById,
   variant,
+  index,
   isTablet,
 }: MemoizedSurveyItemProps) => (
   <View
     style={[styles.surveyCardWrapper, isTablet && styles.surveyCardWrapperTablet]}
-    accessible
-    accessibilityRole="button"
-    accessibilityLabel={`Survey: ${survey.title}. ${survey.description || ''}`}
-    accessibilityHint="Double tap to open this survey"
   >
     <SurveyCard
       survey={survey}
-      onPress={onPress}
+      onPressById={onPressById}
       isOwner={isOwner}
-      onViewResponses={onViewResponses}
+      onViewResponsesById={onViewResponsesById}
       variant={variant}
+      index={index}
     />
   </View>
 ));
@@ -202,14 +198,13 @@ interface Tab {
 }
 
 interface ListItem {
-  type: 'survey' | 'ad' | 'banner-ad' | 'featured-ad' | 'in-feed-ad' | 'header' | 'empty' | 'skeleton' | 'discover-section' | 'ad-divider';
+  type: 'survey' | 'ad' | 'banner-ad' | 'featured-ad' | 'in-feed-ad' | 'header' | 'empty' | 'error' | 'skeleton' | 'discover-section' | 'ad-divider';
   data?: Survey | Ad;
   title?: string;
   key: string;
   adVariant?: 'native' | 'banner' | 'featured' | 'in-feed' | 'compact';
-  /** Position index for staggered animation */
   adIndex?: number;
-  /** Whether this ad is dismissible */
+  surveyIndex?: number;
   dismissible?: boolean;
 }
 
@@ -249,8 +244,15 @@ export default function SurveysScreen(): React.ReactElement {
 
   const flatListRef = useRef<FlatList>(null);
   const premiumSectionRef = useRef<InlinePremiumSectionRef>(null);
+  const pendingScrollTaskRef = useRef<{ cancel: () => void } | null>(null);
+  const scrollOffsets = useRef<Record<TabKey, number>>({
+    'my-surveys': 0,
+    discover: 0,
+    running: 0,
+    upcoming: 0,
+    completed: 0,
+  });
 
-  // FAB auto-hide on scroll (matches question screen pattern)
   const fabTranslateY = useSharedValue(0);
   const lastScrollY = useRef(0);
 
@@ -266,18 +268,33 @@ export default function SurveysScreen(): React.ReactElement {
     return auth?.user?.role === UserRole.ADMIN || auth?.user?.role === UserRole.MODERATOR;
   }, [auth?.user?.role]);
 
-  // Data queries - use runningSurveys filtered by user as mySurveys
-  const { data: runningSurveys = [], isLoading: loadingRunning, refetch: refetchRunning } = useRunningSurveys();
-  const { data: upcomingSurveys = [], isLoading: loadingUpcoming, refetch: refetchUpcoming } = useUpcomingSurveys();
-  const { data: completedSurveys = [], isLoading: loadingCompleted, refetch: refetchCompleted } = useCompletedSurveys();
-  const { data: unreadCount } = useUnreadNotificationCount();
-  
-  // Filter for user's created surveys across all statuses
+  const {
+    data: runningSurveys = [],
+    isLoading: loadingRunning,
+    isError: isErrorRunning,
+    error: errorRunning,
+    refetch: refetchRunning,
+  } = useRunningSurveys();
+  const {
+    data: upcomingSurveys = [],
+    isLoading: loadingUpcoming,
+    isError: isErrorUpcoming,
+    error: errorUpcoming,
+    refetch: refetchUpcoming,
+  } = useUpcomingSurveys();
+  const {
+    data: completedSurveys = [],
+    isLoading: loadingCompleted,
+    isError: isErrorCompleted,
+    error: errorCompleted,
+    refetch: refetchCompleted,
+  } = useCompletedSurveys();
+  const { data: unreadCount } = useUnreadNotificationCount(isAuthenticated ?? undefined);
+
   const mySurveys = useMemo(() => {
     if (!auth?.user?.id) return [];
     const uid = auth.user.id;
     const all = [...runningSurveys, ...upcomingSurveys, ...completedSurveys];
-    // Deduplicate by ID (a survey may appear in multiple lists)
     const seen = new Set<string>();
     return all.filter((s: Survey) => {
       if (s.userId !== uid || seen.has(s.id)) return false;
@@ -286,14 +303,50 @@ export default function SurveysScreen(): React.ReactElement {
     });
   }, [runningSurveys, upcomingSurveys, completedSurveys, auth?.user?.id]);
   const loadingMy = loadingRunning || loadingUpcoming || loadingCompleted;
+  const isErrorMy = isErrorRunning && isErrorUpcoming && isErrorCompleted;
 
-  // Ad hooks - gated by premium status (premium users see no ads)
+  const isLoading = useMemo(() => {
+    switch (activeTab) {
+      case 'my-surveys': return loadingMy;
+      case 'discover':
+      case 'running': return loadingRunning;
+      case 'upcoming': return loadingUpcoming;
+      case 'completed': return loadingCompleted;
+      default: return false;
+    }
+  }, [activeTab, loadingMy, loadingRunning, loadingUpcoming, loadingCompleted]);
+
+  const activeError = useMemo(() => {
+    switch (activeTab) {
+      case 'my-surveys':
+        return isErrorMy ? (errorRunning || errorUpcoming || errorCompleted) : null;
+      case 'discover':
+      case 'running':
+        return isErrorRunning ? errorRunning : null;
+      case 'upcoming':
+        return isErrorUpcoming ? errorUpcoming : null;
+      case 'completed':
+        return isErrorCompleted ? errorCompleted : null;
+      default:
+        return null;
+    }
+  }, [activeTab, isErrorMy, isErrorRunning, isErrorUpcoming, isErrorCompleted, errorRunning, errorUpcoming, errorCompleted]);
+
+  const isTabError = Boolean(activeError);
+  const tabErrorMessage = activeError instanceof Error ? activeError.message : undefined;
+
   const { shouldShowAds } = useShouldShowAds();
-  const { data: surveyAds = [], refetch: refetchSurveyAds } = useAdsForPlacement('survey', 8, { enabled: shouldShowAds });
-  const { data: bannerAds = [], refetch: refetchBannerAds } = useBannerAds(4, { enabled: shouldShowAds });
-  const { data: featuredAds = [], refetch: refetchFeaturedAds } = useFeaturedAds(3, { enabled: shouldShowAds });
-  const recordAdClick = useRecordAdClick();
-  const recordAdImpression = useRecordAdImpression();
+  const { data: screenAds } = useScreenAds('survey', {
+    feedLimit: 8,
+    bannerLimit: 4,
+    featuredLimit: 3,
+    enabled: shouldShowAds && !isLoading,
+  });
+  const surveyAds = useMemo(() => screenAds?.feedAds ?? [], [screenAds?.feedAds]);
+  const bannerAds = useMemo(() => screenAds?.bannerAds ?? [], [screenAds?.bannerAds]);
+  const featuredAds = useMemo(() => screenAds?.featuredAds ?? [], [screenAds?.featuredAds]);
+  const recordAdClickMutate = useRecordAdClick().mutate;
+  const recordAdImpressionMutate = useRecordAdImpression().mutate;
 
   const prefersReducedMotion = useReducedMotion();
 
@@ -382,18 +435,6 @@ export default function SurveysScreen(): React.ReactElement {
     },
   ], [mySurveys.length, runningSurveys.length, upcomingSurveys.length, completedSurveys.length]);
 
-  // Current loading state
-  const isLoading = useMemo(() => {
-    switch (activeTab) {
-      case 'my-surveys': return loadingMy;
-      case 'running': return loadingRunning;
-      case 'upcoming': return loadingUpcoming;
-      case 'completed': return loadingCompleted;
-      default: return false;
-    }
-  }, [activeTab, loadingMy, loadingRunning, loadingUpcoming, loadingCompleted]);
-
-  // Current surveys based on tab
   const currentSurveys = useMemo(() => {
     let surveys: Survey[] = [];
     
@@ -444,7 +485,7 @@ export default function SurveysScreen(): React.ReactElement {
     }
 
     if (currentSurveys.length === 0) {
-      items.push({ type: 'empty', key: 'empty' });
+      items.push(isTabError ? { type: 'error', key: 'error' } : { type: 'empty', key: 'empty' });
       return items;
     }
 
@@ -475,9 +516,9 @@ export default function SurveysScreen(): React.ReactElement {
         type: 'survey',
         data: survey,
         key: `survey-${survey.id}`,
+        surveyIndex: index,
       });
 
-      // Insert ad after every AD_INTERVAL (2) surveys
       if ((index + 1) % AD_INTERVAL === 0 && adIndex < adPool.length) {
         const adEntry = adPool[adIndex];
         const adKey = `${adEntry.type}-${adEntry.ad.id}-${index}`;
@@ -521,14 +562,33 @@ export default function SurveysScreen(): React.ReactElement {
     }
 
     return items;
-  }, [currentSurveys, isLoading, surveyAds, bannerAds, featuredAds, dismissedAdKeys]);
+  }, [currentSurveys, isLoading, isTabError, surveyAds, bannerAds, featuredAds, dismissedAdKeys]);
+
+  useEffect(() => {
+    return () => {
+      pendingScrollTaskRef.current?.cancel();
+    };
+  }, []);
 
   const handleTabChange = useCallback((key: TabKey) => {
     if (!prefersReducedMotion) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
     setActiveTab(key);
-  }, [setActiveTab, prefersReducedMotion]);
+    const savedOffset = scrollOffsets.current[key] || 0;
+    lastScrollY.current = savedOffset;
+    if (savedOffset <= 0) {
+      fabTranslateY.value = prefersReducedMotion ? 0 : withTiming(0, { duration: 150 });
+    }
+    pendingScrollTaskRef.current?.cancel();
+    pendingScrollTaskRef.current = InteractionManager.runAfterInteractions(() => {
+      pendingScrollTaskRef.current = null;
+      flatListRef.current?.scrollToOffset({
+        offset: savedOffset,
+        animated: false,
+      });
+    });
+  }, [setActiveTab, prefersReducedMotion, fabTranslateY]);
 
   // Handle search
   const handleSearchSubmit = useCallback((query: string) => {
@@ -539,22 +599,20 @@ export default function SurveysScreen(): React.ReactElement {
     }
   }, [submitSearch]);
 
-  // Refresh handler
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
-    await Promise.all([
-      refetchRunning(),
-      refetchUpcoming(),
-      refetchCompleted(),
-      refetchSubscription(),
-      refetchSurveyAds(),
-      refetchBannerAds(),
-      refetchFeaturedAds(),
-    ]);
-    setRefreshing(false);
-  }, [refetchRunning, refetchUpcoming, refetchCompleted, refetchSubscription, refetchSurveyAds, refetchBannerAds, refetchFeaturedAds]);
+    try {
+      await Promise.all([
+        refetchRunning(),
+        refetchUpcoming(),
+        refetchCompleted(),
+        refetchSubscription(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refetchRunning, refetchUpcoming, refetchCompleted, refetchSubscription]);
 
-  // Scroll handler — FAB auto-hide: hide on scroll down, show on scroll up
   const handleScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const currentY = e.nativeEvent.contentOffset.y;
@@ -567,53 +625,35 @@ export default function SurveysScreen(): React.ReactElement {
       }
 
       lastScrollY.current = currentY;
+      scrollOffsets.current[activeTab] = currentY;
     },
-    [fabTranslateY]
+    [fabTranslateY, activeTab]
   );
 
-  // Ad handlers
   const handleAdClick = useCallback((ad: Ad) => {
-    recordAdClick.mutate({ adId: ad.id, placement: 'survey' });
-  }, [recordAdClick]);
+    recordAdClickMutate({ adId: ad.id, placement: 'survey' });
+  }, [recordAdClickMutate]);
 
   const handleAdImpression = useCallback((ad: Ad) => {
-    recordAdImpression.mutate({
+    recordAdImpressionMutate({
       adId: ad.id,
       placement: 'survey',
       duration: 0,
       wasVisible: true,
       viewportPercentage: 100,
     });
-  }, [recordAdImpression]);
+  }, [recordAdImpressionMutate]);
 
-  // Navigation handlers
   const prefetchSurvey = usePrefetchSurvey();
-  const handleSurveyPress = useCallback((id: string) => {
-    // Warm the detail cache while the navigation animates (loader pattern)
+  const handleSurveyPressById = useCallback((id: string) => {
     prefetchSurvey(id);
     router.push(`/survey/${id}`);
   }, [prefetchSurvey]);
 
-  // Ref-based handlers to avoid inline closures in renderItem
-  const surveyPressHandlersRef = useRef<Map<string, () => void>>(new Map());
-  const getSurveyPressHandler = useCallback((surveyId: string) => {
-    if (!surveyPressHandlersRef.current.has(surveyId)) {
-      surveyPressHandlersRef.current.set(surveyId, () => handleSurveyPress(surveyId));
-    }
-    return surveyPressHandlersRef.current.get(surveyId)!;
-  }, [handleSurveyPress]);
-
-  const viewResponsesHandlersRef = useRef<Map<string, () => void>>(new Map());
-  const getViewResponsesHandler = useCallback((surveyId: string) => {
-    if (!viewResponsesHandlersRef.current.has(surveyId)) {
-      viewResponsesHandlersRef.current.set(surveyId, () =>
-        router.push(`/survey-responses/${surveyId}` as Href)
-      );
-    }
-    return viewResponsesHandlersRef.current.get(surveyId)!;
+  const handleViewResponsesById = useCallback((surveyId: string) => {
+    router.push(`/survey-responses/${surveyId}` as Href);
   }, []);
 
-  // Creation flow handlers
   const handleCreationMode = useCallback((mode: CreationMode) => {
     if (!isAuthenticated) {
       Alert.alert(
@@ -701,10 +741,11 @@ export default function SurveysScreen(): React.ReactElement {
         return (
           <MemoizedSurveyItem
             survey={survey}
-            onPress={getSurveyPressHandler(survey.id)}
+            onPressById={handleSurveyPressById}
             isOwner={isOwner}
-            onViewResponses={getViewResponsesHandler(survey.id)}
+            onViewResponsesById={handleViewResponsesById}
             variant={cardViewStyle === 'compact' ? 'compact' : undefined}
+            index={item.surveyIndex ?? 0}
             isTablet={isTablet}
           />
         );
@@ -715,17 +756,11 @@ export default function SurveysScreen(): React.ReactElement {
       case 'ad':
         const ad = item.data as Ad;
         return (
-          <View
-            style={styles.adCardWrapper}
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={`Sponsored: ${ad.title || 'Advertisement'}. ${ad.description || ''}`}
-            accessibilityHint="Double tap to learn more about this advertisement"
-          >
+          <View style={styles.adCardWrapper}>
             {renderDismissButton(item.key)}
             <BetweenContentAd
               ad={ad}
-              onAdClick={() => handleAdClick(ad)}
+              onAdClick={handleAdClick}
               variant="native"
               style={styles.betweenContentAd}
             />
@@ -735,19 +770,13 @@ export default function SurveysScreen(): React.ReactElement {
       case 'banner-ad':
         const bannerAd = item.data as Ad;
         return (
-          <View
-            style={styles.adCardWrapper}
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={`Sponsored banner: ${bannerAd.title || 'Advertisement'}`}
-            accessibilityHint="Double tap to learn more"
-          >
+          <View style={styles.adCardWrapper}>
             {renderDismissButton(item.key)}
             <AdPlacementWrapper
               ad={bannerAd}
               placement="banner-bottom"
-              onAdClick={() => handleAdClick(bannerAd)}
-              onImpression={() => handleAdImpression(bannerAd)}
+              onAdClick={handleAdClick}
+              onImpression={handleAdImpression}
               trackViewability
               style={styles.bannerAdPlacement}
             />
@@ -757,19 +786,13 @@ export default function SurveysScreen(): React.ReactElement {
       case 'featured-ad':
         const featuredAd = item.data as Ad;
         return (
-          <View
-            style={styles.adCardWrapper}
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={`Featured sponsor: ${featuredAd.title || 'Premium advertisement'}`}
-            accessibilityHint="Double tap to learn more about this featured sponsor"
-          >
+          <View style={styles.adCardWrapper}>
             {renderDismissButton(item.key)}
             <AdPlacementWrapper
               ad={featuredAd}
               placement="between-content"
-              onAdClick={() => handleAdClick(featuredAd)}
-              onImpression={() => handleAdImpression(featuredAd)}
+              onAdClick={handleAdClick}
+              onImpression={handleAdImpression}
               trackViewability
               style={styles.featuredAdPlacement}
             />
@@ -779,22 +802,53 @@ export default function SurveysScreen(): React.ReactElement {
       case 'in-feed-ad':
         const inFeedAd = item.data as Ad;
         return (
-          <View
-            style={styles.adCardWrapper}
-            accessible
-            accessibilityRole="button"
-            accessibilityLabel={`Sponsored content: ${inFeedAd.title || 'Advertisement'}`}
-            accessibilityHint="Double tap to learn more"
-          >
+          <View style={styles.adCardWrapper}>
             {renderDismissButton(item.key)}
             <InFeedAd
               ad={inFeedAd}
               index={item.adIndex ?? 0}
-              onAdClick={() => handleAdClick(inFeedAd)}
-              onImpression={() => handleAdImpression(inFeedAd)}
+              onAdClick={handleAdClick}
+              onImpression={handleAdImpression}
               trackViewability
               style={styles.inFeedAd}
             />
+          </View>
+        );
+
+      case 'error':
+        return (
+          <View
+            style={[styles.emptyCard, { backgroundColor: colors.card, borderColor: colors.border }]}
+            accessibilityRole="alert"
+          >
+            <View style={styles.emptySummary}>
+              <FileText size={48} color={colors.error} strokeWidth={1.5} accessible={false} />
+              <Text
+                style={[styles.emptyTitle, { color: colors.text }]}
+                maxFontSizeMultiplier={FONT_SCALE.heading}
+              >
+                Unable to load surveys
+              </Text>
+              <Text
+                style={[styles.emptySubtitle, { color: colors.textMuted }]}
+                maxFontSizeMultiplier={FONT_SCALE.body}
+              >
+                {tabErrorMessage || 'Check your connection and try again.'}
+              </Text>
+            </View>
+            <Pressable
+              onPress={onRefresh}
+              style={[styles.emptyCta, styles.emptyCtaStandalone, { backgroundColor: colors.primary }]}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading surveys"
+            >
+              <Text
+                style={[styles.emptyCtaText, { color: colors.primaryText }]}
+                maxFontSizeMultiplier={FONT_SCALE.button}
+              >
+                Retry
+              </Text>
+            </Pressable>
           </View>
         );
 
@@ -889,9 +943,11 @@ export default function SurveysScreen(): React.ReactElement {
     handleAdClick,
     handleAdImpression,
     handleCreationMode,
-    getSurveyPressHandler,
-    getViewResponsesHandler,
+    handleSurveyPressById,
+    handleViewResponsesById,
     handleDismissAd,
+    onRefresh,
+    tabErrorMessage,
     isTablet,
     cardViewStyle,
   ]);
@@ -1137,53 +1193,52 @@ export default function SurveysScreen(): React.ReactElement {
         </View>
       </View>
 
-      <FlatList
-        ref={flatListRef}
-        data={listData}
-        renderItem={renderItem}
-        keyExtractor={keyExtractor}
-        ListHeaderComponent={ListHeader}
-        ItemSeparatorComponent={MemoizedItemSeparator}
-        accessibilityRole="list"
-        contentContainerStyle={[
-          styles.listContent,
-          {
-            paddingTop: SPACING.sm,
-            paddingHorizontal: horizontalPadding,
-            paddingBottom: insets.bottom + 80, // Space for FAB (matches question screen)
-            maxWidth: layout.contentMaxWidth,
-            alignSelf: 'center' as const,
-            width: '100%',
-          },
-        ]}
-        showsVerticalScrollIndicator={false}
-        onScroll={handleScroll}
-        scrollEventThrottle={200}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={colors.primary}
-          />
-        }
-        // Performance optimizations (matches question screen proven values)
-        removeClippedSubviews={true}
-        maxToRenderPerBatch={3}
-        updateCellsBatchingPeriod={300}
-        windowSize={5}
-        initialNumToRender={8}
-        // Grid layout for tablet — uses reactive gridColumns from useResponsiveLayout
-        numColumns={isTablet && cardViewStyle === 'grid' ? layout.gridColumns : 1}
-        key={isTablet && cardViewStyle === 'grid' ? `grid-${layout.gridColumns}` : 'list'} // Force re-render on layout/rotation change
-        columnWrapperStyle={isTablet && cardViewStyle === 'grid' ? styles.gridRow : undefined}
-      />
+      <ErrorBoundary screenName="Surveys Feed">
+        <FlatList
+          ref={flatListRef}
+          data={listData}
+          renderItem={renderItem}
+          keyExtractor={keyExtractor}
+          ListHeaderComponent={ListHeader}
+          ItemSeparatorComponent={MemoizedItemSeparator}
+          accessibilityRole="list"
+          contentContainerStyle={[
+            styles.listContent,
+            {
+              paddingTop: SPACING.sm,
+              paddingHorizontal: horizontalPadding,
+              paddingBottom: insets.bottom + 80,
+              maxWidth: layout.contentMaxWidth,
+              alignSelf: 'center' as const,
+              width: '100%',
+            },
+          ]}
+          showsVerticalScrollIndicator={false}
+          onScroll={handleScroll}
+          scrollEventThrottle={200}
+          refreshControl={
+            <RefreshControl
+              refreshing={refreshing}
+              onRefresh={onRefresh}
+              tintColor={colors.primary}
+            />
+          }
+          removeClippedSubviews={Platform.OS === 'ios'}
+          maxToRenderPerBatch={3}
+          updateCellsBatchingPeriod={300}
+          windowSize={5}
+          initialNumToRender={8}
+          numColumns={isTablet && cardViewStyle === 'grid' ? layout.gridColumns : 1}
+          key={isTablet && cardViewStyle === 'grid' ? `grid-${layout.gridColumns}` : 'list'}
+          columnWrapperStyle={isTablet && cardViewStyle === 'grid' ? styles.gridRow : undefined}
+        />
+      </ErrorBoundary>
 
-      {/* FAB — auto-hides on scroll, safe-area-aware position (matches question screen) */}
       <SurveyCreationFAB
         onSelect={handleCreationMode}
         onPrimaryPress={handleQuickCreate}
         disabled={loadingSubscription}
-        bottomOffset={insets.bottom + SPACING.lg}
+        bottomOffset={isTablet ? insets.bottom + SPACING.lg : SPACING.md + 4}
         translateY={fabTranslateY}
       />
 

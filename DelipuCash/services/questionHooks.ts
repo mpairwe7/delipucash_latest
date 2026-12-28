@@ -295,18 +295,24 @@ function sortQuestionsByTab(questions: FeedQuestion[], tab: FeedTabId): FeedQues
   }
 }
 
-// ===========================================
-// Hooks
-// ===========================================
+export function findCachedQuestion(
+  queryClient: ReturnType<typeof useQueryClient>,
+  questionId: string
+): (FeedQuestion & { responses: Response[] }) | undefined {
+  const feedCaches = queryClient.getQueriesData<{ pages?: QuestionsFeedResult[] }>({
+    queryKey: questionQueryKeys.feeds(),
+  });
+  for (const [, data] of feedCaches) {
+    if (!data?.pages) continue;
+    for (const page of data.pages) {
+      const hit = page.questions.find((q) => q.id === questionId);
+      if (hit) return { ...hit, responses: [] };
+    }
+  }
+  return undefined;
+}
 
-/**
- * Infinite scroll questions feed.
- *
- * Features:
- * - Exponential backoff retry (3 attempts)
- * - keepPreviousData prevents flash on tab switch
- * - Network-aware: pauses refetch when offline
- */
+/** Paginated questions feed with `keepPreviousData` across tab/search changes and `retry: 1`. */
 export function useInfiniteQuestionsFeed(
   tab: FeedTabId,
   limit: number = 20,
@@ -315,14 +321,10 @@ export function useInfiniteQuestionsFeed(
   return useInfiniteQuery({
     queryKey: questionQueryKeys.feed(tab, limit, search),
     queryFn: async ({ pageParam = 1 }): Promise<QuestionsFeedResult> => {
-      // Pass the current user (server seeds `userHasVoted`) and the search term (server-side
-      // full-table search, not just the loaded page).
-      const userId = getCurrentUserId();
       const queryStr =
         `?tab=${tab}&page=${pageParam}&limit=${limit}` +
-        `${userId ? `&userId=${encodeURIComponent(userId)}` : ''}` +
         `${search ? `&search=${encodeURIComponent(search)}` : ''}`;
-      const response = await fetchJson<any>(`/api/questions/all${queryStr}`);
+      const response = await fetchJson<any>(`/api/questions/all${queryStr}`, undefined, 0, true);
 
       if (!response.success) {
         throw new Error(response.error || 'Failed to fetch questions');
@@ -384,13 +386,14 @@ export function useInfiniteQuestionsFeed(
 export function useQuestionDetail(
   questionId: string
 ): UseQueryResult<FeedQuestion & { responses: Response[] }, Error> {
+  const queryClient = useQueryClient();
+
   return useQuery({
     queryKey: questionQueryKeys.detail(questionId),
     queryFn: async () => {
-      // Parallel fetch: question data + enriched responses (1 retry each for network resilience)
       const [questionRes, responsesRes] = await Promise.all([
-        fetchJson<any>(`/api/questions/${questionId}`, undefined, 1),
-        fetchJson<any>(`/api/questions/${questionId}/responses`, undefined, 1),
+        fetchJson<any>(`/api/questions/${questionId}`, undefined, 1, true),
+        fetchJson<any>(`/api/questions/${questionId}/responses`, undefined, 1, true),
       ]);
 
       const questionData = questionRes.data?.data ?? questionRes.data;
@@ -405,6 +408,7 @@ export function useQuestionDetail(
         responses: Array.isArray(responsesData) ? (responsesData as Response[]) : [],
       };
     },
+    placeholderData: () => (questionId ? findCachedQuestion(queryClient, questionId) : undefined),
     enabled: !!questionId,
     staleTime: 1000 * 60 * 5,
     gcTime: 1000 * 60 * 15,
@@ -794,9 +798,8 @@ export function usePrefetchQuestions() {
         queryKey: questionQueryKeys.feed(tab, limit),
         queryFn: async ({ pageParam = 1 }): Promise<QuestionsFeedResult> => {
           const page = typeof pageParam === 'number' ? pageParam : 1;
-          const userId = getCurrentUserId();
-          const queryStr = `?tab=${tab}&page=${page}&limit=${limit}${userId ? `&userId=${encodeURIComponent(userId)}` : ''}`;
-          const response = await fetchJson<any>(`/api/questions/all${queryStr}`);
+          const queryStr = `?tab=${tab}&page=${page}&limit=${limit}`;
+          const response = await fetchJson<any>(`/api/questions/all${queryStr}`, undefined, 0, true);
 
           if (!response.success) {
             throw new Error(response.error || 'Prefetch failed');
@@ -852,8 +855,8 @@ export function useSuspenseQuestionDetail(questionId: string) {
     queryKey: questionQueryKeys.detail(questionId),
     queryFn: async () => {
       const [questionRes, responsesRes] = await Promise.all([
-        fetchJson<any>(`/api/questions/${questionId}`, undefined, 1),
-        fetchJson<any>(`/api/questions/${questionId}/responses`, undefined, 1),
+        fetchJson<any>(`/api/questions/${questionId}`, undefined, 1, true),
+        fetchJson<any>(`/api/questions/${questionId}/responses`, undefined, 1, true),
       ]);
 
       const questionData = questionRes.data?.data ?? questionRes.data;
@@ -883,10 +886,8 @@ export function useSuspenseQuestionsFeed(tab: FeedTabId, limit: number = 20) {
   return useSuspenseInfiniteQuery({
     queryKey: questionQueryKeys.feed(tab, limit),
     queryFn: async ({ pageParam = 1 }): Promise<QuestionsFeedResult> => {
-      // Pass the current user so the server can seed each question's `userHasVoted`.
-      const userId = getCurrentUserId();
-      const queryStr = `?tab=${tab}&page=${pageParam}&limit=${limit}${userId ? `&userId=${encodeURIComponent(userId)}` : ''}`;
-      const response = await fetchJson<any>(`/api/questions/all${queryStr}`);
+      const queryStr = `?tab=${tab}&page=${pageParam}&limit=${limit}`;
+      const response = await fetchJson<any>(`/api/questions/all${queryStr}`, undefined, 0, true);
 
       if (!response.success) {
         throw new Error(response.error || 'Failed to fetch questions');

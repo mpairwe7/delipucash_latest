@@ -71,6 +71,7 @@ import {
   withAlpha,
 } from "@/utils/theme";
 import { Question } from "@/types";
+import { useReducedMotion } from "@/utils/accessibility";
 import * as Haptics from "@/utils/haptics";
 
 // Create AnimatedPressable
@@ -299,24 +300,28 @@ function QuestionFeedItemComponent({
   testID,
 }: QuestionFeedItemProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
-  // Animation values — press feedback only (no entering/glow animations to keep list fast)
   const scale = useSharedValue(1);
   const pressed = useSharedValue(0);
 
-  // Static glow instead of animated — eliminates long-lived Reanimated nodes per item
   const showGlow = showRewardGlow && question.isInstantReward && Boolean(question.rewardAmount);
 
-  // Press handlers
   const handlePressIn = useCallback(() => {
+    if (reduceMotion) return;
     scale.value = withSpring(0.98, SPRING_CONFIG);
     pressed.value = withSpring(1, SPRING_CONFIG);
-  }, [scale, pressed]);
+  }, [reduceMotion, scale, pressed]);
 
   const handlePressOut = useCallback(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+      pressed.value = 0;
+      return;
+    }
     scale.value = withSpring(1, SPRING_CONFIG);
     pressed.value = withSpring(0, SPRING_CONFIG);
-  }, [scale, pressed]);
+  }, [reduceMotion, scale, pressed]);
 
   // Prefer stable ID-based handlers; fall back to legacy closure props
   const handlePress = useCallback(() => {
@@ -380,6 +385,7 @@ function QuestionFeedItemComponent({
       question.author?.name && `Asked by ${question.author.name}`,
       (question.author?.reputation != null && question.author.reputation > 0) && `with ${question.author.reputation} reputation`,
       `${question.totalAnswers || 0} answers`,
+      question.userHasResponded && "Already answered",
       question.hasAcceptedAnswer && "Has accepted answer",
       question.hasExpertAnswer && "Has expert answer",
       question.isInstantReward && !!question.rewardAmount && `Reward: ${question.rewardAmount} points`,
@@ -389,7 +395,7 @@ function QuestionFeedItemComponent({
     return parts.join(". ");
   }, [
     question.text, question.category, question.author?.name,
-    question.author?.reputation, question.totalAnswers,
+    question.author?.reputation, question.totalAnswers, question.userHasResponded,
     question.hasAcceptedAnswer, question.hasExpertAnswer,
     question.isInstantReward, question.rewardAmount,
     timeRemaining, timeAgo,
@@ -737,6 +743,7 @@ const areEqualQuestionFeedItem = (
     "category",
     "viewCount",
     "userHasVoted",
+    "userHasResponded",
     "hasAcceptedAnswer",
     "hasExpertAnswer",
     "followersCount",

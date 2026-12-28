@@ -798,11 +798,23 @@ export function useSurveys(filters?: { status?: string; search?: string }): UseQ
  * Hook to fetch a single survey with questions
  */
 export function useSurvey(surveyId: string): UseQueryResult<Survey | null, Error> {
+  const queryClient = useQueryClient();
+
   return useQuery({
     queryKey: queryKeys.survey(surveyId),
     queryFn: async () => {
       const response = await apis.surveys.getById(surveyId);
+      if (!response.success) throw new Error(response.error || 'Failed to load survey');
       return response.data;
+    },
+    placeholderData: () => {
+      if (!surveyId) return undefined;
+      for (const key of [queryKeys.runningSurveys, queryKeys.upcomingSurveys, queryKeys.completedSurveys]) {
+        const cachedList = queryClient.getQueryData<Survey[]>(key);
+        const hit = cachedList?.find((item) => item.id === surveyId);
+        if (hit && Array.isArray(hit.uploads) && hit.uploads.length > 0) return hit;
+      }
+      return undefined;
     },
     enabled: !!surveyId,
   });
@@ -823,6 +835,7 @@ export function usePrefetchSurvey(): (surveyId: string) => void {
         queryKey: queryKeys.survey(surveyId),
         queryFn: async () => {
           const response = await apis.surveys.getById(surveyId);
+          if (!response.success) throw new Error(response.error || 'Failed to load survey');
           return response.data;
         },
         staleTime: 1000 * 60 * 2,

@@ -20,7 +20,7 @@ router.get('/user-stats', verifyToken, getUserQuestionStats);
 router.get('/all', softAuth, getQuestions);
 router.get('/uploaded', verifyToken, getUploadedQuestions);
 router.get('/:questionId/responses', softAuth, getResponsesForQuestion);
-router.get('/:questionId', getQuestionById);
+router.get('/:questionId', softAuth, getQuestionById);
 
 router.post('/create', verifyToken, createQuestion);
 router.post('/loadquestions', verifyToken, requireModerator, uploadQuestions);

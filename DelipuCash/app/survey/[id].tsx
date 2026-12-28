@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Animated,
@@ -199,8 +200,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const { auth } = useAuth();
   const userId = auth?.user?.id;
 
-  // Server state: TanStack Query
-  const { data: surveyData, isLoading, error } = useSurvey(id || "");
+  // Server state
+  const { data: surveyData, isLoading, isPlaceholderData, error, refetch: refetchSurvey } = useSurvey(id || "");
   const submitSurveyMutation = useSubmitSurvey();
   const scrollFrameRef = useRef<number | null>(null);
 
@@ -223,16 +224,12 @@ const SurveyAttemptScreen = (): React.ReactElement => {
     };
   }, []);
 
-  // Check if user has already attempted this survey (single attempt enforcement)
   const {
     data: attemptStatus,
-    isLoading: checkingAttempt
+    isLoading: checkingAttempt,
+    refetch: refetchAttempt,
   } = useCheckSurveyAttempt(id || "", userId);
 
-  // Honest reward display: what the respondent actually earns on completion is
-  // the config-driven points (credited at submission) — never
-  // survey.rewardAmount, which is the creator's per-response budget figure and
-  // is not paid out (MoMo payout pipeline dormant pending an escrow flow).
   const { data: rewardConfig } = useRewardConfig();
   const earnLabel = useMemo(() => {
     const points = rewardConfig?.surveyCompletionPoints ?? 10;
@@ -268,6 +265,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   const isReducedMotion = useReducedMotion();
   const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
   const [isFileUploading, setIsFileUploading] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
   
   const scrollViewRef = useRef<ScrollView>(null);
   const textInputRef = useRef<TextInput>(null);
@@ -278,24 +276,33 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
 
   useEffect(() => {
-    if (surveyData && id && !attemptStatus?.hasAttempted) {
+    setDraftRestored(false);
+    return () => {
+      if (useSurveyAttemptStore.getState().submissionStatus !== 'submitted') {
+        useSurveyAttemptStore.getState().abandonAttempt();
+      }
+    };
+  }, [id]);
+
+  useEffect(() => {
+    if (
+      !checkingAttempt &&
+      !isPlaceholderData &&
+      surveyData &&
+      id &&
+      attemptStatus?.hasAttempted === false
+    ) {
       const totalQ = surveyData.uploads?.length || 0;
       const attemptState = useSurveyAttemptStore.getState();
       const hasUnfinishedMatchingAttempt =
         attemptState.activeSurveyId === id && attemptState.submissionStatus !== 'submitted';
       if (totalQ > 0 && !hasUnfinishedMatchingAttempt) {
         storeStartAttempt(id, totalQ);
+        const restoredAnswers = useSurveyAttemptStore.getState().answers;
+        setDraftRestored(Object.keys(restoredAnswers).length > 0);
       }
     }
-  }, [surveyData, id, attemptStatus?.hasAttempted, storeStartAttempt]);
-
-  useEffect(() => {
-    return () => {
-      if (useSurveyAttemptStore.getState().submissionStatus !== 'submitted') {
-        useSurveyAttemptStore.getState().abandonAttempt();
-      }
-    };
-  }, []);
+  }, [checkingAttempt, isPlaceholderData, surveyData, id, attemptStatus?.hasAttempted, storeStartAttempt]);
 
   useEffect(() => {
     const keyboardDidShowListener = Keyboard.addListener(
@@ -489,12 +496,20 @@ const SurveyAttemptScreen = (): React.ReactElement => {
 
     if (unanswered.length > 0) {
       const firstIdx = visibleQuestions.findIndex(q => q.id === unanswered[0].id);
+      const msg = `${unanswered.length} required question(s) need an answer.`;
+      AccessibilityInfo.announceForAccessibility(msg);
       Alert.alert(
         "Incomplete Survey",
-        `${unanswered.length} required question(s) need an answer. Tap OK to go to the first unanswered question.`,
+        `${msg} Tap OK to go to the first unanswered question.`,
         [
           { text: "Cancel", style: "cancel" },
-          { text: "OK", onPress: () => { if (firstIdx >= 0) storeSetCurrentIndex(firstIdx); } },
+          {
+            text: "OK",
+            onPress: () => {
+              if (showReview) closeReviewModal();
+              if (firstIdx >= 0) storeSetCurrentIndex(firstIdx);
+            },
+          },
         ]
       );
       return;
@@ -580,7 +595,12 @@ const SurveyAttemptScreen = (): React.ReactElement => {
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start();
-  }, [currentQuestionIndex, slideAnim, isReducedMotion]);
+    if (visibleQuestions.length > 0) {
+      AccessibilityInfo.announceForAccessibility(
+        `Question ${currentQuestionIndex + 1} of ${visibleQuestions.length}`,
+      );
+    }
+  }, [currentQuestionIndex, visibleQuestions.length, slideAnim, isReducedMotion]);
 
   // Dismiss keyboard helper
   const dismissKeyboard = useCallback(() => {
@@ -604,8 +624,7 @@ const SurveyAttemptScreen = (): React.ReactElement => {
     );
   }
 
-  // Loading state
-  if (isLoading || checkingAttempt) {
+  if (isLoading || checkingAttempt || isPlaceholderData) {
     return (
       <View style={[styles.stateContainer, { backgroundColor: colors.background }]}>
         <StatusBar style={statusBarStyle} />
@@ -654,7 +673,21 @@ const SurveyAttemptScreen = (): React.ReactElement => {
         <FileText size={48} color={colors.textMuted} strokeWidth={1.5} />
         <Text style={[styles.stateTitle, { color: colors.text }]}>Survey unavailable</Text>
         <Text style={[styles.stateText, { color: colors.textMuted }]}>We could not load this survey right now.</Text>
-        <PrimaryButton title="Go back" onPress={() => router.back()} style={{ marginTop: SPACING.lg }} />
+        <View style={{ flexDirection: 'row', gap: SPACING.sm, marginTop: SPACING.lg }}>
+          <PrimaryButton
+            title="Retry"
+            onPress={() => {
+              refetchSurvey();
+              refetchAttempt();
+            }}
+            accessibilityLabel="Retry loading survey"
+          />
+          <PrimaryButton
+            title="Go back"
+            variant="secondary"
+            onPress={() => router.back()}
+          />
+        </View>
       </View>
     );
   }
@@ -1202,6 +1235,12 @@ const SurveyAttemptScreen = (): React.ReactElement => {
                 <Clock size={14} color={colors.text} strokeWidth={1.5} />
                 <Text style={[styles.metaText, { color: colors.text }]}>~{formatDuration(survey.estimatedTime)}</Text>
               </View>
+              {draftRestored && answeredCount > 0 && (
+                <View style={[styles.metaChip, { backgroundColor: withAlpha(colors.success, 0.14) }]}>
+                  <CheckCircle2 size={14} color={colors.success} strokeWidth={1.8} />
+                  <Text style={[styles.metaText, { color: colors.success }]}>Draft restored</Text>
+                </View>
+              )}
             </View>
           </View>
 
@@ -1241,21 +1280,8 @@ const SurveyAttemptScreen = (): React.ReactElement => {
           contentContainerStyle={{ paddingHorizontal: SPACING.base, gap: SPACING.sm, marginBottom: SPACING.lg }}
         >
           {visibleQuestions.map((q, idx) => {
-            const answered = !!answers[q.id] && ((): boolean => {
-              const value = answers[q.id];
-              switch (q.type) {
-                case "rating":
-                  return typeof value === "number" && value > 0;
-                case "checkbox":
-                  return Array.isArray(value) && value.length > 0;
-                case "radio":
-                  return typeof value === "string" && value.length > 0;
-                case "text":
-                  return typeof value === "string" && value.trim().length > 0;
-                default:
-                  return false;
-              }
-            })();
+            const value = answers[q.id];
+            const answered = value !== undefined && value !== null && isAnswerValid(q.type, value);
 
             return (
               <TouchableOpacity

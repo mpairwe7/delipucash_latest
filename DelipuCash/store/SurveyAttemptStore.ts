@@ -143,6 +143,16 @@ const flushDraftPersist = (set: any, get: any): void => {
 // STORE
 // ============================================================================
 
+const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const isDraftExpired = (draft: SurveyAttemptDraft): boolean => {
+  const startedMs = draft.startedAt ? Date.parse(draft.startedAt) : NaN;
+  return !Number.isFinite(startedMs) || Date.now() - startedMs > DRAFT_MAX_AGE_MS;
+};
+
+const clampQuestionIndex = (index: number, totalQuestions: number): number =>
+  Math.max(0, Math.min(index, Math.max(0, totalQuestions - 1)));
+
 export const useSurveyAttemptStore = create<
   SurveyAttemptState & SurveyAttemptActions
 >()(
@@ -156,57 +166,59 @@ export const useSurveyAttemptStore = create<
       // ============================
 
       startAttempt: (surveyId, totalQuestions) => {
-        const { drafts } = get();
-        const existingDraft = drafts[surveyId];
+        const existingDraft = get().drafts[surveyId];
+        const expired = Boolean(existingDraft && isDraftExpired(existingDraft));
 
-        if (existingDraft) {
-          // Resume from draft
+        if (existingDraft && !expired) {
           set({
             activeSurveyId: surveyId,
             answers: existingDraft.answers,
-            currentQuestionIndex: existingDraft.currentIndex,
-            totalQuestions: existingDraft.totalQuestions,
+            currentQuestionIndex: clampQuestionIndex(existingDraft.currentIndex, totalQuestions),
+            totalQuestions,
             startedAt: existingDraft.startedAt,
             lastSavedAt: existingDraft.lastSavedAt,
             submissionStatus: 'idle',
             submissionError: null,
             submittedReward: null,
           });
-        } else {
-          // Fresh start
-          set({
-            activeSurveyId: surveyId,
-            answers: {},
-            currentQuestionIndex: 0,
-            totalQuestions,
-            startedAt: new Date().toISOString(),
-            lastSavedAt: null,
-            submissionStatus: 'idle',
-            submissionError: null,
-            submittedReward: null,
+          return;
+        }
+
+        const freshState = {
+          activeSurveyId: surveyId,
+          answers: {},
+          currentQuestionIndex: 0,
+          totalQuestions,
+          startedAt: new Date().toISOString(),
+          lastSavedAt: null,
+          submissionStatus: 'idle' as const,
+          submissionError: null,
+          submittedReward: null,
+        };
+
+        if (expired) {
+          set((state) => {
+            const { [surveyId]: _expired, ...drafts } = state.drafts;
+            return { ...freshState, drafts };
           });
+        } else {
+          set(freshState);
         }
       },
 
       resumeAttempt: (surveyId) => {
-        const { drafts } = get();
-        const draft = drafts[surveyId];
+        const draft = get().drafts[surveyId];
         if (!draft) return false;
 
-        // Auto-expire drafts older than 30 days
-        const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-        if (draft && draft.startedAt) {
-          const age = Date.now() - new Date(draft.startedAt).getTime();
-          if (age > DRAFT_MAX_AGE_MS) {
-            get().clearDraft(surveyId);
-            return false;
-          }
+        if (isDraftExpired(draft)) {
+          get().clearDraft(surveyId);
+          return false;
         }
 
         set({
           activeSurveyId: surveyId,
           answers: draft.answers,
-          currentQuestionIndex: draft.currentIndex,
+          currentQuestionIndex: clampQuestionIndex(draft.currentIndex, draft.totalQuestions),
           totalQuestions: draft.totalQuestions,
           startedAt: draft.startedAt,
           lastSavedAt: draft.lastSavedAt,

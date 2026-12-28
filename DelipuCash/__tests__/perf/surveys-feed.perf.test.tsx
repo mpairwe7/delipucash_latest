@@ -39,9 +39,7 @@ jest.mock('@/services/useShouldShowAds', () => ({
 }));
 jest.mock('@/services/adHooksRefactored', () => ({
   __esModule: true,
-  useAdsForPlacement: () => ({ data: [], refetch: jest.fn() }),
-  useBannerAds: () => ({ data: [], refetch: jest.fn() }),
-  useFeaturedAds: () => ({ data: [], refetch: jest.fn() }),
+  useScreenAds: () => ({ data: undefined, refetch: jest.fn() }),
   useRecordAdClick: () => ({ mutate: jest.fn() }),
   useRecordAdImpression: () => ({ mutate: jest.fn() }),
 }));

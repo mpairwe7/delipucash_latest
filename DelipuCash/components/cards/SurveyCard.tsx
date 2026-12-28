@@ -31,7 +31,6 @@ import Animated, {
   interpolate,
   Extrapolation,
   FadeInDown,
-  LinearTransition,
 } from 'react-native-reanimated';
 import {
   Clock,
@@ -65,6 +64,8 @@ export interface SurveyCardProps {
   survey: Survey;
   /** Press handler */
   onPress?: () => void;
+  /** Stable ID-based press handler; takes precedence over `onPress` when both are provided */
+  onPressById?: (id: string) => void;
   /** Custom container style */
   style?: StyleProp<ViewStyle>;
   /** Card variant: default, compact, or featured */
@@ -79,6 +80,8 @@ export interface SurveyCardProps {
   isOwner?: boolean;
   /** Handler for viewing responses (only shown if isOwner is true) */
   onViewResponses?: () => void;
+  /** Stable ID-based handler for viewing responses (owner-only; takes precedence over `onViewResponses`) */
+  onViewResponsesById?: (id: string) => void;
 }
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
@@ -90,6 +93,7 @@ const SPRING_SETTLE = { mass: 1, damping: 18, stiffness: 280, overshootClamping:
 function SurveyCardComponent({
   survey,
   onPress,
+  onPressById,
   style,
   variant = 'default',
   index = 0,
@@ -97,6 +101,7 @@ function SurveyCardComponent({
   showStats = true,
   isOwner = false,
   onViewResponses,
+  onViewResponsesById,
 }: SurveyCardProps): React.ReactElement {
   const { colors } = useTheme();
   const scale = useSharedValue(1);
@@ -196,27 +201,45 @@ function SurveyCardComponent({
   }));
 
   const handlePressIn = useCallback(() => {
+    if (reduceMotion) return;
     scale.value = withSpring(0.975, SPRING_FAST);
     pressed.value = withTiming(1, { duration: 100 });
-  }, [scale, pressed]);
+  }, [reduceMotion, scale, pressed]);
 
   const handlePressOut = useCallback(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+      pressed.value = 0;
+      return;
+    }
     scale.value = withSpring(1, SPRING_SETTLE);
     pressed.value = withTiming(0, { duration: 180 });
-  }, [scale, pressed]);
+  }, [reduceMotion, scale, pressed]);
 
   const handlePress = useCallback(() => {
     triggerHaptic('light');
-    onPress?.();
-  }, [onPress]);
+    if (onPressById) onPressById(survey.id);
+    else onPress?.();
+  }, [onPressById, onPress, survey.id]);
+
+  const handleViewResponses = useCallback(() => {
+    triggerHaptic('light');
+    if (onViewResponsesById) onViewResponsesById(survey.id);
+    else onViewResponses?.();
+  }, [onViewResponsesById, onViewResponses, survey.id]);
+
+  const canViewResponses = isOwner && Boolean(onViewResponsesById || onViewResponses);
 
   const StatusIcon = statusConfig.icon;
   const progressPercent = Math.min(Math.round(progress), 100);
 
   return (
     <Animated.View
-      entering={reduceMotion ? undefined : FadeInDown.delay(index * 60).duration(400).springify().damping(18)}
-      layout={reduceMotion ? undefined : LinearTransition.springify().damping(20)}
+      entering={
+        reduceMotion || index >= 6
+          ? undefined
+          : FadeInDown.delay(Math.min(index, 5) * 40).duration(350).springify().damping(18)
+      }
     >
       <AnimatedPressable
         onPress={handlePress}
@@ -238,11 +261,11 @@ function SurveyCardComponent({
         accessibilityHint={`${statusConfig.text}, ${getTimeRemaining()}, ${rewardLabel} reward. Double tap to ${isOwner ? 'edit' : 'take'} survey.`}
         accessibilityActions={[
           { name: 'activate', label: isOwner ? 'Edit survey' : 'Take survey' },
-          ...(isOwner && onViewResponses ? [{ name: 'magicTap', label: 'View responses' }] : []),
+          ...(canViewResponses ? [{ name: 'magicTap', label: 'View responses' }] : []),
         ]}
         onAccessibilityAction={(event) => {
-          if (event.nativeEvent.actionName === 'activate') onPress?.();
-          if (event.nativeEvent.actionName === 'magicTap') onViewResponses?.();
+          if (event.nativeEvent.actionName === 'activate') handlePress();
+          if (event.nativeEvent.actionName === 'magicTap') handleViewResponses();
         }}
         testID={testID}
       >
@@ -352,13 +375,11 @@ function SurveyCardComponent({
           </View>
         </View>
 
-        {/* Owner: View Responses CTA with chevron affordance */}
-        {isOwner && onViewResponses && variant !== 'compact' && (
+        {canViewResponses && variant !== 'compact' && (
           <Pressable
             onPress={(e) => {
               e.stopPropagation?.();
-              triggerHaptic('light');
-              onViewResponses();
+              handleViewResponses();
             }}
             style={({ pressed: p }) => [
               styles.viewResponsesBtn,

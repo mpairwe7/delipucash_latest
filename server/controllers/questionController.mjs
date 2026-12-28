@@ -171,6 +171,28 @@ export const getQuestions = async (req, res) => {
     const skip = (page - 1) * limit;
     const tab = req.query.tab || 'for-you';
     const userId = req.user?.id || null;
+    const includeStats = page === 1;
+
+    if (tab === 'my-activity' && !userId) {
+      return res.json({
+        success: true,
+        data: [],
+        pagination: {
+          page,
+          limit,
+          total: 0,
+          totalPages: 0,
+          hasMore: false,
+        },
+        stats: includeStats
+          ? {
+              totalQuestions: 0,
+              unansweredCount: 0,
+              rewardsCount: 0,
+            }
+          : undefined,
+      });
+    }
 
     // Build where clause based on tab
     let whereClause = {};
@@ -178,8 +200,7 @@ export const getQuestions = async (req, res) => {
       whereClause = { responses: { none: {} } };
     } else if (tab === 'rewards') {
       whereClause = { isInstantReward: true, rewardAmount: { gt: 0 } };
-    } else if (tab === 'my-activity' && userId) {
-      // Questions the user authored OR answered (server-side, so pagination is correct).
+    } else if (tab === 'my-activity') {
       whereClause = { OR: [{ userId }, { responses: { some: { userId } } }] };
     }
 
@@ -218,8 +239,6 @@ export const getQuestions = async (req, res) => {
       skip,
       take: limit,
     });
-
-    const includeStats = page === 1; // Only compute expensive counts for first page
 
     const [questions, total, unansweredCount, rewardsCount] = await Promise.all([
       resilientQuestionFindMany(queryOptions),
@@ -307,12 +326,14 @@ export const getQuestions = async (req, res) => {
 
 export const getQuestionById = async (req, res) => {
   const { questionId } = req.params;
+  const userId = req.user?.id || null;
 
   let question;
   try {
     question = await prisma.question.findUnique({
       where: { id: questionId },
       include: {
+        _count: { select: { responses: true, votes: true } },
         responses: {
           include: {
             user: {
@@ -335,8 +356,47 @@ export const getQuestionById = async (req, res) => {
     return res.status(404).json({ success: false, message: 'Question not found' });
   }
 
+  let voteCounts;
+  let userVote;
+  let userResponse;
+  try {
+    [voteCounts, userVote, userResponse] = await Promise.all([
+      prisma.questionVote.groupBy({
+        by: ['type'],
+        where: { questionId },
+        _count: { id: true },
+      }),
+      userId
+        ? prisma.questionVote.findFirst({
+            where: { questionId, userId },
+            select: { type: true },
+          })
+        : Promise.resolve(null),
+      userId
+        ? prisma.response.findFirst({
+            where: { questionId, userId },
+            select: { id: true },
+          })
+        : Promise.resolve(null),
+    ]);
+  } catch (err) {
+    console.error('Error fetching question metadata:', err);
+    return res.status(500).json({ success: false, message: 'Failed to fetch question', error: err.message });
+  }
+
+  let upvotes = 0;
+  let downvotes = 0;
+  for (const vc of voteCounts) {
+    if (vc.type === 'up') upvotes = vc._count.id;
+    else if (vc.type === 'down') downvotes = vc._count.id;
+  }
+
   const formatted = formatQuestion(question);
-  // Include full responses in detail endpoint
+  formatted.totalAnswers = question._count?.responses ?? question.responses?.length ?? 0;
+  formatted.upvotes = upvotes;
+  formatted.downvotes = downvotes;
+  formatted.userHasVoted = userVote?.type || null;
+  formatted.userHasResponded = Boolean(userResponse);
   formatted.responses = question.responses || [];
 
   res.json({ success: true, data: formatted });
