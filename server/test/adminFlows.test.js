@@ -237,19 +237,29 @@ test('uploadQuestions strictly whitelists fields, drops inverted min/max, and us
   assert.equal('category' in inserted, false);
 });
 
-test('getPendingAds clamps pagination and signs R2 media URLs', async () => {
+test('getPendingAds clamps pagination and signs only owned R2 media URLs', async () => {
   prismaMock.ad.findMany.mock.resetCalls();
   prismaMock.ad.findMany.mock.mockImplementationOnce(async () => [
     {
       id: VALID_AD_ID,
+      userId: ADMIN_ID,
       title: 'Pending Campaign',
-      r2ImageKey: 'ads/img.png',
+      r2ImageKey: `thumbnails/${ADMIN_ID}/img.png`,
       imageUrl: 'https://raw.example/img.png',
       videoUrl: null,
       thumbnailUrl: null,
     },
+    {
+      id: '22222222-2222-4222-8222-222222222222',
+      userId: ADMIN_ID,
+      title: 'Legacy Foreign Key Campaign',
+      r2ImageKey: `videos/${OTHER_USER_ID}/secret.mp4`,
+      imageUrl: 'https://raw.example/fallback.png',
+      videoUrl: null,
+      thumbnailUrl: null,
+    },
   ]);
-  prismaMock.ad.count.mock.mockImplementationOnce(async () => 1);
+  prismaMock.ad.count.mock.mockImplementationOnce(async () => 2);
 
   const res = makeRes();
   await getPendingAds({ query: { limit: '500', offset: '-10' } }, res);
@@ -258,7 +268,8 @@ test('getPendingAds clamps pagination and signs R2 media URLs', async () => {
   const findArgs = prismaMock.ad.findMany.mock.calls[0].arguments[0];
   assert.equal(findArgs.take, 50);
   assert.equal(findArgs.skip, 0);
-  assert.equal(res.body.data[0].imageUrl, 'https://signed.r2.local/ads/img.png');
+  assert.equal(res.body.data[0].imageUrl, `https://signed.r2.local/thumbnails/${ADMIN_ID}/img.png`);
+  assert.equal(res.body.data[1].imageUrl, 'https://raw.example/fallback.png');
   assert.equal(res.body.pagination.limit, 50);
   assert.equal(res.body.pagination.offset, 0);
 });
@@ -396,7 +407,23 @@ test('approveAd recovers legacy unapproved paused ads, checks revision, and repl
   );
   assert.equal(resStale.statusCode, 409);
 
+  const modified500ms = new Date(loadedAt.getTime() + 500);
+  prismaMock.ad.findUnique = mock.fn(async () => ({
+    id: VALID_AD_ID,
+    status: 'pending',
+    isActive: true,
+    approvedAt: null,
+    updatedAt: modified500ms,
+  }));
+  const resStale500ms = makeRes();
+  await approveAd(
+    { params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID }, body: { expectedUpdatedAt: loadedAt.toISOString() } },
+    resStale500ms,
+  );
+  assert.equal(resStale500ms.statusCode, 409);
+
   const recentApproved = new Date();
+  prismaMock.ad.updateMany = mock.fn(async () => ({ count: 0 }));
   prismaMock.ad.findUnique = mock.fn(async ({ select }) =>
     select
       ? {
@@ -413,6 +440,89 @@ test('approveAd recovers legacy unapproved paused ads, checks revision, and repl
   await approveAd({ params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID }, body: {} }, resReplay);
   assert.equal(resReplay.statusCode, 200);
   assert.equal(prismaMock.ad.updateMany.mock.callCount(), 0);
+});
+
+test('bulkCreateRewardQuestions rejects >1000-char text answers, __proto__ keys, and malformed numeric objects', async () => {
+  prismaMock.rewardQuestion.createManyAndReturn.mock.resetCalls();
+
+  const res = makeRes();
+  await bulkCreateRewardQuestions(
+    {
+      user: { id: ADMIN_ID, role: 'MODERATOR' },
+      body: {
+        questions: [
+          {
+            text: 'Text question with overlong accepted answer?',
+            type: 'text',
+            correctAnswer: 'x'.repeat(1001),
+          },
+          {
+            text: 'Question with dangerous option key?',
+            options: JSON.parse('{"__proto__":"One","B":"Two"}'),
+            correctAnswer: 'B',
+          },
+          {
+            text: 'Question with malformed rewardAmount object?',
+            options: ['A', 'B'],
+            correctAnswer: 'A',
+            rewardAmount: { toString: 42 },
+          },
+          {
+            text: 'Question with malformed maxWinners object?',
+            options: ['A', 'B'],
+            correctAnswer: 'A',
+            maxWinners: { toString: 42 },
+          },
+          {
+            text: 'Valid sibling question survives?',
+            options: ['North', 'South'],
+            correctAnswer: 'North',
+          },
+        ],
+      },
+    },
+    res,
+  );
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.created, 1);
+  assert.equal(res.body.failed, 4);
+  assert.equal(res.body.errors.length, 4);
+  assert.match(res.body.errors[0], /1,000 characters/i);
+  assert.match(res.body.errors[1], /unsupported option key/i);
+});
+
+test('uploadQuestions rejects boolean choice arrays instead of saving empty arrays', async () => {
+  prismaMock.uploadQuestion.createManyAndReturn.mock.resetCalls();
+
+  const res = makeRes();
+  await uploadQuestions(
+    {
+      user: { id: ADMIN_ID },
+      body: {
+        questions: [
+          {
+            text: 'Boolean options should be rejected?',
+            type: 'single_choice',
+            options: [true, false],
+            correctAnswers: [true],
+          },
+          {
+            text: 'Valid string options pass?',
+            type: 'single_choice',
+            options: ['True', 'False'],
+            correctAnswers: ['True'],
+          },
+        ],
+      },
+    },
+    res,
+  );
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.count, 1);
+  const inserted = prismaMock.uploadQuestion.createManyAndReturn.mock.calls[0].arguments[0].data;
+  assert.equal(inserted[0].text, 'Valid string options pass?');
 });
 
 test('bulkCreateRewardQuestions rejects blank options and isolates malformed option/answer objects', async () => {

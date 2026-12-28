@@ -39,6 +39,7 @@ const prismaMock = {
     update: mock.fn(async (args) => ({ id: 'win-1', ...args.data })),
   },
   appConfig: {
+    findUnique: mock.fn(async () => ({ pointsToCashNumerator: 2000, pointsToCashDenominator: 50 })),
     upsert: mock.fn(async (args) => ({ id: 'singleton', ...args.update })),
   },
   $transaction: mock.fn(async (fn) => fn(prismaMock)),

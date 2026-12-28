@@ -160,6 +160,12 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
         diff[key] = raw === '' ? Number.NaN : Number(raw);
       }
     }
+    if ('pointsToCashNumerator' in diff || 'pointsToCashDenominator' in diff) {
+      const numRaw = cashNumerator.trim();
+      const denRaw = cashDenominator.trim();
+      diff.pointsToCashNumerator = numRaw === '' ? Number.NaN : Number(numRaw);
+      diff.pointsToCashDenominator = denRaw === '' ? Number.NaN : Number(denRaw);
+    }
     return diff;
   }, [
     config,

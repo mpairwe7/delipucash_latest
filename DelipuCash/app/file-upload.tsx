@@ -85,6 +85,7 @@ interface ParsedQuestion {
   explanation?: string;
   timeLimit?: number; // seconds
   pointValue?: number;
+  hasExplicitReward?: boolean;
 }
 
 // ============================================================================
@@ -430,7 +431,7 @@ export default function FileUploadScreen(): React.ReactElement {
   const { isTablet, contentMaxWidth } = useResponsiveLayout();
   const { colors, statusBarStyle } = useTheme();
   const { data: user, loading: userLoading } = useUser();
-  const { data: rewardConfig } = useRewardConfig();
+  const { data: rewardConfig, isPlaceholderData: isRewardConfigPlaceholder } = useRewardConfig();
   const bulkCreateMutation = useBulkCreateQuestions();
   const isPublishingRef = useRef(false);
 
@@ -454,6 +455,30 @@ export default function FileUploadScreen(): React.ReactElement {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
   const [showTemplateSection, setShowTemplateSection] = useState(false);
+
+  const resolvedQuestions = useMemo(
+    () =>
+      parsedQuestions.map((q) => {
+        if (
+          !q.hasExplicitReward &&
+          q.pointValue !== undefined &&
+          Number.isInteger(q.pointValue) &&
+          q.pointValue > 0
+        ) {
+          return { ...q, rewardAmount: pointsToUgx(q.pointValue, effectiveRewardConfig) };
+        }
+        return q;
+      }),
+    [parsedQuestions, effectiveRewardConfig],
+  );
+
+  const hasPointBasedQuestions = useMemo(
+    () => parsedQuestions.some((q) => !q.hasExplicitReward && q.pointValue !== undefined),
+    [parsedQuestions],
+  );
+
+  const isPublishDisabled =
+    isProcessing || bulkCreateMutation.isPending || (hasPointBasedQuestions && isRewardConfigPlaceholder);
 
   const isAdmin = canBulkUploadQuestions(user?.role);
 
@@ -581,12 +606,9 @@ export default function FileUploadScreen(): React.ReactElement {
 
         const rawRewardUgx = rewardAmountIndex !== -1 ? values[rewardAmountIndex]?.trim() : '';
         const rawPoints = pointsIndex !== -1 ? values[pointsIndex]?.trim() : '';
+        const hasExplicitReward = Boolean(rawRewardUgx);
         const parsedPoints = rawPoints ? Number(rawPoints) : undefined;
-        const rewardAmount = rawRewardUgx
-          ? Number(rawRewardUgx)
-          : parsedPoints !== undefined && Number.isInteger(parsedPoints) && parsedPoints > 0
-            ? pointsToUgx(parsedPoints, effectiveRewardConfig)
-            : undefined;
+        const rewardAmount = hasExplicitReward ? Number(rawRewardUgx) : undefined;
 
         const question: ParsedQuestion = {
           text: values[textIndex].replace(/^["']|["']$/g, ''),
@@ -595,6 +617,7 @@ export default function FileUploadScreen(): React.ReactElement {
           category: categoryIndex !== -1 ? values[categoryIndex]?.replace(/^["']|["']$/g, '') : undefined,
           rewardAmount,
           pointValue: parsedPoints,
+          hasExplicitReward,
           type: questionType,
           difficulty: difficultyIndex !== -1 ? (values[difficultyIndex] as 'easy' | 'medium' | 'hard') : 'medium',
           explanation: explanationIndex !== -1 ? values[explanationIndex]?.replace(/^["']|["']$/g, '') : undefined,
@@ -611,7 +634,7 @@ export default function FileUploadScreen(): React.ReactElement {
     }
 
     return { questions, warnings };
-  }, [effectiveRewardConfig]);
+  }, []);
 
   const handleFilePick = async (fileType: 'json' | 'csv' | 'excel') => {
     try {
@@ -692,11 +715,7 @@ export default function FileUploadScreen(): React.ReactElement {
 
             const hasExplicitReward = q.rewardAmount !== undefined && q.rewardAmount !== null && q.rewardAmount !== '';
             const rawPoints = q.pointValue !== undefined && q.pointValue !== null && q.pointValue !== '' ? Number(q.pointValue) : undefined;
-            const resolvedReward = hasExplicitReward
-              ? Number(q.rewardAmount)
-              : rawPoints !== undefined && Number.isInteger(rawPoints) && rawPoints > 0
-                ? pointsToUgx(rawPoints, effectiveRewardConfig)
-                : undefined;
+            const resolvedReward = hasExplicitReward ? Number(q.rewardAmount) : undefined;
 
             return {
               text: String(q.text || q.question || ''),
@@ -709,6 +728,7 @@ export default function FileUploadScreen(): React.ReactElement {
               explanation: q.explanation as string | undefined,
               timeLimit: q.timeLimit ? Number(q.timeLimit) : 90,
               pointValue: rawPoints,
+              hasExplicitReward,
             };
           });
 
@@ -763,7 +783,8 @@ export default function FileUploadScreen(): React.ReactElement {
 
   const handlePublish = async () => {
     if (isPublishingRef.current || bulkCreateMutation.isPending) return;
-    if (parsedQuestions.length === 0) {
+    if (hasPointBasedQuestions && isRewardConfigPlaceholder) return;
+    if (resolvedQuestions.length === 0) {
       Alert.alert("Error", "No questions to publish. Please upload a valid file.");
       return;
     }
@@ -776,12 +797,25 @@ export default function FileUploadScreen(): React.ReactElement {
     isPublishingRef.current = true;
     try {
       const result = await bulkCreateMutation.mutateAsync({
-        questions: parsedQuestions,
+        questions: resolvedQuestions,
         userId: user.id,
       });
 
       if (result.failed > 0) {
         const returnedErrors = result.errors ?? [];
+        const failedIndices = new Set<number>();
+        for (const msg of returnedErrors) {
+          const match = /^Row (\d+):/.exec(msg);
+          if (match) {
+            const idx = Number(match[1]) - 1;
+            if (idx >= 0 && idx < parsedQuestions.length) failedIndices.add(idx);
+          }
+        }
+        if (failedIndices.size === result.failed) {
+          setParsedQuestions((prev) => prev.filter((_, i) => failedIndices.has(i)));
+        } else {
+          setParsedQuestions([]);
+        }
         const preview = returnedErrors.slice(0, 5);
         const remainder = returnedErrors.length - preview.length;
         const summaryLines = [
@@ -799,6 +833,7 @@ export default function FileUploadScreen(): React.ReactElement {
           ]
         );
       } else {
+        setParsedQuestions([]);
         Alert.alert(
           "Success",
           `${result.created} questions uploaded successfully!`,
@@ -1168,7 +1203,7 @@ export default function FileUploadScreen(): React.ReactElement {
                     </View>
 
                   <View style={styles.previewList}>
-                    {parsedQuestions.slice(0, 3).map((q, index) => (
+                    {resolvedQuestions.slice(0, 3).map((q, index) => (
                       <View key={index} style={[styles.previewItem, { borderColor: colors.border }]}>
                         <View style={styles.previewItemHeader}>
                           <Text style={[styles.previewNumber, { color: colors.textMuted }]}>
@@ -1332,6 +1367,8 @@ export default function FileUploadScreen(): React.ReactElement {
               title={`Publish ${parsedQuestions.length} Questions`}
               onPress={handlePublish}
               loading={isProcessing || bulkCreateMutation.isPending}
+              disabled={isPublishDisabled}
+              accessibilityState={{ disabled: isPublishDisabled, busy: isProcessing || bulkCreateMutation.isPending }}
               style={{ marginTop: SPACING.lg }}
               accessibilityLabel={`Publish ${parsedQuestions.length} questions`}
               accessibilityHint="Upload all parsed questions to the database"

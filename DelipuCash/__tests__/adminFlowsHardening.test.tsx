@@ -695,6 +695,11 @@ describe('Admin flows hardening', () => {
       expect(screen.getByText('Enter a valid Uganda phone number (e.g. 0770000000)')).toBeTruthy();
     });
     expect(mutateAsync).not.toHaveBeenCalled();
+
+    fireEvent.changeText(screen.getByPlaceholderText('Phone Number (e.g. 0770000000)'), '0770000000');
+    await waitFor(() => {
+      expect(screen.queryByText('Enter a valid Uganda phone number (e.g. 0770000000)')).toBeNull();
+    });
   });
 
   it('FileUploadScreen rejects invalid supplied pointValue and blank options, and surfaces partial upload errors', async () => {
@@ -752,6 +757,78 @@ describe('Admin flows hardening', () => {
         expect.any(Array),
       );
       expect(screen.getByText(/Row 2: Question text must be between 5 and 2000 characters/)).toBeTruthy();
+    });
+  });
+
+  it('FileUploadScreen waits for real rewardConfig on point-based imports and retains only failed rows on Stay & Review', async () => {
+    const mockGetDoc = DocumentPicker.getDocumentAsync as jest.Mock;
+    const mockRead = FileSystem.readAsStringAsync as jest.Mock;
+    const bulkMutate = jest.fn().mockResolvedValueOnce({
+      created: 1,
+      failed: 1,
+      errors: ['Row 2: Question text must be between 5 and 2000 characters'],
+      questions: [],
+    });
+    mockUseBulkCreateQuestions.mockReturnValue({ mutateAsync: bulkMutate, isPending: false });
+    mockUseRewardConfig.mockReturnValue({
+      data: { ...rewardConfigFixture, pointsToCashNumerator: 2000, pointsToCashDenominator: 50 },
+      isLoading: false,
+      isPlaceholderData: true,
+    });
+    mockGetDoc.mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ name: 'points.json', uri: 'file:///tmp/points.json', size: 300 }],
+    });
+    mockRead.mockResolvedValueOnce(
+      JSON.stringify({
+        questions: [
+          {
+            text: 'First point-based question?',
+            options: ['A', 'B'],
+            correctAnswer: 'A',
+            pointValue: 10,
+          },
+          {
+            text: 'Second point-based question?',
+            options: ['C', 'D'],
+            correctAnswer: 'C',
+            pointValue: 10,
+          },
+        ],
+      }),
+    );
+
+    const { rerender } = renderWithProviders(<FileUploadScreen />);
+    fireEvent.press(screen.getByRole('button', { name: 'Upload JSON file' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Publish 2 Questions' }).props.accessibilityState?.disabled).toBe(true);
+    });
+
+    mockUseRewardConfig.mockReturnValue({
+      data: { ...rewardConfigFixture, pointsToCashNumerator: 4000, pointsToCashDenominator: 50 },
+      isLoading: false,
+      isPlaceholderData: false,
+    });
+    rerender(<FileUploadScreen />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Publish 2 Questions' }).props.accessibilityState?.disabled).toBe(false);
+    });
+    fireEvent.press(screen.getByRole('button', { name: 'Publish 2 Questions' }));
+
+    await waitFor(() => {
+      expect(bulkMutate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          questions: [
+            expect.objectContaining({ text: 'First point-based question?', rewardAmount: 800 }),
+            expect.objectContaining({ text: 'Second point-based question?', rewardAmount: 800 }),
+          ],
+        }),
+      );
+      expect(screen.getByRole('button', { name: 'Publish 1 Questions' })).toBeTruthy();
+      expect(screen.queryByText('First point-based question?')).toBeNull();
+      expect(screen.getByText('Second point-based question?')).toBeTruthy();
     });
   });
 });

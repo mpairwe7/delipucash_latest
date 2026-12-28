@@ -618,15 +618,36 @@ export const uploadQuestions = async (req, res) => {
           ? Object.values(q.options)
           : [];
       if (rawOptions.length > 20) continue;
-      const options = rawOptions.map(toSafeTrimmed).filter((o) => Boolean(o));
+      const options = [];
+      let invalidOption = false;
+      for (const option of rawOptions) {
+        const normalized = toSafeTrimmed(option);
+        if (normalized === null || !normalized) {
+          invalidOption = true;
+          break;
+        }
+        options.push(normalized);
+      }
+      if (invalidOption) continue;
 
       const rawAnswers = q.correctAnswers !== undefined ? q.correctAnswers : q.correctAnswer;
-      const correctAnswers = Array.isArray(rawAnswers)
-        ? rawAnswers.map(toSafeTrimmed).filter((a) => Boolean(a))
-        : (() => {
-            const single = toSafeTrimmed(rawAnswers);
-            return single ? [single] : [];
-          })();
+      let correctAnswers = [];
+      if (Array.isArray(rawAnswers)) {
+        let invalidAnswer = false;
+        for (const answer of rawAnswers) {
+          const normalized = toSafeTrimmed(answer);
+          if (normalized === null || !normalized) {
+            invalidAnswer = true;
+            break;
+          }
+          correctAnswers.push(normalized);
+        }
+        if (invalidAnswer) continue;
+      } else if (rawAnswers !== undefined && rawAnswers !== null && rawAnswers !== '') {
+        const single = toSafeTrimmed(rawAnswers);
+        if (single === null) continue;
+        if (single) correctAnswers = [single];
+      }
 
       const placeholder = typeof q.placeholder === 'string'
         ? q.placeholder.trim().slice(0, 300)

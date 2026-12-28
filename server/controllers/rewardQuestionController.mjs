@@ -265,6 +265,9 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
     if (rawParts.length < 1 || rawParts.length > 20) {
       return { error: 'Text questions must include 1 to 20 accepted answers' };
     }
+    if (rawParts.some((part) => part.length > 1000)) {
+      return { error: 'Each accepted answer must be 1,000 characters or fewer' };
+    }
     const opts = item.options && typeof item.options === 'object' && !Array.isArray(item.options)
       ? item.options
       : {};
@@ -310,11 +313,14 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
       if (entries.length < 2 || entries.length > BULK_OPTION_KEYS.length) {
         return { error: `Choice questions must have between 2 and ${BULK_OPTION_KEYS.length} options` };
       }
-      storedOptions = {};
+      const validEntries = [];
       const seenKeys = new Set();
       const seenValues = new Set();
       for (const [k, v] of entries) {
         const key = String(k).trim();
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          return { error: `Unsupported option key "${key}"` };
+        }
         const val = toSafeTrimmedString(v);
         if (!key || val === null || !val) {
           return { error: `Option "${k}" must be a non-empty string` };
@@ -329,8 +335,9 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
         }
         seenKeys.add(keyLower);
         seenValues.add(valLower);
-        storedOptions[key] = val;
+        validEntries.push([key, val]);
       }
+      storedOptions = Object.fromEntries(validEntries);
     } else {
       return { error: 'Options must be an array or object with at least 2 entries' };
     }
@@ -377,8 +384,7 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
   const rawReward = item.rewardAmount;
   if (rawReward !== undefined && rawReward !== null && rawReward !== '' && rawReward !== 0) {
     if (
-      typeof rawReward === 'boolean' ||
-      Array.isArray(rawReward) ||
+      (typeof rawReward !== 'number' && typeof rawReward !== 'string') ||
       (typeof rawReward === 'string' && !rawReward.trim())
     ) {
       return { error: 'rewardAmount must be an integer between 1 and 1,000,000' };
@@ -392,6 +398,12 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
 
   let parsedMaxWinners = 2;
   if (item.maxWinners !== undefined && item.maxWinners !== null && item.maxWinners !== '') {
+    if (
+      (typeof item.maxWinners !== 'number' && typeof item.maxWinners !== 'string') ||
+      (typeof item.maxWinners === 'string' && !item.maxWinners.trim())
+    ) {
+      return { error: 'maxWinners must be an integer between 1 and 10' };
+    }
     const raw = Number(item.maxWinners);
     if (!Number.isInteger(raw) || raw < 1 || raw > 10) {
       return { error: 'maxWinners must be an integer between 1 and 10' };

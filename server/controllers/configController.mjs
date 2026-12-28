@@ -59,23 +59,41 @@ export const updateRewardConfig = async (req, res) => {
     return res.status(400).json({ error: 'No valid fields provided to update.' });
   }
 
-  const current = await getCachedConfig();
-  const nextNumerator = updates.pointsToCashNumerator ?? current.pointsToCashNumerator;
-  const nextDenominator = updates.pointsToCashDenominator ?? current.pointsToCashDenominator;
-  if (nextNumerator / nextDenominator > MAX_UGX_PER_POINT_RATIO) {
-    return res.status(400).json({
-      error: `Exchange rate cannot exceed ${MAX_UGX_PER_POINT_RATIO} UGX per point.`,
-    });
-  }
-
   updates.updatedBy = req.user.id;
 
-  const config = await prisma.appConfig.upsert({
-    where: { id: 'singleton' },
-    update: updates,
-    create: { id: 'singleton', ...updates },
-  });
+  let txResult;
+  try {
+    txResult = await prisma.$transaction(
+      async (tx) => {
+        const current = await tx.appConfig.findUnique({ where: { id: 'singleton' } });
+        const nextNumerator = updates.pointsToCashNumerator ?? current?.pointsToCashNumerator ?? 2000;
+        const nextDenominator = updates.pointsToCashDenominator ?? current?.pointsToCashDenominator ?? 50;
+        if (nextNumerator / nextDenominator > MAX_UGX_PER_POINT_RATIO) {
+          return { ratioError: `Exchange rate cannot exceed ${MAX_UGX_PER_POINT_RATIO} UGX per point.` };
+        }
+        const config = await tx.appConfig.upsert({
+          where: { id: 'singleton' },
+          update: updates,
+          create: { id: 'singleton', ...updates },
+        });
+        return { config };
+      },
+      { isolationLevel: 'Serializable' },
+    );
+  } catch (err) {
+    if (err?.code === 'P2034') {
+      return res.status(409).json({
+        error: 'Configuration was updated concurrently. Please retry.',
+      });
+    }
+    throw err;
+  }
 
+  if (txResult.ratioError) {
+    return res.status(400).json({ error: txResult.ratioError });
+  }
+
+  const { config } = txResult;
   await invalidateRewardConfigCache();
 
   return res.json({

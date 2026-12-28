@@ -862,6 +862,7 @@ export const approveAd = async (req, res) => {
       existing.approvedAt &&
       Date.now() - new Date(existing.approvedAt).getTime() < MODERATION_REPLAY_WINDOW_MS
     ) {
+      adsCache.clear();
       const ad = await prisma.ad.findUnique({ where: { id: adId } });
       return res.json({ success: true, message: 'Ad approved successfully', data: serializeBigInt(ad) });
     }
@@ -875,8 +876,7 @@ export const approveAd = async (req, res) => {
     }
     if (
       expectedDate &&
-      existing.updatedAt &&
-      Math.abs(new Date(existing.updatedAt).getTime() - expectedDate.getTime()) > 1000
+      (!existing.updatedAt || new Date(existing.updatedAt).getTime() !== expectedDate.getTime())
     ) {
       return res.status(409).json({
         success: false,
@@ -887,7 +887,7 @@ export const approveAd = async (req, res) => {
       where: {
         id: adId,
         OR: [{ status: 'pending' }, { status: 'paused', approvedAt: null }],
-        ...(expectedDate && existing.updatedAt ? { updatedAt: existing.updatedAt } : {}),
+        ...(expectedDate ? { updatedAt: expectedDate } : {}),
       },
       data: {
         status: 'approved',
@@ -901,8 +901,8 @@ export const approveAd = async (req, res) => {
     if (transition.count !== 1) {
       return res.status(409).json({ success: false, message: 'Ad status changed concurrently' });
     }
-    const ad = await prisma.ad.findUnique({ where: { id: adId } });
     adsCache.clear();
+    const ad = await prisma.ad.findUnique({ where: { id: adId } });
     return res.json({ success: true, message: "Ad approved successfully", data: serializeBigInt(ad) });
   } catch (error) {
     console.error("Error approving ad:", error);
@@ -934,6 +934,7 @@ export const rejectAd = async (req, res) => {
       existing.updatedAt &&
       Date.now() - new Date(existing.updatedAt).getTime() < MODERATION_REPLAY_WINDOW_MS
     ) {
+      adsCache.clear();
       const ad = await prisma.ad.findUnique({ where: { id: adId } });
       return res.json({ success: true, message: 'Ad rejected', data: serializeBigInt(ad) });
     }
@@ -964,8 +965,8 @@ export const rejectAd = async (req, res) => {
     if (transition.count !== 1) {
       return res.status(409).json({ success: false, message: 'Ad status changed concurrently' });
     }
-    const ad = await prisma.ad.findUnique({ where: { id: adId } });
     adsCache.clear();
+    const ad = await prisma.ad.findUnique({ where: { id: adId } });
     return res.json({ success: true, message: "Ad rejected", data: serializeBigInt(ad) });
   } catch (error) {
     console.error("Error rejecting ad:", error);
@@ -1056,7 +1057,16 @@ export const getPendingAds = async (req, res) => {
     ]);
 
     const signedAds = await Promise.all(
-      ads.map(async (ad) => ({ ...ad, ...(await signAdUrls(ad)) }))
+      ads.map(async (ad) => {
+        const safeAd = {
+          ...ad,
+          r2ImageKey: ad.r2ImageKey && isOwnedAdStorageKey(ad.r2ImageKey, ad.userId) ? ad.r2ImageKey : null,
+          r2VideoKey: ad.r2VideoKey && isOwnedAdStorageKey(ad.r2VideoKey, ad.userId) ? ad.r2VideoKey : null,
+          r2ThumbnailKey:
+            ad.r2ThumbnailKey && isOwnedAdStorageKey(ad.r2ThumbnailKey, ad.userId) ? ad.r2ThumbnailKey : null,
+        };
+        return { ...ad, ...(await signAdUrls(safeAd)) };
+      })
     );
 
     return res.json({

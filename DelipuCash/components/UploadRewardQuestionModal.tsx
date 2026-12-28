@@ -130,6 +130,21 @@ export function UploadRewardQuestionModal({
     return Object.keys(newErrors).length === 0;
   };
 
+  const updateFormField = <K extends keyof typeof formData>(
+    field: K,
+    value: (typeof formData)[K],
+    errorKey?: string,
+  ) => {
+    setFormData((prev) => ({ ...prev, [field]: value }));
+    const key = errorKey ?? String(field);
+    setErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
   const resetAndClose = () => {
     setFormData({
       text: "",
@@ -258,7 +273,7 @@ export function UploadRewardQuestionModal({
               <FormInput
                 placeholder="Enter your question"
                 value={formData.text}
-                onChangeText={(text) => setFormData(prev => ({ ...prev, text }))}
+                onChangeText={(text) => updateFormField('text', text)}
                 multiline
                 numberOfLines={3}
                 error={errors.text}
@@ -272,26 +287,26 @@ export function UploadRewardQuestionModal({
               <FormInput
                 placeholder="Option A"
                 value={formData.option1}
-                onChangeText={(text) => setFormData(prev => ({ ...prev, option1: text }))}
+                onChangeText={(text) => updateFormField('option1', text, 'options')}
                 error={errors.options}
                 touched={Boolean(errors.options)}
               />
               <FormInput
                 placeholder="Option B"
                 value={formData.option2}
-                onChangeText={(text) => setFormData(prev => ({ ...prev, option2: text }))}
+                onChangeText={(text) => updateFormField('option2', text, 'options')}
                 error={errors.options}
                 touched={Boolean(errors.options)}
               />
               <FormInput
                 placeholder="Option C (optional)"
                 value={formData.option3}
-                onChangeText={(text) => setFormData(prev => ({ ...prev, option3: text }))}
+                onChangeText={(text) => updateFormField('option3', text, 'options')}
               />
               <FormInput
                 placeholder="Option D (optional)"
                 value={formData.option4}
-                onChangeText={(text) => setFormData(prev => ({ ...prev, option4: text }))}
+                onChangeText={(text) => updateFormField('option4', text, 'options')}
               />
             </View>
 
@@ -301,7 +316,7 @@ export function UploadRewardQuestionModal({
               <FormInput
                 placeholder="Enter matching option text or key (A–D)"
                 value={formData.correctAnswer}
-                onChangeText={(text) => setFormData(prev => ({ ...prev, correctAnswer: text }))}
+                onChangeText={(text) => updateFormField('correctAnswer', text)}
                 error={errors.correctAnswer}
                 touched={Boolean(errors.correctAnswer)}
               />
@@ -315,7 +330,7 @@ export function UploadRewardQuestionModal({
                   <FormInput
                     placeholder="Reward Amount (UGX)"
                     value={formData.rewardAmount}
-                    onChangeText={(text) => setFormData(prev => ({ ...prev, rewardAmount: text }))}
+                    onChangeText={(text) => updateFormField('rewardAmount', text)}
                     keyboardType="number-pad"
                     error={errors.rewardAmount}
                     touched={Boolean(errors.rewardAmount)}
@@ -325,7 +340,7 @@ export function UploadRewardQuestionModal({
                   <FormInput
                     placeholder="Max Winners (1-10)"
                     value={formData.maxWinners}
-                    onChangeText={(text) => setFormData(prev => ({ ...prev, maxWinners: text }))}
+                    onChangeText={(text) => updateFormField('maxWinners', text)}
                     keyboardType="number-pad"
                     error={errors.maxWinners}
                     touched={Boolean(errors.maxWinners)}
@@ -335,7 +350,7 @@ export function UploadRewardQuestionModal({
               <FormInput
                 placeholder="Expiry Hours (1-168)"
                 value={formData.expiryHours}
-                onChangeText={(text) => setFormData(prev => ({ ...prev, expiryHours: text }))}
+                onChangeText={(text) => updateFormField('expiryHours', text)}
                 keyboardType="number-pad"
                 error={errors.expiryHours}
                 touched={Boolean(errors.expiryHours)}
@@ -357,7 +372,7 @@ export function UploadRewardQuestionModal({
                       key={provider}
                       onPress={() => {
                         triggerHaptic("selection");
-                        setFormData(prev => ({ ...prev, paymentProvider: provider }));
+                        updateFormField('paymentProvider', provider);
                       }}
                       style={[
                         styles.providerOption,
@@ -385,7 +400,7 @@ export function UploadRewardQuestionModal({
               <FormInput
                 placeholder="Phone Number (e.g. 0770000000)"
                 value={formData.phoneNumber}
-                onChangeText={(text) => setFormData(prev => ({ ...prev, phoneNumber: text }))}
+                onChangeText={(text) => updateFormField('phoneNumber', text)}
                 keyboardType="phone-pad"
                 error={errors.phoneNumber}
                 touched={Boolean(errors.phoneNumber)}
