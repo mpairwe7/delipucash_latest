@@ -29,8 +29,15 @@ import {
 } from "@/services/adHooksRefactored";
 import { useShouldShowAds } from "@/services/useShouldShowAds";
 import {
-  BannerAd,
+  useAdUIStore,
+  selectDismissedAdIds,
+  selectBlockedAdvertisers,
+  filterDisplayableAds,
+} from "@/store/AdUIStore";
+import { useShallow } from "zustand/react/shallow";
+import {
   AdCarousel,
+  AdPlacementWrapper,
   BetweenContentAd,
 } from "@/components/ads";
 import { useSearch } from "@/hooks/useSearch";
@@ -56,7 +63,7 @@ import {
   Wallet,
   Zap,
 } from "lucide-react-native";
-import React, { useCallback, useState, useMemo } from "react";
+import React, { useCallback, useState, useMemo, useRef } from "react";
 import {
   RefreshControl,
   ScrollView,
@@ -202,35 +209,60 @@ export default function HomePage(): React.ReactElement {
 
   // Ad hooks - gated by premium status (premium users see no ads)
   const { shouldShowAds } = useShouldShowAds();
-  const { data: featuredAds, refetch: refetchFeaturedAds } = useFeaturedAds(3, { enabled: shouldShowAds });
-  const { data: bannerAds, refetch: refetchBannerAds } = useBannerAds(2, { enabled: shouldShowAds });
-  const { data: homeAds, refetch: refetchHomeAds } = useAdsForPlacement('home', 3, { enabled: shouldShowAds });
-  const recordAdClick = useRecordAdClick();
-  const recordAdImpression = useRecordAdImpression();
+  const { dismissedAdIds, blockedAdvertisers } = useAdUIStore(
+    useShallow((s) => ({
+      dismissedAdIds: selectDismissedAdIds(s),
+      blockedAdvertisers: selectBlockedAdvertisers(s),
+    }))
+  );
+  const { data: rawFeaturedAds, refetch: refetchFeaturedAds } = useFeaturedAds(3, { enabled: shouldShowAds });
+  const { data: rawBannerAds, refetch: refetchBannerAds } = useBannerAds(2, { enabled: shouldShowAds });
+  const { data: rawHomeAds, refetch: refetchHomeAds } = useAdsForPlacement('home', 3, { enabled: shouldShowAds });
+  const adFilterOptions = useMemo(
+    () => ({ shouldShowAds, dismissedAdIds, blockedAdvertisers }),
+    [shouldShowAds, dismissedAdIds, blockedAdvertisers]
+  );
+  const featuredAds = useMemo(
+    () => filterDisplayableAds(rawFeaturedAds, adFilterOptions),
+    [rawFeaturedAds, adFilterOptions]
+  );
+  const bannerAds = useMemo(
+    () => filterDisplayableAds(rawBannerAds, adFilterOptions),
+    [rawBannerAds, adFilterOptions]
+  );
+  const homeAds = useMemo(
+    () => filterDisplayableAds(rawHomeAds, adFilterOptions),
+    [rawHomeAds, adFilterOptions]
+  );
+  const { mutate: recordAdClickMutate } = useRecordAdClick();
+  const { mutate: recordAdImpressionMutate } = useRecordAdImpression();
+  const impressedAdIdsRef = useRef<Set<string>>(new Set());
 
   // Ad interaction handlers with analytics
   const handleAdClick = useCallback((ad: Ad) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    recordAdClick.mutate({
+    recordAdClickMutate({
       adId: ad.id,
       placement: 'home',
     });
-  }, [recordAdClick]);
+  }, [recordAdClickMutate]);
 
   const handleAdImpression = useCallback((ad: Ad) => {
-    recordAdImpression.mutate({
+    if (!ad.id || impressedAdIdsRef.current.has(ad.id)) return;
+    impressedAdIdsRef.current.add(ad.id);
+    recordAdImpressionMutate({
       adId: ad.id,
       placement: 'home',
-      duration: 0,
+      duration: ad.videoUrl ? 2000 : 1000,
       wasVisible: true,
       viewportPercentage: 100,
     });
-  }, [recordAdImpression]);
+  }, [recordAdImpressionMutate]);
 
   const onRefresh = useCallback(async (): Promise<void> => {
     setRefreshing(true);
     setClaimFeedback(null);
-    await Promise.all([
+    const tasks: Promise<unknown>[] = [
       refetch(),
       refetchVideos(),
       refetchQuestions(),
@@ -238,12 +270,13 @@ export default function HomePage(): React.ReactElement {
       refetchUpcomingSurveys(),
       refetchDailyReward(),
       refetchStats(),
-      refetchFeaturedAds(),
-      refetchBannerAds(),
-      refetchHomeAds(),
-    ]);
+    ];
+    if (shouldShowAds) {
+      tasks.push(refetchFeaturedAds(), refetchBannerAds(), refetchHomeAds());
+    }
+    await Promise.all(tasks);
     setRefreshing(false);
-  }, [refetch, refetchVideos, refetchQuestions, refetchRunningSurveys, refetchUpcomingSurveys, refetchDailyReward, refetchStats, refetchFeaturedAds, refetchBannerAds, refetchHomeAds]);
+  }, [refetch, refetchVideos, refetchQuestions, refetchRunningSurveys, refetchUpcomingSurveys, refetchDailyReward, refetchStats, shouldShowAds, refetchFeaturedAds, refetchBannerAds, refetchHomeAds]);
 
   const handleClaimDailyReward = useCallback(async () => {
     setClaimFeedback(null);
@@ -553,7 +586,7 @@ export default function HomePage(): React.ReactElement {
             <AdCarousel
               ads={featuredAds}
               onAdClick={handleAdClick}
-              onAdLoad={() => featuredAds[0] && handleAdImpression(featuredAds[0])}
+              onImpression={handleAdImpression}
               autoScrollInterval={6000}
               style={styles.featuredAdCarousel}
             />
@@ -607,7 +640,7 @@ export default function HomePage(): React.ReactElement {
           <BetweenContentAd
             ad={homeAds[0]}
             onAdClick={handleAdClick}
-            onAdLoad={() => handleAdImpression(homeAds[0])}
+            onImpression={handleAdImpression}
             variant="native"
             style={styles.betweenContentAd}
           />
@@ -665,10 +698,14 @@ export default function HomePage(): React.ReactElement {
         {/* Banner Ad - Before Statistics (Industry Standard: Natural content break) */}
         {bannerAds && bannerAds.length > 0 && (
           <View style={styles.bannerAdContainer}>
-            <BannerAd
+            <AdPlacementWrapper
               ad={bannerAds[0]}
+              placement="banner-bottom"
+              contextType="home"
+              showDismissButton={false}
               onAdClick={handleAdClick}
-              onAdLoad={() => handleAdImpression(bannerAds[0])}
+              onImpression={handleAdImpression}
+              trackViewability
               style={styles.bannerAd}
             />
           </View>

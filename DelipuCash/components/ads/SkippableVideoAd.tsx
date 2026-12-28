@@ -41,10 +41,12 @@ import {
   Pressable,
   useWindowDimensions,
   ActivityIndicator,
-  Image,
-  Linking,
+  AppState,
+  AppStateStatus,
 } from 'react-native';
-import { useScreenReader } from '@/utils/accessibility';
+import { Image } from 'expo-image';
+import { useReducedMotion, useScreenReader } from '@/utils/accessibility';
+import { getAdCtaLabel, openSafeAdUrl } from '@/utils/adUrl';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
@@ -101,6 +103,9 @@ export interface SkippableVideoAdProps {
   variant?: 'default' | 'inline' | 'fullscreen' | 'story';
   /** Show CTA overlay */
   showCTA?: boolean;
+  isVisible?: boolean;
+  /** Show Sponsored/Ad disclosure badge (default: true) */
+  showSponsoredBadge?: boolean;
   /** Skip callback */
   onSkip?: (ad: Ad, watchedSeconds: number) => void;
   /** Complete callback (watched 100%) */
@@ -120,22 +125,6 @@ export interface SkippableVideoAdProps {
 }
 
 // ============================================================================
-// CONSTANTS
-// ============================================================================
-
-const CTA_CONFIG: Record<string, { label: string; icon: string }> = {
-  learn_more: { label: 'Learn More', icon: 'info' },
-  shop_now: { label: 'Shop Now', icon: 'cart' },
-  sign_up: { label: 'Sign Up', icon: 'user-plus' },
-  download: { label: 'Download', icon: 'download' },
-  get_offer: { label: 'Get Offer', icon: 'gift' },
-  book_now: { label: 'Book Now', icon: 'calendar' },
-  apply_now: { label: 'Apply Now', icon: 'check' },
-  subscribe: { label: 'Subscribe', icon: 'bell' },
-  watch_video: { label: 'Watch More', icon: 'play' },
-};
-
-// ============================================================================
 // COMPONENT
 // ============================================================================
 
@@ -149,6 +138,8 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
   maxHeight = 300,
   variant = 'default',
   showCTA = true,
+  isVisible = true,
+  showSponsoredBadge = true,
   onSkip,
   onComplete,
   onCTAPress,
@@ -159,26 +150,31 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
   testID,
 }) => {
   const { colors } = useTheme();
+  const reducedMotion = useReducedMotion();
 
   // ========== STATE ==========
-  const [isPlaying, setIsPlaying] = useState(autoPlay);
+  const [isPlaying, setIsPlaying] = useState(autoPlay && isVisible);
   const [isMuted, setIsMuted] = useState(initialMuted);
   const [isBuffering, setIsBuffering] = useState(true);
   const [hasError, setHasError] = useState(false);
   const [showThumbnail, setShowThumbnail] = useState(true);
+  const [thumbnailFailed, setThumbnailFailed] = useState(false);
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
-  const [canSkip, setCanSkip] = useState(false);
-  const [skipCountdown, setSkipCountdown] = useState(skipAfterSeconds);
   const [controlsVisible, setControlsVisible] = useState(true);
   const isScreenReaderEnabled = useScreenReader();
-  const [hasCompleted, setHasCompleted] = useState(false);
 
   // ========== REFS ==========
   const controlsTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const skipIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const progressIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const viewabilityStartRef = useRef<number>(0);
+  const completionFiredRef = useRef(false);
+  const prevCanSkipRef = useRef(false);
+  const userPausedRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  const canSkip = currentTime >= skipAfterSeconds;
+  const skipCountdown = Math.max(0, Math.ceil(skipAfterSeconds - currentTime));
+  const ctaVisible = showCTA && currentTime >= 3;
 
   // ========== ANIMATIONS ==========
   const progressWidth = useSharedValue(0);
@@ -187,14 +183,14 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
 
   // ========== VIDEO PLAYER ==========
   const videoUrl = ad.videoUrl || '';
-  const thumbnailUrl = ad.thumbnailUrl || ad.imageUrl || '';
-  const ctaConfig = CTA_CONFIG[ad.callToAction || 'learn_more'] || CTA_CONFIG.learn_more;
+  const thumbnailUrl = thumbnailFailed ? '' : (ad.thumbnailUrl || ad.imageUrl || '');
+  const ctaLabel = getAdCtaLabel(ad.callToAction);
 
   const player = useVideoPlayer(videoUrl, (p) => {
     try {
       p.loop = loop;
       p.muted = isMuted;
-      if (autoPlay && !showThumbnail) {
+      if (autoPlay && isVisible && !showThumbnail) {
         p.play();
       }
     } catch (error) {
@@ -204,9 +200,30 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
 
   // ========== EFFECTS ==========
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setHasError(false);
+    setIsBuffering(true);
+    setShowThumbnail(true);
+    setThumbnailFailed(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setControlsVisible(true);
+    completionFiredRef.current = false;
+    prevCanSkipRef.current = false;
+    userPausedRef.current = false;
+    progressWidth.value = 0;
+    ctaSlide.value = 0;
+  }, [ad.id, ad.videoUrl, progressWidth, ctaSlide]);
+
   // Start viewability tracking
   useEffect(() => {
-    viewabilityStartRef.current = Date.now();
     AdFrequencyManager.startViewabilityTracking(ad.id);
     onLoad?.(ad);
 
@@ -222,6 +239,7 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
     let thumbnailTimer: ReturnType<typeof setTimeout> | null = null;
 
     const statusSub = player.addListener('statusChange', (event) => {
+      if (!isMountedRef.current) return;
       if (event.status === 'readyToPlay') {
         setIsBuffering(false);
         setHasError(false);
@@ -230,7 +248,15 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
         if (thumbnailTimer) clearTimeout(thumbnailTimer);
         thumbnailTimer = setTimeout(() => {
           thumbnailTimer = null;
+          if (!isMountedRef.current) return;
           setShowThumbnail(false);
+          if (autoPlay && isVisible && !userPausedRef.current && AppState.currentState === 'active') {
+            try {
+              player.play();
+            } catch {
+              // Player may be released
+            }
+          }
         }, 300);
       } else if (event.status === 'loading') {
         setIsBuffering(true);
@@ -242,6 +268,7 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
     });
 
     const playingSub = player.addListener('playingChange', (event) => {
+      if (!isMountedRef.current) return;
       setIsPlaying(event.isPlaying);
     });
 
@@ -250,11 +277,39 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
       statusSub.remove();
       playingSub.remove();
     };
-  }, [player, ad, onError]);
+  }, [player, ad, autoPlay, isVisible, onError]);
+
+  useEffect(() => {
+    if (!isVisible && player) {
+      try {
+        player.pause();
+        setIsPlaying(false);
+      } catch {
+        // Player may be released
+      }
+    }
+  }, [isVisible, player]);
+
+  useEffect(() => {
+    const appStateRef = { current: AppState.currentState };
+    const handleAppStateChange = (nextAppState: AppStateStatus) => {
+      if (appStateRef.current === 'active' && nextAppState !== 'active' && player) {
+        try {
+          player.pause();
+          setIsPlaying(false);
+        } catch {
+          // Player may be released
+        }
+      }
+      appStateRef.current = nextAppState;
+    };
+    const sub = AppState.addEventListener('change', handleAppStateChange);
+    return () => sub.remove();
+  }, [player]);
 
   // Progress tracking
   useEffect(() => {
-    if (!isPlaying || !player) return;
+    if (!isPlaying || !isVisible || !player) return;
 
     progressIntervalRef.current = setInterval(() => {
       try {
@@ -266,15 +321,13 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
 
         if (total > 0) {
           const progress = (current / total) * 100;
-          progressWidth.value = withTiming(progress, { duration: 100 });
+          progressWidth.value = reducedMotion ? progress : withTiming(progress, { duration: 100 });
           onProgress?.(progress, current, total);
 
-          // Update viewability
           AdFrequencyManager.updateViewability(ad.id, true, 100);
 
-          // Check for completion
-          if (current >= total - 0.5 && !hasCompleted) {
-            setHasCompleted(true);
+          if (current >= total - 0.5 && !completionFiredRef.current) {
+            completionFiredRef.current = true;
             onComplete?.(ad);
           }
         }
@@ -288,34 +341,16 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
         clearInterval(progressIntervalRef.current);
       }
     };
-  }, [isPlaying, player, ad, onProgress, onComplete, hasCompleted, progressWidth]);
+  }, [isPlaying, isVisible, player, ad, onProgress, onComplete, progressWidth, reducedMotion]);
 
-  // Skip countdown
   useEffect(() => {
-    if (!isPlaying || canSkip) return;
-
-    skipIntervalRef.current = setInterval(() => {
-      setSkipCountdown((prev) => {
-        if (prev <= 1) {
-          setCanSkip(true);
-          skipButtonScale.value = withSpring(1.1, { damping: 8 }, () => {
-            skipButtonScale.value = withSpring(1);
-          });
-          if (skipIntervalRef.current) {
-            clearInterval(skipIntervalRef.current);
-          }
-          return 0;
-        }
-        return prev - 1;
+    if (canSkip && !prevCanSkipRef.current && !reducedMotion) {
+      skipButtonScale.value = withSpring(1.1, { damping: 8 }, () => {
+        skipButtonScale.value = withSpring(1);
       });
-    }, 1000);
-
-    return () => {
-      if (skipIntervalRef.current) {
-        clearInterval(skipIntervalRef.current);
-      }
-    };
-  }, [isPlaying, canSkip, skipButtonScale]);
+    }
+    prevCanSkipRef.current = canSkip;
+  }, [canSkip, reducedMotion, skipButtonScale]);
 
   // Auto-hide controls
   useEffect(() => {
@@ -334,10 +369,10 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
 
   // CTA slide-in animation after 3 seconds
   useEffect(() => {
-    if (showCTA && currentTime >= 3) {
-      ctaSlide.value = withSpring(1);
+    if (ctaVisible) {
+      ctaSlide.value = reducedMotion ? 1 : withSpring(1);
     }
-  }, [currentTime, showCTA, ctaSlide]);
+  }, [ctaVisible, ctaSlide, reducedMotion]);
 
   // ========== HANDLERS ==========
 
@@ -345,14 +380,17 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
     if (!player) return;
 
     if (showThumbnail) {
+      userPausedRef.current = false;
       setShowThumbnail(false);
       player.play();
       return;
     }
 
     if (isPlaying) {
+      userPausedRef.current = true;
       player.pause();
     } else {
+      userPausedRef.current = false;
       player.play();
     }
   }, [player, isPlaying, showThumbnail]);
@@ -366,23 +404,45 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
 
   const handleSkip = useCallback(() => {
     if (!canSkip) return;
-    
+
     player?.pause();
     onSkip?.(ad, currentTime);
   }, [canSkip, player, ad, currentTime, onSkip]);
 
   const handleCTA = useCallback(() => {
     if (ad.targetUrl) {
-      Linking.openURL(ad.targetUrl).catch(console.error);
+      openSafeAdUrl(ad.targetUrl);
     }
     onCTAPress?.(ad);
   }, [ad, onCTAPress]);
 
-  const handleRetry = useCallback(() => {
+  const handleRetry = useCallback(async () => {
     setHasError(false);
     setIsBuffering(true);
-    player?.play();
-  }, [player]);
+    completionFiredRef.current = false;
+    setCurrentTime(0);
+    try {
+      if (player && videoUrl) {
+        await player.replaceAsync(videoUrl);
+        if (
+          isMountedRef.current &&
+          isVisible &&
+          !userPausedRef.current &&
+          AppState.currentState === 'active'
+        ) {
+          player.play();
+        }
+      } else {
+        setIsBuffering(false);
+        setHasError(true);
+      }
+    } catch {
+      if (isMountedRef.current) {
+        setIsBuffering(false);
+        setHasError(true);
+      }
+    }
+  }, [player, videoUrl, isVisible]);
 
   const handleTapControls = useCallback(() => {
     setControlsVisible(true);
@@ -434,9 +494,7 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
       <Pressable
         style={styles.videoContainer}
         onPress={handleTapControls}
-        accessible
-        accessibilityRole="button"
-        accessibilityLabel={`Sponsored video ad: ${ad.title || 'Advertisement'}. ${isPlaying ? 'Playing' : 'Paused'}. ${canSkip ? 'Tap to skip' : `Skip available in ${skipCountdown} seconds`}`}
+        accessible={false}
       >
         {/* Video Player */}
         <VideoView
@@ -447,28 +505,31 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
         />
 
         {/* Thumbnail Overlay */}
-        {showThumbnail && thumbnailUrl && (
+        {showThumbnail && thumbnailUrl ? (
           <Animated.View
             style={styles.thumbnailOverlay}
-            exiting={FadeOut.duration(300)}
+            exiting={reducedMotion ? undefined : FadeOut.duration(300)}
           >
             <Image
               source={{ uri: thumbnailUrl }}
               style={styles.thumbnail}
-              resizeMode="cover"
+              recyclingKey={ad.id}
+              contentFit="cover"
+              transition={reducedMotion ? 0 : 150}
+              onError={() => setThumbnailFailed(true)}
             />
             <TouchableOpacity
               style={styles.playButton}
               onPress={handlePlayPause}
-              accessibilityLabel="Play video"
+              accessibilityLabel={`Play sponsored video: ${ad.title || 'Advertisement'}`}
               accessibilityRole="button"
             >
               <View style={[styles.playButtonBg, { backgroundColor: withAlpha(colors.primary, 0.9) }]}>
-                <Play size={32} color="#FFFFFF" fill="#FFFFFF" />
+                <Play size={32} color={colors.primaryText} fill={colors.primaryText} />
               </View>
             </TouchableOpacity>
           </Animated.View>
-        )}
+        ) : null}
 
         {/* Buffering Indicator */}
         {isBuffering && !hasError && (
@@ -481,16 +542,17 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
         {hasError && (
           <Animated.View
             style={[styles.errorOverlay, { backgroundColor: withAlpha('#000000', 0.8) }]}
-            entering={FadeIn}
+            entering={reducedMotion ? undefined : FadeIn}
           >
             <Text style={styles.errorText}>Failed to load video</Text>
             <TouchableOpacity
               style={[styles.retryButton, { backgroundColor: colors.primary }]}
               onPress={handleRetry}
               accessibilityLabel="Retry loading video"
+              accessibilityRole="button"
             >
-              <RefreshCw size={18} color="#FFFFFF" />
-              <Text style={styles.retryText}>Retry</Text>
+              <RefreshCw size={18} color={colors.primaryText} />
+              <Text style={[styles.retryText, { color: colors.primaryText }]}>Retry</Text>
             </TouchableOpacity>
           </Animated.View>
         )}
@@ -507,19 +569,21 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
         {controlsVisible && (
           <Animated.View
             style={styles.topControls}
-            entering={FadeIn.duration(200)}
-            exiting={FadeOut.duration(200)}
+            entering={reducedMotion ? undefined : FadeIn.duration(200)}
+            exiting={reducedMotion ? undefined : FadeOut.duration(200)}
           >
             {/* Sponsored Badge */}
-            <View style={[styles.sponsoredBadge, { backgroundColor: withAlpha('#000000', 0.6) }]}>
-              <Text style={styles.sponsoredText}>AD</Text>
-            </View>
+            {showSponsoredBadge ? (
+              <View style={[styles.sponsoredBadge, { backgroundColor: withAlpha('#000000', 0.65) }]}>
+                <Text style={styles.sponsoredText}>AD</Text>
+              </View>
+            ) : <View />}
 
             {/* Mute Button */}
             <TouchableOpacity
               style={[styles.controlButton, { backgroundColor: withAlpha('#000000', 0.6) }]}
               onPress={handleMuteToggle}
-              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
               accessibilityLabel={isMuted ? 'Unmute' : 'Mute'}
               accessibilityRole="button"
             >
@@ -535,21 +599,22 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
         {/* Skip Button (Right Side) */}
         <Animated.View
           style={[styles.skipContainer, skipButtonAnimatedStyle]}
-          entering={SlideInRight.duration(300)}
+          entering={reducedMotion ? undefined : SlideInRight.duration(300)}
         >
           <TouchableOpacity
             style={[
               styles.skipButton,
               {
                 backgroundColor: canSkip
-                  ? withAlpha('#FFFFFF', 0.9)
-                  : withAlpha('#000000', 0.6),
+                  ? withAlpha('#FFFFFF', 0.92)
+                  : withAlpha('#000000', 0.65),
               },
             ]}
             onPress={handleSkip}
             disabled={!canSkip}
             accessibilityLabel={canSkip ? 'Skip ad' : `Skip available in ${skipCountdown} seconds`}
             accessibilityRole="button"
+            accessibilityState={{ disabled: !canSkip }}
           >
             {canSkip ? (
               <>
@@ -567,15 +632,21 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
 
         {/* CTA Overlay (Bottom Right) */}
         {showCTA && ad.targetUrl && (
-          <Animated.View style={[styles.ctaContainer, ctaAnimatedStyle]}>
+          <Animated.View
+            style={[styles.ctaContainer, ctaAnimatedStyle]}
+            pointerEvents={ctaVisible ? 'auto' : 'none'}
+            accessibilityElementsHidden={!ctaVisible}
+            importantForAccessibility={ctaVisible ? 'yes' : 'no-hide-descendants'}
+          >
             <TouchableOpacity
               style={[styles.ctaButton, { backgroundColor: colors.primary }]}
               onPress={handleCTA}
-              accessibilityLabel={`${ctaConfig.label}. Opens ${ad.title || 'advertiser'} website`}
+              disabled={!ctaVisible}
+              accessibilityLabel={`${ctaLabel}. Opens ${ad.title || 'advertiser'} website`}
               accessibilityRole="link"
             >
               <Text style={[styles.ctaText, { color: colors.primaryText }]}>
-                {ctaConfig.label}
+                {ctaLabel}
               </Text>
               <ExternalLink size={14} color={colors.primaryText} />
             </TouchableOpacity>
@@ -586,13 +657,14 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
         {controlsVisible && !isBuffering && !hasError && !showThumbnail && (
           <Animated.View
             style={styles.centerPlayButton}
-            entering={FadeIn.duration(150)}
-            exiting={FadeOut.duration(150)}
+            entering={reducedMotion ? undefined : FadeIn.duration(150)}
+            exiting={reducedMotion ? undefined : FadeOut.duration(150)}
           >
             <TouchableOpacity
               style={[styles.centerPlayBg, { backgroundColor: withAlpha('#000000', 0.5) }]}
               onPress={handlePlayPause}
               accessibilityLabel={isPlaying ? 'Pause' : 'Play'}
+              accessibilityRole="button"
             >
               {isPlaying ? (
                 <Pause size={36} color="#FFFFFF" fill="#FFFFFF" />
@@ -614,7 +686,7 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
               ]}
             />
           </View>
-          
+
           {/* Time Display */}
           {controlsVisible && (
             <View style={styles.timeContainer}>
@@ -629,8 +701,8 @@ const SkippableVideoAdComponent: React.FC<SkippableVideoAdProps> = ({
         {controlsVisible && (
           <Animated.View
             style={styles.bottomInfo}
-            entering={SlideInUp.duration(200)}
-            exiting={FadeOut.duration(150)}
+            entering={reducedMotion ? undefined : SlideInUp.duration(200)}
+            exiting={reducedMotion ? undefined : FadeOut.duration(150)}
           >
             <Text style={styles.adTitle} numberOfLines={1}>
               {ad.title || 'Sponsored'}
@@ -718,6 +790,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.xs,
+    minHeight: COMPONENT_SIZE.touchTarget,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.full,
@@ -752,14 +825,14 @@ const styles = StyleSheet.create({
   },
   sponsoredText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
-    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontSize: 11,
     color: '#FFFFFF',
     letterSpacing: 1,
   },
   controlButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
+    borderRadius: COMPONENT_SIZE.touchTarget / 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -784,6 +857,7 @@ const styles = StyleSheet.create({
   skipText: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.sm,
+    fontVariant: ['tabular-nums'],
   },
 
   // CTA
@@ -845,8 +919,9 @@ const styles = StyleSheet.create({
   },
   timeText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.xs,
+    fontSize: 11,
     color: '#FFFFFF',
+    fontVariant: ['tabular-nums'],
     textShadowColor: 'rgba(0,0,0,0.5)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 2,

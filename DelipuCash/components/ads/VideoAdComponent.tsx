@@ -10,16 +10,22 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  Image,
   useWindowDimensions,
-  Platform,
   ActivityIndicator,
   Pressable,
   AppState,
   AppStateStatus,
-  Linking,
 } from 'react-native';
-import { useScreenReader } from '@/utils/accessibility';
+import { Image } from 'expo-image';
+import { useReducedMotion, useScreenReader } from '@/utils/accessibility';
+import { openSafeAdUrl, getAdCtaLabel } from '@/utils/adUrl';
+import {
+  useTheme,
+  COMPONENT_SIZE,
+  TYPOGRAPHY,
+  RADIUS,
+  SPACING,
+} from '@/utils/theme';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
@@ -40,55 +46,24 @@ import { getBestThumbnailUrl } from '../../utils/thumbnail-utils';
 // CONSTANTS
 // ============================================================================
 
-const COLORS = {
-  primary: '#0FC2C0',
-  primaryDark: '#0A8F8D',
-  secondary: '#007B55',
-  success: '#388E3C',
-  warning: '#F9A825',
-  error: '#D32F2F',
-  text: '#263238',
-  textSecondary: '#607D8B',
-  textMuted: '#90A4AE',
-  background: '#FFFFFF',
-  surface: '#F5F5F5',
-  overlay: 'rgba(0, 0, 0, 0.6)',
-  overlayLight: 'rgba(0, 0, 0, 0.3)',
-  border: '#E0E0E0',
-  youtube: '#FF0000',
-  google: '#4285F4',
-};
+const YOUTUBE_ACCENT = '#FF0000';
+const SCRIM_LIGHT = 'rgba(0, 0, 0, 0.35)';
 
-const FONTS = {
-  regular: Platform.OS === 'ios' ? 'Avenir' : 'sans-serif',
-  medium: Platform.OS === 'ios' ? 'Avenir-Medium' : 'sans-serif-medium',
-  bold: Platform.OS === 'ios' ? 'Avenir-Heavy' : 'sans-serif-medium',
-};
-
-// ============================================================================
-// CTA CONFIGURATION - Industry Standard Call-to-Action Mapping
-// ============================================================================
-
-type CTAType = 'learn_more' | 'shop_now' | 'sign_up' | 'download' | 'book_now' |
-  'contact_us' | 'get_quote' | 'subscribe' | 'watch_now' | 'play_now' | 'apply_now';
-
-interface CTAConfig {
-  label: string;
-  icon: string;
-}
-
-const CTA_CONFIG: Record<CTAType, CTAConfig> = {
-  learn_more: { label: 'Learn More', icon: 'information-circle-outline' },
-  shop_now: { label: 'Shop Now', icon: 'cart-outline' },
-  sign_up: { label: 'Sign Up', icon: 'person-add-outline' },
-  download: { label: 'Download', icon: 'download-outline' },
-  book_now: { label: 'Book Now', icon: 'calendar-outline' },
-  contact_us: { label: 'Contact Us', icon: 'mail-outline' },
-  get_quote: { label: 'Get Quote', icon: 'document-text-outline' },
-  subscribe: { label: 'Subscribe', icon: 'notifications-outline' },
-  watch_now: { label: 'Watch Now', icon: 'play-circle-outline' },
-  play_now: { label: 'Play Now', icon: 'game-controller-outline' },
-  apply_now: { label: 'Apply Now', icon: 'checkmark-circle-outline' },
+const CTA_ICONS: Record<string, string> = {
+  learn_more: 'information-circle-outline',
+  shop_now: 'cart-outline',
+  sign_up: 'person-add-outline',
+  download: 'download-outline',
+  book_now: 'calendar-outline',
+  contact_us: 'mail-outline',
+  get_quote: 'document-text-outline',
+  get_offer: 'pricetag-outline',
+  subscribe: 'notifications-outline',
+  watch_now: 'play-circle-outline',
+  watch_more: 'play-circle-outline',
+  watch_video: 'play-circle-outline',
+  play_now: 'game-controller-outline',
+  apply_now: 'checkmark-circle-outline',
 };
 
 // ============================================================================
@@ -109,6 +84,7 @@ interface VideoAdComponentProps {
   showControls?: boolean;
   showThumbnail?: boolean;
   showSkipButton?: boolean;
+  showSponsoredBadge?: boolean;
   skipAfterSeconds?: number;
   aspectRatio?: number;
   maxHeight?: number;
@@ -149,7 +125,11 @@ const ControlButtonComponent = ({
     accessibilityState={{ disabled }}
     hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
   >
-    <Ionicons name={icon as any} size={size} color={disabled ? COLORS.textMuted : color} />
+    <Ionicons
+      name={icon as any}
+      size={size}
+      color={disabled ? 'rgba(255, 255, 255, 0.4)' : color}
+    />
   </TouchableOpacity>
 );
 ControlButtonComponent.displayName = 'ControlButton';
@@ -180,6 +160,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
   showControls = true,
   showThumbnail = true,
   showSkipButton = true,
+  showSponsoredBadge = true,
   skipAfterSeconds = 5,
   aspectRatio = 16 / 9,
   maxHeight = 300,
@@ -187,6 +168,9 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
   isVisible = true,
   style,
 }) => {
+  const { colors } = useTheme();
+  const reducedMotion = useReducedMotion();
+
   // ========== STATE (called unconditionally) ==========
   const [isPlaying, setIsPlaying] = useState(autoPlay);
   const [isMuted, setIsMuted] = useState(initialMuted);
@@ -245,44 +229,59 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    setError(null);
+    setIsBuffering(false);
+    setShowingThumbnail(showThumbnail);
+    setThumbnailUrl(null);
+    setCurrentTime(0);
+    setDuration(0);
+    setControlsVisible(true);
+    completionFiredRef.current = false;
+    progressWidth.value = 0;
+  }, [ad?.id, ad?.videoUrl, showThumbnail, progressWidth]);
+
   // Load thumbnail
   useEffect(() => {
     if (!isValidAd) return;
+    let cancelled = false;
 
     const loadThumbnail = async () => {
       if (ad.thumbnailUrl) {
-        setThumbnailUrl(ad.thumbnailUrl);
+        if (!cancelled) setThumbnailUrl(ad.thumbnailUrl);
         return;
       }
 
       if (ad.imageUrl) {
-        setThumbnailUrl(ad.imageUrl);
+        if (!cancelled) setThumbnailUrl(ad.imageUrl);
         return;
       }
 
       if (ad.videoUrl) {
         setIsLoadingThumbnail(true);
         try {
-          // Convert Ad to AdWithMedia format (null -> undefined)
           const adWithMedia = {
             thumbnailUrl: ad.thumbnailUrl ?? undefined,
             videoUrl: ad.videoUrl ?? undefined,
             imageUrl: ad.imageUrl ?? undefined,
           };
           const generated = await getBestThumbnailUrl(adWithMedia);
-          if (isMountedRef.current) setThumbnailUrl(generated);
+          if (!cancelled && isMountedRef.current) setThumbnailUrl(generated);
         } catch (err) {
           console.error('Error generating thumbnail:', err);
-          if (isMountedRef.current) {
-            setThumbnailUrl('https://images.unsplash.com/photo-1574717024653-61fd2cf4d44d?w=400&h=300&fit=crop');
+          if (!cancelled && isMountedRef.current) {
+            setThumbnailUrl(null);
           }
         } finally {
-          if (isMountedRef.current) setIsLoadingThumbnail(false);
+          if (!cancelled && isMountedRef.current) setIsLoadingThumbnail(false);
         }
       }
     };
 
     loadThumbnail();
+    return () => {
+      cancelled = true;
+    };
   }, [ad, isValidAd]);
 
   // Video player status subscription
@@ -290,19 +289,23 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
     if (!videoPlayer || !isValidAd) return;
 
     const statusSubscription = videoPlayer.addListener('statusChange', (event) => {
+      if (!isMountedRef.current) return;
       const status = event.status;
       if (status === 'readyToPlay') {
         setIsBuffering(false);
+        setError(null);
         onAdLoad?.();
       } else if (status === 'loading') {
         setIsBuffering(true);
       } else if (status === 'error') {
+        setIsBuffering(false);
         setError('Failed to load video');
         onAdError?.('Failed to load video');
       }
     });
 
     const playingSubscription = videoPlayer.addListener('playingChange', (event) => {
+      if (!isMountedRef.current) return;
       setIsPlaying(event.isPlaying);
     });
 
@@ -366,11 +369,11 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
         setDuration(total);
         
         if (total > 0) {
-          progressWidth.value = withTiming((current / total) * 100, { duration: 100 });
-          onVideoProgress?.(Math.round((current / total) * 100), current, total);
+          const pct = (current / total) * 100;
+          progressWidth.value = reducedMotion ? pct : withTiming(pct, { duration: 100 });
+          onVideoProgress?.(Math.round(pct), current, total);
         }
 
-        // Check for video completion (one-shot guard prevents repeated calls)
         if (current >= total - 0.5 && total > 0 && !completionFiredRef.current) {
           completionFiredRef.current = true;
           onVideoComplete?.(ad);
@@ -383,15 +386,13 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
         clearInterval(progressIntervalRef.current);
       }
     };
-  }, [isPlaying, videoPlayer, ad, onVideoProgress, onVideoComplete, progressWidth, isValidAd]);
-
-  // (Skip countdown is derived from currentTime — see canSkip/skipCountdown above.)
+  }, [isPlaying, videoPlayer, ad, onVideoProgress, onVideoComplete, progressWidth, isValidAd, reducedMotion]);
 
   // Auto-hide controls
   useEffect(() => {
     if (isPlaying && controlsVisible && !isScreenReaderEnabled) {
       controlsTimeoutRef.current = setTimeout(() => {
-        controlsOpacity.value = withTiming(0, { duration: 300 });
+        controlsOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 300 });
         setControlsVisible(false);
       }, 3000);
     }
@@ -401,7 +402,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
         clearTimeout(controlsTimeoutRef.current);
       }
     };
-  }, [isPlaying, controlsVisible, isScreenReaderEnabled, controlsOpacity]);
+  }, [isPlaying, controlsVisible, isScreenReaderEnabled, controlsOpacity, reducedMotion]);
 
   // ========== HANDLERS ==========
 
@@ -418,12 +419,13 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
       videoPlayer?.play();
     }
 
-    // Animate play button
-    playButtonScale.value = withSequence(
-      withSpring(0.8),
-      withSpring(1)
-    );
-  }, [showingThumbnail, isPlaying, videoPlayer, playButtonScale]);
+    if (!reducedMotion) {
+      playButtonScale.value = withSequence(
+        withSpring(0.8),
+        withSpring(1)
+      );
+    }
+  }, [showingThumbnail, isPlaying, videoPlayer, playButtonScale, reducedMotion]);
 
   const handleMuteToggle = useCallback(() => {
     const newMuted = !isMuted;
@@ -458,16 +460,39 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
 
   const handleAdClick = useCallback(() => {
     onAdClick?.(ad);
-    // Open targetUrl if present (industry standard: ad click → landing page)
     if (ad.targetUrl) {
-      Linking.openURL(ad.targetUrl).catch(() => {});
+      openSafeAdUrl(ad.targetUrl);
     }
   }, [ad, onAdClick]);
 
+  const handleRetry = useCallback(async () => {
+    setError(null);
+    setIsBuffering(true);
+    setShowingThumbnail(false);
+    completionFiredRef.current = false;
+    setCurrentTime(0);
+    try {
+      if (videoPlayer && ad?.videoUrl) {
+        await videoPlayer.replaceAsync(ad.videoUrl);
+        if (isMountedRef.current) {
+          videoPlayer.play();
+        }
+      } else {
+        setShowingThumbnail(true);
+        setIsBuffering(false);
+      }
+    } catch {
+      if (isMountedRef.current) {
+        setIsBuffering(false);
+        setError('Failed to load video');
+      }
+    }
+  }, [videoPlayer, ad?.videoUrl]);
+
   const handleShowControls = useCallback(() => {
-    controlsOpacity.value = withTiming(1, { duration: 200 });
+    controlsOpacity.value = reducedMotion ? 1 : withTiming(1, { duration: 200 });
     setControlsVisible(true);
-  }, [controlsOpacity]);
+  }, [controlsOpacity, reducedMotion]);
 
   // ========== ANIMATED STYLES ==========
 
@@ -499,37 +524,34 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
   if (error) {
     return (
       <View style={[styles.container, { height: calculatedHeight }, style]}>
-        <View style={styles.errorContainer}>
-          <Ionicons name="alert-circle-outline" size={48} color={COLORS.error} />
-          <Text style={styles.errorText}>{error}</Text>
+        <View style={[styles.errorContainer, { backgroundColor: colors.card }]}>
+          <Ionicons name="alert-circle-outline" size={48} color={colors.error} />
+          <Text style={[styles.errorText, { color: colors.textSecondary }]}>{error}</Text>
           <TouchableOpacity
-            style={styles.retryButton}
-            onPress={() => {
-              setError(null);
-              setShowingThumbnail(true);
-            }}
+            style={[styles.retryButton, { backgroundColor: colors.primary }]}
+            onPress={handleRetry}
             accessible
             accessibilityLabel="Retry loading video"
             accessibilityRole="button"
           >
-            <Text style={styles.retryButtonText}>Retry</Text>
+            <Text style={[styles.retryButtonText, { color: colors.primaryText }]}>Retry</Text>
           </TouchableOpacity>
         </View>
       </View>
     );
   }
 
+  const ctaLabel = getAdCtaLabel(ad.callToAction);
+  const ctaIcon = CTA_ICONS[ad.callToAction || 'learn_more'] || 'information-circle-outline';
+
   return (
-    <View 
+    <View
       style={[styles.container, { height: calculatedHeight }, style]}
-      accessible
-      accessibilityLabel={`Video advertisement: ${ad.title}`}
-      accessibilityHint="Tap to play or pause the video"
     >
       {/* Video Player */}
       {!showingThumbnail && ad.videoUrl && (
-        <Pressable 
-          onPress={handleShowControls} 
+        <Pressable
+          onPress={handleShowControls}
           style={styles.videoWrapper}
           accessible={false}
         >
@@ -546,28 +568,31 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
       {showingThumbnail && (
         <Animated.View
           style={styles.thumbnailContainer}
-          entering={FadeIn.duration(300)}
-          exiting={FadeOut.duration(300)}
+          entering={reducedMotion ? undefined : FadeIn.duration(300)}
+          exiting={reducedMotion ? undefined : FadeOut.duration(300)}
         >
           {isLoadingThumbnail ? (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={COLORS.primary} />
-              <Text style={styles.loadingText}>Loading...</Text>
+            <View style={[styles.loadingContainer, { backgroundColor: colors.card }]}>
+              <ActivityIndicator size="large" color={colors.primaryAccent} />
+              <Text style={[styles.loadingText, { color: colors.textSecondary }]}>Loading...</Text>
             </View>
           ) : thumbnailUrl ? (
             <Image
               source={{ uri: thumbnailUrl }}
               style={styles.thumbnail}
-              resizeMode="cover"
+              recyclingKey={ad.id}
+              contentFit="cover"
+              transition={reducedMotion ? 0 : 150}
+              onError={() => setThumbnailUrl(null)}
               accessible
-              accessibilityLabel="Video thumbnail"
+              accessibilityLabel={`Video thumbnail for ${ad.title}`}
             />
           ) : (
             <LinearGradient
-              colors={[COLORS.surface, '#E3E3E3']}
+              colors={[colors.card, colors.background]}
               style={styles.placeholderGradient}
             >
-              <Ionicons name="videocam-outline" size={48} color={COLORS.textMuted} />
+              <Ionicons name="videocam-outline" size={48} color={colors.textMuted} />
             </LinearGradient>
           )}
 
@@ -576,12 +601,12 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
             style={styles.bigPlayButton}
             onPress={handlePlayPause}
             accessible
-            accessibilityLabel="Play video"
+            accessibilityLabel={`Play video advertisement: ${ad.title}`}
             accessibilityRole="button"
           >
             <Animated.View style={[styles.bigPlayButtonInner, playButtonAnimatedStyle]}>
               <LinearGradient
-                colors={[COLORS.youtube, '#CC0000']}
+                colors={[YOUTUBE_ACCENT, '#CC0000']}
                 style={styles.playButtonGradient}
               >
                 <Ionicons name="play" size={32} color="#FFFFFF" style={styles.playIcon} />
@@ -594,7 +619,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
       {/* Buffering Indicator */}
       {isBuffering && !showingThumbnail && (
         <View style={styles.bufferingContainer}>
-          <ActivityIndicator size="large" color={COLORS.primary} />
+          <ActivityIndicator size="large" color="#FFFFFF" />
           <Text style={styles.bufferingText}>Buffering...</Text>
         </View>
       )}
@@ -608,14 +633,14 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
             style={styles.topGradient}
           >
             <View style={styles.topControls}>
-              {ad.sponsored && (
+              {showSponsoredBadge && (
                 <View style={styles.sponsoredBadge}>
                   <Text style={styles.sponsoredText}>Ad</Text>
                 </View>
               )}
               <View style={styles.topTitleContainer}>
                 {ad.headline && (
-                  <Text style={styles.adHeadline} numberOfLines={1}>
+                  <Text style={[styles.adHeadline, { color: colors.primaryAccent }]} numberOfLines={1}>
                     {ad.headline}
                   </Text>
                 )}
@@ -636,7 +661,12 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
           </LinearGradient>
 
           {/* Center Play/Pause Button */}
-          <Pressable style={styles.centerControls} onPress={handlePlayPause}>
+          <Pressable
+            style={styles.centerControls}
+            onPress={handlePlayPause}
+            accessibilityRole="button"
+            accessibilityLabel={isPlaying ? 'Pause video' : 'Play video'}
+          >
             <Animated.View style={playButtonAnimatedStyle}>
               <View style={styles.centerPlayButton}>
                 <Ionicons
@@ -686,24 +716,17 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
               </View>
 
               <View style={styles.rightControls}>
-                {/* Dynamic CTA Button */}
-                {(() => {
-                  const ctaType = (ad.callToAction as CTAType) || 'learn_more';
-                  const ctaConfig = CTA_CONFIG[ctaType] || CTA_CONFIG.learn_more;
-                  return (
-                    <TouchableOpacity
-                      style={styles.learnMoreButton}
-                      onPress={handleAdClick}
-                      accessible
-                      accessibilityLabel={`${ctaConfig.label}: ${ad.title}`}
-                      accessibilityRole="button"
-                    >
-                      <Ionicons name={ctaConfig.icon as any} size={14} color="#FFFFFF" style={{ marginRight: 4 }} />
-                      <Text style={styles.learnMoreText}>{ctaConfig.label}</Text>
-                      <Ionicons name="chevron-forward" size={16} color="#FFFFFF" />
-                    </TouchableOpacity>
-                  );
-                })()}
+                <TouchableOpacity
+                  style={[styles.learnMoreButton, { backgroundColor: colors.primary }]}
+                  onPress={handleAdClick}
+                  accessible
+                  accessibilityLabel={`${ctaLabel}: ${ad.title}`}
+                  accessibilityRole="button"
+                >
+                  <Ionicons name={ctaIcon as any} size={14} color={colors.primaryText} style={{ marginRight: 4 }} />
+                  <Text style={[styles.learnMoreText, { color: colors.primaryText }]}>{ctaLabel}</Text>
+                  <Ionicons name="chevron-forward" size={16} color={colors.primaryText} />
+                </TouchableOpacity>
 
                 {onFullscreen && (
                   <ControlButton
@@ -720,7 +743,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
           {showSkipButton && (
             <Animated.View
               style={styles.skipButtonContainer}
-              entering={SlideInUp.delay(300).duration(400)}
+              entering={reducedMotion ? undefined : SlideInUp.delay(300).duration(400)}
             >
               <TouchableOpacity
                 style={[
@@ -737,7 +760,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
                 {canSkip ? (
                   <>
                     <Text style={styles.skipButtonText}>Skip Ad</Text>
-                    <Ionicons name="play-skip-forward" size={16} color="#FFFFFF" />
+                    <Ionicons name="play-skip-forward" size={16} color="#000000" />
                   </>
                 ) : (
                   <Text style={styles.skipCountdownText}>
@@ -751,7 +774,7 @@ const VideoAdComponent: React.FC<VideoAdComponentProps> = ({
       )}
 
       {/* Minimal Variant - Just Video Indicator */}
-      {variant === 'minimal' && !showingThumbnail && (
+      {variant === 'minimal' && !showingThumbnail && showSponsoredBadge && (
         <View style={styles.minimalIndicator}>
           <View style={styles.minimalDot} />
           <Text style={styles.minimalText}>AD</Text>
@@ -831,13 +854,11 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
   },
   loadingText: {
-    marginTop: 12,
-    color: COLORS.textSecondary,
-    fontFamily: FONTS.regular,
-    fontSize: 14,
+    marginTop: SPACING.md,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
 
   // Error
@@ -845,27 +866,25 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: COLORS.surface,
-    padding: 20,
+    padding: SPACING.lg,
   },
   errorText: {
-    marginTop: 12,
-    color: COLORS.textSecondary,
-    fontFamily: FONTS.regular,
-    fontSize: 14,
+    marginTop: SPACING.md,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
     textAlign: 'center',
   },
   retryButton: {
-    marginTop: 16,
-    paddingHorizontal: 24,
-    paddingVertical: 10,
-    backgroundColor: COLORS.primary,
-    borderRadius: 8,
+    marginTop: SPACING.base,
+    paddingHorizontal: SPACING.lg,
+    paddingVertical: SPACING.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    justifyContent: 'center',
+    borderRadius: RADIUS.sm,
   },
   retryButtonText: {
-    color: '#FFFFFF',
-    fontFamily: FONTS.medium,
-    fontSize: 14,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
 
   // Buffering
@@ -873,13 +892,13 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: COLORS.overlayLight,
+    backgroundColor: SCRIM_LIGHT,
   },
   bufferingText: {
-    marginTop: 12,
+    marginTop: SPACING.md,
     color: '#FFFFFF',
-    fontFamily: FONTS.regular,
-    fontSize: 14,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
 
   // Controls Overlay
@@ -890,8 +909,8 @@ const styles = StyleSheet.create({
 
   // Top Controls
   topGradient: {
-    paddingTop: 12,
-    paddingHorizontal: 16,
+    paddingTop: SPACING.md,
+    paddingHorizontal: SPACING.base,
     paddingBottom: 40,
   },
   topControls: {
@@ -899,37 +918,39 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   sponsoredBadge: {
-    backgroundColor: 'rgba(255, 255, 255, 0.9)',
-    paddingHorizontal: 8,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    paddingHorizontal: SPACING.sm,
     paddingVertical: 4,
-    borderRadius: 4,
-    marginRight: 8,
+    borderRadius: RADIUS.xs,
+    marginRight: SPACING.sm,
   },
   sponsoredText: {
-    color: COLORS.text,
-    fontFamily: FONTS.bold,
-    fontSize: 10,
+    color: '#111827',
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: 11,
     textTransform: 'uppercase',
   },
   topTitleContainer: {
     flex: 1,
-    marginRight: 8,
+    marginRight: SPACING.sm,
   },
   adHeadline: {
-    color: COLORS.primary,
-    fontFamily: FONTS.medium,
-    fontSize: 10,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: 11,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
     marginBottom: 2,
   },
   adTitle: {
     color: '#FFFFFF',
-    fontFamily: FONTS.medium,
-    fontSize: 14,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
   infoButton: {
-    padding: 4,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   // Center Controls
@@ -950,11 +971,11 @@ const styles = StyleSheet.create({
   // Bottom Controls
   bottomGradient: {
     paddingTop: 40,
-    paddingHorizontal: 16,
-    paddingBottom: 12,
+    paddingHorizontal: SPACING.base,
+    paddingBottom: SPACING.md,
   },
   progressContainer: {
-    marginBottom: 12,
+    marginBottom: SPACING.md,
   },
   progressTrack: {
     height: 3,
@@ -964,7 +985,7 @@ const styles = StyleSheet.create({
   },
   progressFill: {
     height: '100%',
-    backgroundColor: COLORS.youtube,
+    backgroundColor: YOUTUBE_ACCENT,
     borderRadius: 1.5,
   },
   timeContainer: {
@@ -974,8 +995,9 @@ const styles = StyleSheet.create({
   },
   timeText: {
     color: '#FFFFFF',
-    fontFamily: FONTS.regular,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: 11,
+    fontVariant: ['tabular-nums'],
   },
   bottomControls: {
     flexDirection: 'row',
@@ -985,16 +1007,16 @@ const styles = StyleSheet.create({
   leftControls: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 4,
   },
   rightControls: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: SPACING.sm,
   },
   controlButton: {
-    width: 40,
-    height: 40,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
     justifyContent: 'center',
     alignItems: 'center',
   },
@@ -1003,29 +1025,29 @@ const styles = StyleSheet.create({
   learnMoreButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: COLORS.primary,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 6,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    borderRadius: RADIUS.sm,
     gap: 4,
   },
   learnMoreText: {
-    color: '#FFFFFF',
-    fontFamily: FONTS.medium,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
     fontSize: 12,
   },
 
   // Skip Button (YouTube style)
   skipButtonContainer: {
     position: 'absolute',
-    bottom: 70,
+    bottom: 76,
     right: 0,
   },
   skipButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingHorizontal: SPACING.base,
+    paddingVertical: SPACING.sm,
     gap: 6,
   },
   skipButtonActive: {
@@ -1036,13 +1058,14 @@ const styles = StyleSheet.create({
   },
   skipButtonText: {
     color: '#000000',
-    fontFamily: FONTS.medium,
-    fontSize: 14,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
   skipCountdownText: {
     color: '#FFFFFF',
-    fontFamily: FONTS.regular,
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: 13,
+    fontVariant: ['tabular-nums'],
   },
 
   // Minimal Variant
@@ -1052,7 +1075,7 @@ const styles = StyleSheet.create({
     left: 8,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
+    backgroundColor: 'rgba(0, 0, 0, 0.75)',
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 4,
@@ -1062,12 +1085,12 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: COLORS.youtube,
+    backgroundColor: YOUTUBE_ACCENT,
   },
   minimalText: {
     color: '#FFFFFF',
-    fontFamily: FONTS.bold,
-    fontSize: 10,
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: 11,
     textTransform: 'uppercase',
   },
 });

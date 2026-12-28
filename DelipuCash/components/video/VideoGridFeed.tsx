@@ -10,7 +10,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { Image as ExpoImage } from 'expo-image';
-import { Eye, Heart, Play, RotateCcw } from 'lucide-react-native';
+import { ExternalLink, Eye, Heart, Info, Play, RotateCcw } from 'lucide-react-native';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   COMPONENT_SIZE,
   RADIUS,
@@ -35,6 +36,8 @@ export interface VideoGridFeedProps {
   onRetry?: () => void;
   onEndReached?: () => void;
   onSelectVideo: (video: Video) => void;
+  onAdCtaPress?: (video: Video) => void;
+  onAdFeedback?: (video: Video) => void;
   onScroll?: (offsetY: number) => void;
   headerHeight?: number;
   bottomInset?: number;
@@ -48,26 +51,48 @@ const VideoGridCard = memo(
     video,
     cardWidth,
     onPress,
+    onAdCtaPress,
+    onAdFeedback,
+    reducedMotion,
   }: {
     video: Video;
     cardWidth: number;
     onPress: (v: Video) => void;
+    onAdCtaPress?: (v: Video) => void;
+    onAdFeedback?: (v: Video) => void;
+    reducedMotion: boolean;
   }) => {
     const { colors } = useTheme();
-    const creatorName = video.user?.firstName
-      ? `${video.user.firstName}${video.user.lastName ? ` ${video.user.lastName}` : ''}`
-      : 'Creator';
-    const showYouTubeBadge = isYouTubeUrl(video.videoUrl);
+    const isSponsored = Boolean(video.isSponsored);
+    const creatorName = isSponsored
+      ? video.sponsorName || 'Sponsored'
+      : video.user?.firstName
+        ? `${video.user.firstName}${video.user.lastName ? ` ${video.user.lastName}` : ''}`
+        : 'Creator';
+    const showYouTubeBadge = !isSponsored && isYouTubeUrl(video.videoUrl);
+    const ctaLabel = video.ctaText || 'Learn More';
+
+    const handlePress = () => {
+      if (isSponsored && onAdCtaPress) {
+        onAdCtaPress(video);
+        return;
+      }
+      onPress(video);
+    };
 
     return (
       <Pressable
-        onPress={() => onPress(video)}
+        onPress={handlePress}
         style={[
           styles.card,
           { width: cardWidth, backgroundColor: colors.card, borderColor: colors.border },
         ]}
-        accessibilityRole="button"
-        accessibilityLabel={`${video.title || 'Untitled video'}. ${formatViews(video.views || 0)}.`}
+        accessibilityRole={isSponsored ? 'link' : 'button'}
+        accessibilityLabel={
+          isSponsored
+            ? `Sponsored: ${video.title || 'Advertisement'}. ${ctaLabel}`
+            : `${video.title || 'Untitled video'}. ${formatViews(video.views || 0)}.`
+        }
       >
         <View style={styles.thumbWrap}>
           <ExpoImage
@@ -76,15 +101,30 @@ const VideoGridCard = memo(
             contentFit="cover"
             cachePolicy="memory-disk"
             recyclingKey={video.id}
-            transition={150}
+            transition={reducedMotion ? 0 : 150}
           />
-          {showYouTubeBadge && (
+          {isSponsored ? (
+            <View style={styles.sponsoredBadge}>
+              <Text style={styles.sponsoredBadgeText}>Sponsored</Text>
+            </View>
+          ) : showYouTubeBadge ? (
             <View style={styles.ytBadge}>
               <Play size={10} color="#FFFFFF" fill="#FFFFFF" />
               <Text style={styles.ytBadgeText}>YT</Text>
             </View>
+          ) : null}
+          {isSponsored && onAdFeedback && (
+            <Pressable
+              onPress={() => onAdFeedback(video)}
+              hitSlop={10}
+              style={styles.adInfoButton}
+              accessibilityRole="button"
+              accessibilityLabel="Why am I seeing this ad?"
+            >
+              <Info size={14} color="#FFFFFF" />
+            </Pressable>
           )}
-          {(video.duration ?? 0) > 0 && (
+          {!isSponsored && (video.duration ?? 0) > 0 && (
             <View style={styles.durationPill}>
               <Text style={styles.durationText}>{formatDuration(video.duration ?? 0)}</Text>
             </View>
@@ -93,25 +133,34 @@ const VideoGridCard = memo(
 
         <View style={styles.cardBody}>
           <Text style={[styles.title, { color: colors.text }]} numberOfLines={2}>
-            {video.title || 'Untitled Video'}
+            {video.title || (isSponsored ? 'Sponsored Ad' : 'Untitled Video')}
           </Text>
           <Text style={[styles.creator, { color: colors.textMuted }]} numberOfLines={1}>
             {creatorName}
           </Text>
-          <View style={styles.statsRow}>
-            <View style={styles.statItem}>
-              <Eye size={11} color={colors.textMuted} />
-              <Text style={[styles.statText, { color: colors.textMuted }]}>
-                {formatCount(video.views || 0)}
+          {isSponsored ? (
+            <View style={[styles.ctaPill, { backgroundColor: colors.primary }]}>
+              <Text style={[styles.ctaPillText, { color: colors.primaryText }]} numberOfLines={1}>
+                {ctaLabel}
               </Text>
+              <ExternalLink size={11} color={colors.primaryText} strokeWidth={2.5} />
             </View>
-            <View style={styles.statItem}>
-              <Heart size={11} color={colors.textMuted} />
-              <Text style={[styles.statText, { color: colors.textMuted }]}>
-                {formatCount(video.likes || 0)}
-              </Text>
+          ) : (
+            <View style={styles.statsRow}>
+              <View style={styles.statItem}>
+                <Eye size={11} color={colors.textMuted} />
+                <Text style={[styles.statText, { color: colors.textMuted }]}>
+                  {formatCount(video.views || 0)}
+                </Text>
+              </View>
+              <View style={styles.statItem}>
+                <Heart size={11} color={colors.textMuted} />
+                <Text style={[styles.statText, { color: colors.textMuted }]}>
+                  {formatCount(video.likes || 0)}
+                </Text>
+              </View>
             </View>
-          </View>
+          )}
         </View>
       </Pressable>
     );
@@ -131,6 +180,8 @@ function VideoGridFeedComponent({
   onRetry,
   onEndReached,
   onSelectVideo,
+  onAdCtaPress,
+  onAdFeedback,
   onScroll,
   headerHeight = 0,
   bottomInset = 76,
@@ -139,14 +190,22 @@ function VideoGridFeedComponent({
   testID = 'video-grid-feed',
 }: VideoGridFeedProps): React.ReactElement {
   const { colors } = useTheme();
+  const reducedMotion = useReducedMotion();
   const { width: screenWidth } = useWindowDimensions();
   const cardWidth = Math.max(120, Math.floor((screenWidth - SPACING.sm * 3) / 2));
 
   const renderItem = useCallback(
     ({ item }: { item: Video }) => (
-      <VideoGridCard video={item} cardWidth={cardWidth} onPress={onSelectVideo} />
+      <VideoGridCard
+        video={item}
+        cardWidth={cardWidth}
+        onPress={onSelectVideo}
+        onAdCtaPress={onAdCtaPress}
+        onAdFeedback={onAdFeedback}
+        reducedMotion={reducedMotion}
+      />
     ),
-    [cardWidth, onSelectVideo],
+    [cardWidth, onSelectVideo, onAdCtaPress, onAdFeedback, reducedMotion],
   );
 
   const keyExtractor = useCallback((item: Video) => item.id, []);
@@ -283,6 +342,46 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: 9,
     letterSpacing: 0.4,
+  },
+  sponsoredBadge: {
+    position: 'absolute',
+    top: SPACING.xs,
+    left: SPACING.xs,
+    backgroundColor: withAlpha('#000000', 0.8),
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADIUS.sm,
+  },
+  sponsoredBadgeText: {
+    color: '#FFFFFF',
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: 11,
+    letterSpacing: 0.3,
+  },
+  adInfoButton: {
+    position: 'absolute',
+    top: SPACING.xs,
+    right: SPACING.xs,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: withAlpha('#000000', 0.72),
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ctaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 4,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 4,
+    borderRadius: RADIUS.full,
+    marginTop: 2,
+  },
+  ctaPillText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: 11,
   },
   durationPill: {
     position: 'absolute',

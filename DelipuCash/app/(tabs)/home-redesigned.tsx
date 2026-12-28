@@ -38,6 +38,8 @@ import {
   Platform,
   ListRenderItem,
   AccessibilityInfo,
+  ViewabilityConfig,
+  ViewToken,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, Href } from "expo-router";
@@ -121,6 +123,14 @@ import {
   useRecordAdImpression,
 } from "@/services/adHooksRefactored";
 import { useShouldShowAds } from "@/services/useShouldShowAds";
+import { AdFrequencyManager } from "@/services/adFrequencyManager";
+import {
+  useAdUIStore,
+  selectDismissedAdIds,
+  selectBlockedAdvertisers,
+  filterDisplayableAds,
+} from "@/store/AdUIStore";
+import { useShallow } from "zustand/react/shallow";
 import { useQuestionsLeaderboard } from "@/services/questionHooks";
 import {
   BannerAd,
@@ -131,6 +141,19 @@ import {
 } from "@/components/ads";
 import { useResponsiveLayout, FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import { useSearch } from '@/hooks/useSearch';
+
+const HOME_AD_VIEWABILITY_CONFIG: ViewabilityConfig = {
+  itemVisiblePercentThreshold: 50,
+  minimumViewTime: 0,
+};
+
+const HOME_AD_SECTION_TYPES = new Set<SectionType>([
+  "ad-banner",
+  "ad-native",
+  "ad-featured",
+  "ad-in-feed",
+  "ad-between-content",
+]);
 
 // Show the scroll-to-top FAB once the user has scrolled roughly past the
 // hero + wallet fold. Evaluated on the UI thread; only flips React state on change.
@@ -345,15 +368,35 @@ export default function HomePage(): React.ReactElement {
 
   // Ad hooks - gated by premium status and initial load
   const { shouldShowAds } = useShouldShowAds();
+  const { dismissedAdIds, blockedAdvertisers } = useAdUIStore(
+    useShallow((s) => ({
+      dismissedAdIds: selectDismissedAdIds(s),
+      blockedAdvertisers: selectBlockedAdvertisers(s),
+    }))
+  );
+  const dismissAd = useAdUIStore((s) => s.dismissAd);
   const { data: screenAds, refetch: refetchAds } = useScreenAds("home", {
     feedLimit: 4,
     bannerLimit: 3,
     featuredLimit: 2,
     enabled: shouldShowAds && !isInitialLoading,
   });
-  const bannerAds = screenAds?.bannerAds;
-  const homeAds = screenAds?.feedAds;
-  const featuredAds = screenAds?.featuredAds;
+  const adFilterOptions = useMemo(
+    () => ({ shouldShowAds, dismissedAdIds, blockedAdvertisers }),
+    [shouldShowAds, dismissedAdIds, blockedAdvertisers]
+  );
+  const bannerAds = useMemo(
+    () => filterDisplayableAds(screenAds?.bannerAds, adFilterOptions),
+    [screenAds?.bannerAds, adFilterOptions]
+  );
+  const homeAds = useMemo(
+    () => filterDisplayableAds(screenAds?.feedAds, adFilterOptions),
+    [screenAds?.feedAds, adFilterOptions]
+  );
+  const featuredAds = useMemo(
+    () => filterDisplayableAds(screenAds?.featuredAds, adFilterOptions),
+    [screenAds?.featuredAds, adFilterOptions]
+  );
   const recordAdClick = useRecordAdClick();
   const recordAdImpression = useRecordAdImpression();
 
@@ -471,17 +514,20 @@ export default function HomePage(): React.ReactElement {
     setRefreshing(true);
     triggerHaptic('light');
     try {
-      await Promise.allSettled([
+      const tasks: Promise<unknown>[] = [
         refetch(),
         refetchVideos(),
         refetchQuestions(),
         refetchRunningSurveys(),
         refetchUpcomingSurveys(),
         refetchDailyReward(),
-        refetchAds(),
         refetchLeaderboard(),
         refetchUnreadCount(),
-      ]);
+      ];
+      if (shouldShowAds) {
+        tasks.push(refetchAds());
+      }
+      await Promise.allSettled(tasks);
       AccessibilityInfo.announceForAccessibility("Dashboard refreshed");
     } finally {
       setRefreshing(false);
@@ -489,7 +535,7 @@ export default function HomePage(): React.ReactElement {
   }, [
     refetch, refetchVideos, refetchQuestions, refetchRunningSurveys,
     refetchUpcomingSurveys, refetchDailyReward,
-    refetchAds, refetchLeaderboard, refetchUnreadCount,
+    shouldShowAds, refetchAds, refetchLeaderboard, refetchUnreadCount,
   ]);
 
   const handleClaimDailyReward = useCallback(async () => {
@@ -581,39 +627,74 @@ export default function HomePage(): React.ReactElement {
     recordAdClickMutate({
       adId: ad.id,
       placement: "home",
-      deviceInfo: { platform: Platform.OS, version: Platform.Version.toString() },
+      deviceInfo: { platform: Platform.OS, version: String(Platform.Version ?? 'unknown') },
     });
   }, [recordAdClickMutate]);
 
+  const handleAdDismiss = useCallback((ad: { id: string }) => {
+    dismissAd(ad.id);
+    AdFrequencyManager.recordDismissal(ad.id).catch(() => {});
+  }, [dismissAd]);
+
   const impressedAdIdsRef = useRef<Set<string>>(new Set());
-  const impressionTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const adDwellTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const shouldShowAdsRef = useRef(shouldShowAds);
+  shouldShowAdsRef.current = shouldShowAds;
+  const recordAdImpressionMutateRef = useRef(recordAdImpressionMutate);
+  recordAdImpressionMutateRef.current = recordAdImpressionMutate;
 
   useEffect(() => {
-    const timers = impressionTimersRef.current;
+    const timers = adDwellTimersRef.current;
     return () => {
       timers.forEach((timer) => clearTimeout(timer));
       timers.clear();
     };
   }, []);
 
-  const handleAdImpression = useCallback((ad: { id?: string } | undefined) => {
-    const adId = ad?.id;
-    if (!adId || impressedAdIdsRef.current.has(adId) || impressionTimersRef.current.has(adId)) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      impressionTimersRef.current.delete(adId);
-      impressedAdIdsRef.current.add(adId);
-      recordAdImpressionMutate({
-        adId,
-        placement: "home",
-        duration: 500,
-        wasVisible: true,
-        viewportPercentage: 100,
-      });
-    }, 500);
-    impressionTimersRef.current.set(adId, timer);
-  }, [recordAdImpressionMutate]);
+  const viewabilityConfigCallbackPairs = useRef([
+    {
+      viewabilityConfig: HOME_AD_VIEWABILITY_CONFIG,
+      onViewableItemsChanged: ({ viewableItems }: { viewableItems: ViewToken[] }) => {
+        if (!shouldShowAdsRef.current) return;
+        const visibleAdIds = new Set<string>();
+
+        for (const token of viewableItems) {
+          if (!token.isViewable) continue;
+          const section = token.item as DashboardSection | undefined;
+          if (!section || !HOME_AD_SECTION_TYPES.has(section.type)) continue;
+          const ad = section.data as { id?: string; videoUrl?: string | null } | undefined;
+          const adId = ad?.id;
+          if (!adId || impressedAdIdsRef.current.has(adId)) continue;
+
+          visibleAdIds.add(adId);
+          if (!adDwellTimersRef.current.has(adId)) {
+            const isVideo = Boolean(ad.videoUrl?.trim());
+            const dwellMs = isVideo ? 2000 : 1000;
+            const timer = setTimeout(() => {
+              adDwellTimersRef.current.delete(adId);
+              if (impressedAdIdsRef.current.has(adId) || !shouldShowAdsRef.current) return;
+              impressedAdIdsRef.current.add(adId);
+              recordAdImpressionMutateRef.current({
+                adId,
+                placement: "home",
+                duration: dwellMs,
+                wasVisible: true,
+                viewportPercentage: 100,
+              });
+            }, dwellMs);
+            adDwellTimersRef.current.set(adId, timer);
+          }
+        }
+
+        adDwellTimersRef.current.forEach((timer, adId) => {
+          if (!visibleAdIds.has(adId)) {
+            clearTimeout(timer);
+            adDwellTimersRef.current.delete(adId);
+          }
+        });
+      },
+    },
+  ]);
 
   // Explore modal handlers
   const handleExplorePress = useCallback((itemId: string) => {
@@ -904,7 +985,8 @@ export default function HomePage(): React.ReactElement {
               <BannerAd
                 ad={item.data}
                 onAdClick={handleAdClick}
-                onAdLoad={() => handleAdImpression(item.data)}
+                onAdDismiss={handleAdDismiss}
+                showDismissButton={true}
                 style={styles.bannerAd}
               />
             </View>
@@ -1023,7 +1105,6 @@ export default function HomePage(): React.ReactElement {
               <NativeAd
                 ad={item.data}
                 onAdClick={handleAdClick}
-                onAdLoad={() => handleAdImpression(item.data)}
                 style={styles.nativeAd}
               />
             </View>
@@ -1036,8 +1117,10 @@ export default function HomePage(): React.ReactElement {
               <AdPlacementWrapper
                 ad={item.data}
                 placement="between-content"
+                contextType="home"
                 onAdClick={handleAdClick}
-                onAdLoad={() => handleAdImpression(item.data)}
+                showDismissButton={false}
+                trackViewability={false}
                 style={styles.featuredAdPlacement}
               />
             </View>
@@ -1051,7 +1134,7 @@ export default function HomePage(): React.ReactElement {
                 ad={item.data}
                 index={1}
                 onAdClick={handleAdClick}
-                onAdLoad={() => handleAdImpression(item.data)}
+                trackViewability={false}
                 style={styles.inFeedAd}
               />
             </View>
@@ -1064,7 +1147,6 @@ export default function HomePage(): React.ReactElement {
               <BetweenContentAd
                 ad={item.data}
                 onAdClick={handleAdClick}
-                onAdLoad={() => handleAdImpression(item.data)}
                 variant="native"
                 style={styles.betweenContentAd}
               />
@@ -1319,7 +1401,7 @@ export default function HomePage(): React.ReactElement {
       goToTransactions,
       goToInstantRewards,
       handleAdClick,
-      handleAdImpression,
+      handleAdDismiss,
       handleExplorePress,
       handleViewLeaderboard,
       handleOpportunityPress,
@@ -1421,6 +1503,7 @@ export default function HomePage(): React.ReactElement {
         updateCellsBatchingPeriod={150}
         windowSize={5}
         initialNumToRender={4}
+        viewabilityConfigCallbackPairs={viewabilityConfigCallbackPairs.current}
         // Performance optimizations
         maintainVisibleContentPosition={{
           minIndexForVisible: 0,

@@ -19,9 +19,10 @@
 import React, { memo, useCallback, useEffect, useRef } from 'react';
 import { StyleSheet, Text, View, AccessibilityInfo } from 'react-native';
 import Animated, { FadeIn } from 'react-native-reanimated';
-import { SmartAd } from './AdComponent';
+import { BannerAd } from './AdComponent';
 import { triggerHaptic } from '@/utils/quiz-utils';
 import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import {
   BORDER_WIDTH,
   RADIUS,
@@ -32,18 +33,13 @@ import {
 } from '@/utils/theme';
 import type { Ad } from '@/types';
 
-// ─── Props ──────────────────────────────────────────────────────────────────
+const IAB_DISPLAY_MS = 1000;
 
-interface SessionSummaryAdProps {
-  /** The ad to display (null = render nothing) */
+export interface SessionSummaryAdProps {
   ad: Ad | null;
-  /** Called when ad impression is tracked */
   onImpression?: () => void;
-  /** Called when user clicks the ad */
   onAdClick?: (ad: Ad) => void;
 }
-
-// ─── Component ──────────────────────────────────────────────────────────────
 
 export const SessionSummaryAd = memo(function SessionSummaryAd({
   ad,
@@ -54,16 +50,18 @@ export const SessionSummaryAd = memo(function SessionSummaryAd({
   const reducedMotion = useReducedMotion();
   const impressionTrackedForRef = useRef<string | null>(null);
 
-  // Track impression once per unique ad
   useEffect(() => {
-    if (ad && impressionTrackedForRef.current !== ad.id) {
+    if (!ad || impressionTrackedForRef.current === ad.id) return;
+    const timer = setTimeout(() => {
+      if (impressionTrackedForRef.current === ad.id) return;
       impressionTrackedForRef.current = ad.id;
       if (!reducedMotion) {
         triggerHaptic('light');
       }
       onImpression?.();
       AccessibilityInfo.announceForAccessibility('Sponsored content in session summary');
-    }
+    }, IAB_DISPLAY_MS);
+    return () => clearTimeout(timer);
   }, [ad, onImpression, reducedMotion]);
 
   const handleAdClick = useCallback((clickedAd: Ad) => {
@@ -74,25 +72,25 @@ export const SessionSummaryAd = memo(function SessionSummaryAd({
   if (!ad) return null;
 
   const enteringAnimation = reducedMotion
-    ? FadeIn.duration(0)
+    ? undefined
     : FadeIn.delay(600).duration(300);
 
   return (
     <Animated.View
       entering={enteringAnimation}
       style={styles.container}
-      accessible={true}
-      accessibilityRole="none"
-      accessibilityLabel="Sponsored content"
     >
-      {/* Sponsored divider */}
       <View style={styles.dividerRow}>
         <View style={[styles.dividerLine, { backgroundColor: withAlpha(colors.border, 0.5) }]} />
-        <Text style={[styles.dividerText, { color: colors.textMuted }]}>Sponsored</Text>
+        <Text
+          maxFontSizeMultiplier={FONT_SCALE.label}
+          style={[styles.dividerText, { color: colors.textMuted }]}
+        >
+          Sponsored
+        </Text>
         <View style={[styles.dividerLine, { backgroundColor: withAlpha(colors.border, 0.5) }]} />
       </View>
 
-      {/* Ad content — compact format */}
       <View
         style={[
           styles.adWrapper,
@@ -102,17 +100,16 @@ export const SessionSummaryAd = memo(function SessionSummaryAd({
           },
         ]}
       >
-        <SmartAd
+        <BannerAd
           ad={ad}
           onAdClick={handleAdClick}
+          showSponsoredBadge={false}
           style={styles.adContent}
         />
       </View>
     </Animated.View>
   );
 });
-
-// ─── Styles ─────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
   container: {
@@ -141,5 +138,7 @@ const styles = StyleSheet.create({
   },
   adContent: {
     borderRadius: RADIUS.md,
+    marginVertical: 0,
+    borderWidth: 0,
   },
 });

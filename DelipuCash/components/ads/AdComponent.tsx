@@ -4,18 +4,17 @@
  * Design System Compliant - Accessibility, Interactivity, UI Consistency
  */
 
-import React, { useEffect, useState, useCallback, memo } from 'react';
+import React, { useEffect, useState, useCallback, memo, useMemo } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  Image,
   useWindowDimensions,
   Platform,
   ActivityIndicator,
-  Linking,
 } from 'react-native';
+import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import Animated, {
@@ -25,6 +24,10 @@ import Animated, {
 } from 'react-native-reanimated';
 import type { Ad } from '../../types';
 import { getBestThumbnailUrl } from '../../utils/thumbnail-utils';
+import { getAdCtaLabel, openSafeAdUrl } from '../../utils/adUrl';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
+import { COMPONENT_SIZE, useTheme, withAlpha } from '@/utils/theme';
 import VideoAdComponent from './VideoAdComponent';
 
 // ============================================================================
@@ -63,7 +66,7 @@ const FONTS = {
 // ============================================================================
 
 type CTAType = 'learn_more' | 'shop_now' | 'sign_up' | 'download' | 'book_now' |
-  'contact_us' | 'get_quote' | 'subscribe' | 'watch_now' | 'play_now' | 'apply_now';
+  'contact_us' | 'get_quote' | 'get_offer' | 'subscribe' | 'watch_more' | 'watch_now' | 'watch_video' | 'play_now' | 'apply_now';
 
 interface CTAConfig {
   label: string;
@@ -74,55 +77,73 @@ interface CTAConfig {
 
 const CTA_CONFIG: Record<CTAType, CTAConfig> = {
   learn_more: {
-    label: 'Learn More',
+    label: getAdCtaLabel('learn_more'),
     icon: 'information-circle-outline',
     accessibilityHint: 'Opens more information about this product or service',
     variant: 'primary',
   },
   shop_now: {
-    label: 'Shop Now',
+    label: getAdCtaLabel('shop_now'),
     icon: 'cart-outline',
     accessibilityHint: 'Opens the shopping page for this product',
     variant: 'primary',
   },
   sign_up: {
-    label: 'Sign Up',
+    label: getAdCtaLabel('sign_up'),
     icon: 'person-add-outline',
     accessibilityHint: 'Opens registration page',
     variant: 'primary',
   },
   download: {
-    label: 'Download',
+    label: getAdCtaLabel('download'),
     icon: 'download-outline',
     accessibilityHint: 'Downloads the app or file',
     variant: 'primary',
   },
   book_now: {
-    label: 'Book Now',
+    label: getAdCtaLabel('book_now'),
     icon: 'calendar-outline',
     accessibilityHint: 'Opens booking page',
     variant: 'primary',
   },
   contact_us: {
-    label: 'Contact Us',
+    label: getAdCtaLabel('contact_us'),
     icon: 'mail-outline',
     accessibilityHint: 'Opens contact page',
     variant: 'outline',
   },
   get_quote: {
-    label: 'Get Quote',
+    label: getAdCtaLabel('get_quote'),
     icon: 'document-text-outline',
     accessibilityHint: 'Opens quote request page',
     variant: 'outline',
   },
+  get_offer: {
+    label: getAdCtaLabel('get_offer'),
+    icon: 'pricetag-outline',
+    accessibilityHint: 'Opens the promotional offer page',
+    variant: 'primary',
+  },
   subscribe: {
-    label: 'Subscribe',
+    label: getAdCtaLabel('subscribe'),
     icon: 'notifications-outline',
     accessibilityHint: 'Opens subscription page',
     variant: 'primary',
   },
+  watch_more: {
+    label: getAdCtaLabel('watch_more'),
+    icon: 'play-circle-outline',
+    accessibilityHint: 'Plays video content',
+    variant: 'primary',
+  },
   watch_now: {
     label: 'Watch Now',
+    icon: 'play-circle-outline',
+    accessibilityHint: 'Plays video content',
+    variant: 'primary',
+  },
+  watch_video: {
+    label: getAdCtaLabel('watch_video'),
     icon: 'play-circle-outline',
     accessibilityHint: 'Plays video content',
     variant: 'primary',
@@ -134,7 +155,7 @@ const CTA_CONFIG: Record<CTAType, CTAConfig> = {
     variant: 'primary',
   },
   apply_now: {
-    label: 'Apply Now',
+    label: getAdCtaLabel('apply_now'),
     icon: 'checkmark-circle-outline',
     accessibilityHint: 'Opens application form',
     variant: 'primary',
@@ -224,9 +245,12 @@ export interface AdComponentProps {
   onAdLoad?: () => void;
   onAdError?: (error: string) => void;
   onAdDismiss?: (ad: Ad) => void;
+  onMorePress?: (ad: Ad) => void;
   onVideoComplete?: (ad: Ad) => void;
   showDismissButton?: boolean;
+  showSponsoredBadge?: boolean;
   autoPlayVideo?: boolean;
+  isVisible?: boolean;
   style?: any;
 }
 
@@ -234,88 +258,90 @@ export interface AdComponentProps {
 // CUSTOM HOOKS
 // ============================================================================
 
-/**
- * Hook to manage thumbnail loading with fallbacks
- */
 const useThumbnail = (ad: Ad | null) => {
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
   const [isLoadingThumbnail, setIsLoadingThumbnail] = useState(false);
 
+  const adId = ad?.id;
+  const rawThumb = ad?.thumbnailUrl;
+  const rawImage = ad?.imageUrl;
+  const rawVideo = ad?.videoUrl;
+
   useEffect(() => {
-    if (!ad) {
+    let cancelled = false;
+
+    if (!adId) {
       setThumbnailUrl(null);
+      setIsLoadingThumbnail(false);
       return;
     }
 
-    const loadThumbnail = async () => {
-      // Priority 1: Use existing thumbnailUrl
-      if (ad.thumbnailUrl && ad.thumbnailUrl.trim() !== '') {
-        setThumbnailUrl(ad.thumbnailUrl);
-        return;
-      }
+    if (rawThumb && rawThumb.trim() !== '') {
+      setThumbnailUrl(rawThumb);
+      setIsLoadingThumbnail(false);
+      return;
+    }
 
-      // Priority 2: Use imageUrl as fallback
-      if (ad.imageUrl && ad.imageUrl.trim() !== '') {
-        setThumbnailUrl(ad.imageUrl);
-        return;
-      }
+    if (rawImage && rawImage.trim() !== '') {
+      setThumbnailUrl(rawImage);
+      setIsLoadingThumbnail(false);
+      return;
+    }
 
-      // Priority 3: Generate thumbnail from video
-      if (ad.videoUrl && ad.videoUrl.trim() !== '') {
-        setIsLoadingThumbnail(true);
-        try {
-          // Convert Ad to AdWithMedia format (null -> undefined)
-          const adWithMedia = {
-            thumbnailUrl: ad.thumbnailUrl ?? undefined,
-            videoUrl: ad.videoUrl ?? undefined,
-            imageUrl: ad.imageUrl ?? undefined,
-          };
-          const generatedThumbnail = await getBestThumbnailUrl(adWithMedia);
-          setThumbnailUrl(generatedThumbnail);
-        } catch (error) {
-          console.error('useThumbnail: Error generating thumbnail:', error);
-          // No usable media — clear it so the card shows its "Image unavailable"
-          // placeholder instead of an unrelated stock photo.
-          setThumbnailUrl(null);
-        } finally {
-          setIsLoadingThumbnail(false);
-        }
-      } else {
-        // No media of any kind — show the placeholder, not a stock photo.
-        setThumbnailUrl(null);
-      }
+    if (rawVideo && rawVideo.trim() !== '') {
+      setIsLoadingThumbnail(true);
+      getBestThumbnailUrl({
+        thumbnailUrl: rawThumb ?? undefined,
+        videoUrl: rawVideo ?? undefined,
+        imageUrl: rawImage ?? undefined,
+      })
+        .then((generated) => {
+          if (!cancelled) setThumbnailUrl(generated);
+        })
+        .catch(() => {
+          if (!cancelled) setThumbnailUrl(null);
+        })
+        .finally(() => {
+          if (!cancelled) setIsLoadingThumbnail(false);
+        });
+    } else {
+      setThumbnailUrl(null);
+      setIsLoadingThumbnail(false);
+    }
+
+    return () => {
+      cancelled = true;
     };
-
-    loadThumbnail();
-  }, [ad]);
+  }, [adId, rawThumb, rawImage, rawVideo]);
 
   return { thumbnailUrl, isLoadingThumbnail };
 };
 
-/**
- * Hook for base ad component functionality
- */
 const useBaseAdComponent = ({
   ad,
+  thumbnailUrl,
   onAdClick,
   onAdLoad,
   onAdError,
 }: {
   ad: Ad | null;
+  thumbnailUrl: string | null;
   onAdClick?: (ad: Ad) => void;
   onAdLoad?: () => void;
   onAdError?: (error: string) => void;
 }) => {
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(thumbnailUrl));
   const [error, setError] = useState(false);
+  const adId = ad?.id;
+
+  useEffect(() => {
+    setError(false);
+    setLoading(Boolean(thumbnailUrl));
+  }, [adId, thumbnailUrl]);
 
   const handlePress = useCallback(() => {
     if (!ad) return;
-    if (ad.targetUrl) {
-      Linking.openURL(ad.targetUrl).catch((err) => {
-        console.error('Failed to open URL:', err);
-      });
-    }
+    openSafeAdUrl(ad.targetUrl).catch(() => {});
     onAdClick?.(ad);
   }, [ad, onAdClick]);
 
@@ -353,16 +379,13 @@ const SponsoredBadge = memo(({
   variant?: 'default' | 'featured' | 'small';
   style?: any;
 }) => {
+  const { colors } = useTheme();
   const isSmall = variant === 'small';
   const isFeatured = variant === 'featured';
 
   return (
     <LinearGradient
-      colors={
-        isFeatured
-          ? ['rgba(15, 194, 192, 0.95)', 'rgba(15, 194, 192, 0.85)']
-          : ['rgba(15, 194, 192, 0.85)', 'rgba(15, 194, 192, 0.75)']
-      }
+      colors={[withAlpha(colors.primary, 0.95), withAlpha(colors.primary, 0.85)]}
       start={{ x: 0, y: 0 }}
       end={{ x: 1, y: 0 }}
       style={[
@@ -371,17 +394,18 @@ const SponsoredBadge = memo(({
         isFeatured && styles.sponsoredBadgeFeatured,
         style,
       ]}
-      accessible
-      accessibilityLabel={isFeatured ? 'Featured sponsored ad' : 'Sponsored ad'}
+      accessibilityLabel="Sponsored ad"
     >
       <Text
+        maxFontSizeMultiplier={FONT_SCALE.label}
         style={[
           styles.sponsoredText,
+          { color: colors.primaryText },
           isSmall && styles.sponsoredTextSmall,
           isFeatured && styles.sponsoredTextFeatured,
         ]}
       >
-        {isFeatured ? 'Featured' : isSmall ? 'Ad' : 'Sponsored'}
+        {isSmall ? 'Ad' : 'Sponsored'}
       </Text>
     </LinearGradient>
   );
@@ -443,23 +467,24 @@ AdActionButton.displayName = 'AdActionButton';
  */
 const ImagePlaceholder = memo(({ 
   size = 'medium',
-  text = 'Advertisement',
+  text = 'Sponsored',
 }: { 
   size?: 'small' | 'medium' | 'large';
   text?: string;
 }) => {
+  const { colors } = useTheme();
   const iconSize = size === 'small' ? 24 : size === 'large' ? 48 : 32;
 
   return (
-    <LinearGradient
-      colors={['#E3F2FD', '#BBDEFB']}
-      style={styles.placeholderGradient}
-    >
-      <Ionicons name="megaphone-outline" size={iconSize} color="#1976D2" />
-      <Text style={[styles.placeholderText, size === 'small' && styles.placeholderTextSmall]}>
+    <View style={[styles.placeholderGradient, { backgroundColor: colors.secondary }]}>
+      <Ionicons name="megaphone-outline" size={iconSize} color={colors.primaryAccent} />
+      <Text
+        maxFontSizeMultiplier={FONT_SCALE.label}
+        style={[styles.placeholderText, { color: colors.textMuted }, size === 'small' && styles.placeholderTextSmall]}
+      >
         {text}
       </Text>
-    </LinearGradient>
+    </View>
   );
 });
 ImagePlaceholder.displayName = 'ImagePlaceholder';
@@ -478,6 +503,7 @@ const DynamicCTAButton = memo(({
   size?: 'small' | 'medium' | 'large';
   fullWidth?: boolean;
 }) => {
+  const { colors } = useTheme();
   const ctaType = callToAction || 'learn_more';
   const config = CTA_CONFIG[ctaType] || CTA_CONFIG.learn_more;
 
@@ -485,18 +511,19 @@ const DynamicCTAButton = memo(({
   const iconSize = size === 'small' ? 14 : size === 'large' ? 20 : 16;
   const paddingVertical = size === 'small' ? 8 : size === 'large' ? 14 : 11;
   const paddingHorizontal = size === 'small' ? 12 : size === 'large' ? 22 : 16;
+  const fgColor = config.variant === 'primary' ? colors.onSuccess : colors.primaryAccent;
 
   return (
     <TouchableOpacity
       style={[
         styles.dynamicCtaButton,
-        config.variant === 'primary' && styles.dynamicCtaButtonPrimary,
-        config.variant === 'outline' && styles.dynamicCtaButtonOutline,
+        config.variant === 'primary' && { backgroundColor: colors.success },
+        config.variant === 'outline' && { borderWidth: 1.5, borderColor: colors.primary, backgroundColor: 'transparent' },
         { paddingVertical, paddingHorizontal },
         fullWidth && styles.dynamicCtaButtonFullWidth,
       ]}
       onPress={onPress}
-      accessible
+      hitSlop={size === 'small' ? { top: 6, bottom: 6, left: 4, right: 4 } : undefined}
       accessibilityLabel={config.label}
       accessibilityRole="button"
       accessibilityHint={config.accessibilityHint}
@@ -504,15 +531,14 @@ const DynamicCTAButton = memo(({
       <Ionicons
         name={config.icon as any}
         size={iconSize}
-        color={config.variant === 'primary' ? '#FFFFFF' : COLORS.primary}
+        color={fgColor}
         style={styles.dynamicCtaIcon}
       />
       <Text
+        maxFontSizeMultiplier={FONT_SCALE.button}
         style={[
           styles.dynamicCtaText,
-          config.variant === 'primary' && styles.dynamicCtaTextPrimary,
-          config.variant === 'outline' && styles.dynamicCtaTextOutline,
-          { fontSize },
+          { color: fgColor, fontSize, fontFamily: config.variant === 'primary' ? FONTS.bold : FONTS.medium },
         ]}
       >
         {config.label}
@@ -520,7 +546,7 @@ const DynamicCTAButton = memo(({
       <Ionicons
         name="chevron-forward"
         size={iconSize}
-        color={config.variant === 'primary' ? '#FFFFFF' : COLORS.primary}
+        color={fgColor}
       />
     </TouchableOpacity>
   );
@@ -582,13 +608,14 @@ const AdHeadline = memo(({
   headline?: string | null;
   style?: any;
 }) => {
+  const { colors } = useTheme();
   if (!headline) return null;
 
   return (
     <Text
-      style={[styles.adHeadline, style]}
+      maxFontSizeMultiplier={FONT_SCALE.label}
+      style={[styles.adHeadline, { color: colors.primaryAccent }, style]}
       numberOfLines={1}
-      accessible
       accessibilityRole="header"
     >
       {headline}
@@ -603,7 +630,6 @@ AdHeadline.displayName = 'AdHeadline';
 const PerformanceMetrics = memo(({
   impressions,
   clicks,
-  conversions,
   compact = false,
 }: {
   impressions?: number;
@@ -611,6 +637,7 @@ const PerformanceMetrics = memo(({
   conversions?: number;
   compact?: boolean;
 }) => {
+  const { colors } = useTheme();
   if (!impressions && impressions !== 0) return null;
 
   const ctr = impressions > 0 && clicks ? ((clicks / impressions) * 100).toFixed(1) : '0.0';
@@ -623,23 +650,29 @@ const PerformanceMetrics = memo(({
 
   if (compact) {
     return (
-      <View style={styles.performanceMetricsCompact} accessible accessibilityLabel={`${formatNumber(impressions)} impressions`}>
-        <Ionicons name="eye-outline" size={12} color={COLORS.textMuted} />
-        <Text style={styles.performanceMetricsTextCompact}>{formatNumber(impressions)}</Text>
+      <View style={styles.performanceMetricsCompact} accessibilityLabel={`${formatNumber(impressions)} impressions`}>
+        <Ionicons name="eye-outline" size={12} color={colors.textMuted} />
+        <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.performanceMetricsTextCompact, { color: colors.textMuted }]}>
+          {formatNumber(impressions)}
+        </Text>
       </View>
     );
   }
 
   return (
-    <View style={styles.performanceMetrics} accessible accessibilityLabel={`${formatNumber(impressions)} impressions, ${ctr}% click rate`}>
+    <View style={styles.performanceMetrics} accessibilityLabel={`${formatNumber(impressions)} impressions, ${ctr}% click rate`}>
       <View style={styles.performanceMetricsItem}>
-        <Ionicons name="eye-outline" size={14} color={COLORS.textMuted} />
-        <Text style={styles.performanceMetricsText}>{formatNumber(impressions)}</Text>
+        <Ionicons name="eye-outline" size={14} color={colors.textMuted} />
+        <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.performanceMetricsText, { color: colors.textMuted }]}>
+          {formatNumber(impressions)}
+        </Text>
       </View>
       {clicks !== undefined && (
         <View style={styles.performanceMetricsItem}>
-          <Ionicons name="trending-up-outline" size={14} color={COLORS.textMuted} />
-          <Text style={styles.performanceMetricsText}>{ctr}%</Text>
+          <Ionicons name="trending-up-outline" size={14} color={colors.textMuted} />
+          <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.performanceMetricsText, { color: colors.textMuted }]}>
+            {ctr}%
+          </Text>
         </View>
       )}
     </View>
@@ -658,77 +691,79 @@ const StandardAdComponent = ({
   ad, 
   onAdClick, 
   onAdLoad, 
-  onAdError, 
+  onAdError,
+  showSponsoredBadge = true,
   style 
 }: AdComponentProps) => {
-  // Call hooks unconditionally at the top
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const validAd = ad?.id && ad?.title ? ad : null;
+  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
   const { loading, error, handlePress, handleImageLoad, handleImageError } = useBaseAdComponent({
     ad: validAd,
+    thumbnailUrl,
     onAdClick,
     onAdLoad,
     onAdError,
   });
-  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
 
-  // Early return after hooks
-  if (!validAd) {
-    console.warn('StandardAd: Invalid ad object');
-    return null;
-  }
+  if (!validAd) return null;
 
   return (
     <Animated.View 
-      style={[styles.standardAdContainer, style]}
-      entering={FadeInDown.duration(400)}
+      style={[
+        styles.standardAdContainer,
+        { backgroundColor: colors.card, borderColor: colors.border },
+        style,
+      ]}
+      entering={reduceMotion ? undefined : FadeInDown.duration(300)}
     >
       <TouchableOpacity
         activeOpacity={0.9}
         onPress={handlePress}
         style={styles.adTouchable}
-        accessible
-        accessibilityLabel={`Standard advertisement: ${ad.title}. ${ad.description}`}
+        accessibilityLabel={`Sponsored: ${ad.title}. ${ad.description}`}
         accessibilityRole="button"
         accessibilityHint="Tap to learn more about this advertisement"
       >
         <View style={styles.standardAdContent}>
-          {/* Image Container */}
-          <View style={styles.standardAdImageContainer}>
+          <View style={[styles.standardAdImageContainer, { backgroundColor: colors.secondary }]}>
             {(loading || isLoadingThumbnail) && (
-              <View style={styles.loadingContainer}>
-                <ActivityIndicator size="small" color={COLORS.primary} />
+              <View style={[styles.loadingContainer, { backgroundColor: colors.secondary }]}>
+                <ActivityIndicator size="small" color={colors.primaryAccent} />
               </View>
             )}
 
             {error ? (
-              <View style={styles.errorContainer}>
-                <Ionicons name="image-outline" size={32} color={COLORS.textMuted} />
-                <Text style={styles.errorText}>Image unavailable</Text>
+              <View style={[styles.errorContainer, { backgroundColor: colors.secondary }]}>
+                <Ionicons name="image-outline" size={32} color={colors.textMuted} />
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.errorText, { color: colors.textMuted }]}>
+                  Image unavailable
+                </Text>
               </View>
             ) : thumbnailUrl ? (
               <Image
                 source={{ uri: thumbnailUrl }}
                 style={styles.standardAdImage}
+                contentFit="cover"
+                recyclingKey={ad.id}
+                transition={reduceMotion ? 0 : 180}
                 onLoad={handleImageLoad}
                 onError={handleImageError}
-                resizeMode="cover"
-                accessible
-                accessibilityLabel="Advertisement image"
               />
             ) : (
               <ImagePlaceholder size="medium" />
             )}
 
-            {ad.sponsored && <SponsoredBadge style={styles.standardSponsoredPosition} />}
+            {showSponsoredBadge && <SponsoredBadge style={styles.standardSponsoredPosition} />}
           </View>
 
-          {/* Text Content */}
           <View style={styles.standardAdTextContent}>
             <AdHeadline headline={ad.headline} style={styles.standardAdHeadline} />
-            <Text style={styles.standardAdTitle} numberOfLines={2}>
+            <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.standardAdTitle, { color: colors.text }]} numberOfLines={2}>
               {ad.title}
             </Text>
-            <Text style={styles.standardAdDescription} numberOfLines={2}>
+            <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.standardAdDescription, { color: colors.textSecondary }]} numberOfLines={2}>
               {ad.description}
             </Text>
             <View style={styles.standardAdFooter}>
@@ -748,42 +783,42 @@ const StandardAdComponent = ({
 StandardAdComponent.displayName = 'StandardAd';
 export const StandardAd = memo(StandardAdComponent);
 
-/**
- * Featured Ad Component - Premium styling with video support
- */
 const FeaturedAdComponent = ({
   ad,
   onAdClick,
   onAdLoad,
   onAdError,
   onVideoComplete,
+  showSponsoredBadge = true,
   autoPlayVideo = false,
+  isVisible = true,
   style,
 }: AdComponentProps) => {
-  // Call hooks unconditionally at the top
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const validAd = ad?.id && ad?.title ? ad : null;
+  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
   const { loading, error, handlePress, handleImageLoad, handleImageError } = useBaseAdComponent({
     ad: validAd,
+    thumbnailUrl,
     onAdClick,
     onAdLoad,
     onAdError,
   });
-  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
 
-  // Early return after hooks
-  if (!validAd) {
-    console.warn('FeaturedAd: Invalid ad object');
-    return null;
-  }
+  if (!validAd) return null;
 
   const hasVideo = ad.videoUrl && ad.videoUrl.trim() !== '';
 
-  // Use VideoAdComponent for video ads
   if (hasVideo) {
     return (
       <Animated.View 
-        style={[styles.featuredAdContainer, style]}
-        entering={FadeInDown.duration(400)}
+        style={[
+          styles.featuredAdContainer,
+          { backgroundColor: colors.card, borderColor: colors.border },
+          style,
+        ]}
+        entering={reduceMotion ? undefined : FadeInDown.duration(300)}
       >
         <VideoAdComponent
           ad={ad}
@@ -792,6 +827,7 @@ const FeaturedAdComponent = ({
           onAdError={onAdError}
           onVideoComplete={onVideoComplete}
           autoPlay={autoPlayVideo}
+          isVisible={isVisible}
           muted={true}
           loop={true}
           showControls={true}
@@ -800,11 +836,12 @@ const FeaturedAdComponent = ({
           maxHeight={280}
         />
         
-        {/* Featured Ad Content Below Video */}
         <View style={styles.featuredAdContent}>
           <AdHeadline headline={ad.headline} style={styles.featuredAdHeadline} />
-          <Text style={styles.featuredAdTitle}>{ad.title}</Text>
-          <Text style={styles.featuredAdDescription} numberOfLines={2}>
+          <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.featuredAdTitle, { color: colors.text }]}>
+            {ad.title}
+          </Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.featuredAdDescription, { color: colors.textSecondary }]} numberOfLines={2}>
             {ad.description}
           </Text>
           <View style={styles.featuredAdFooter}>
@@ -820,60 +857,61 @@ const FeaturedAdComponent = ({
     );
   }
 
-  // Image-only featured ad
   return (
     <Animated.View 
-      style={[styles.featuredAdContainer, style]}
-      entering={FadeInDown.duration(400)}
+      style={[
+        styles.featuredAdContainer,
+        { backgroundColor: colors.card, borderColor: colors.border },
+        style,
+      ]}
+      entering={reduceMotion ? undefined : FadeInDown.duration(300)}
     >
       <TouchableOpacity
         activeOpacity={0.9}
         onPress={handlePress}
         style={styles.adTouchable}
-        accessible
-        accessibilityLabel={`Featured advertisement: ${ad.title}. ${ad.description}`}
+        accessibilityLabel={`Sponsored: ${ad.title}. ${ad.description}`}
         accessibilityRole="button"
       >
-        {/* Image Container */}
-        <View style={styles.featuredAdImageContainer}>
+        <View style={[styles.featuredAdImageContainer, { backgroundColor: colors.secondary }]}>
           {(loading || isLoadingThumbnail) && (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={COLORS.primary} />
+            <View style={[styles.loadingContainer, { backgroundColor: colors.secondary }]}>
+              <ActivityIndicator size="large" color={colors.primaryAccent} />
             </View>
           )}
 
           {error ? (
-            <View style={styles.errorContainer}>
-              <Ionicons name="alert-circle-outline" size={40} color={COLORS.textMuted} />
-              <Text style={styles.errorText}>Media unavailable</Text>
+            <View style={[styles.errorContainer, { backgroundColor: colors.secondary }]}>
+              <Ionicons name="alert-circle-outline" size={40} color={colors.textMuted} />
+              <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.errorText, { color: colors.textMuted }]}>
+                Media unavailable
+              </Text>
             </View>
           ) : thumbnailUrl ? (
             <Image
               source={{ uri: thumbnailUrl }}
               style={styles.featuredAdImage}
+              contentFit="cover"
+              recyclingKey={ad.id}
+              transition={reduceMotion ? 0 : 180}
               onLoad={handleImageLoad}
               onError={handleImageError}
-              resizeMode="cover"
-              accessible
-              accessibilityLabel="Featured advertisement image"
             />
           ) : (
-            <ImagePlaceholder size="large" text="Featured Content" />
+            <ImagePlaceholder size="large" text="Sponsored" />
           )}
 
-          {/* Shimmer Overlay */}
-          <View style={styles.shimmerOverlay} />
-
-          {ad.sponsored && (
+          {showSponsoredBadge && (
             <SponsoredBadge variant="featured" style={styles.featuredSponsoredPosition} />
           )}
         </View>
 
-        {/* Content */}
         <View style={styles.featuredAdContent}>
           <AdHeadline headline={ad.headline} style={styles.featuredAdHeadline} />
-          <Text style={styles.featuredAdTitle}>{ad.title}</Text>
-          <Text style={styles.featuredAdDescription} numberOfLines={2}>
+          <Text maxFontSizeMultiplier={FONT_SCALE.heading} style={[styles.featuredAdTitle, { color: colors.text }]}>
+            {ad.title}
+          </Text>
+          <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.featuredAdDescription, { color: colors.textSecondary }]} numberOfLines={2}>
             {ad.description}
           </Text>
           <View style={styles.featuredAdFooter}>
@@ -892,9 +930,6 @@ const FeaturedAdComponent = ({
 FeaturedAdComponent.displayName = 'FeaturedAd';
 export const FeaturedAd = memo(FeaturedAdComponent);
 
-/**
- * Banner Ad Component - Horizontal strip format
- */
 const BannerAdComponent = ({ 
   ad, 
   onAdClick, 
@@ -902,80 +937,86 @@ const BannerAdComponent = ({
   onAdError,
   onAdDismiss,
   showDismissButton = false,
+  showSponsoredBadge = true,
   style 
 }: AdComponentProps) => {
-  // Call hooks unconditionally at the top
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const validAd = ad?.id && ad?.title ? ad : null;
+  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
   const { loading, error, handlePress, handleImageLoad, handleImageError } = useBaseAdComponent({
     ad: validAd,
+    thumbnailUrl,
     onAdClick,
     onAdLoad,
     onAdError,
   });
-  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
 
-  // Early return after hooks
-  if (!validAd) {
-    console.warn('BannerAd: Invalid ad object');
-    return null;
-  }
+  const handleDismiss = useCallback(() => {
+    if (validAd) onAdDismiss?.(validAd);
+  }, [onAdDismiss, validAd]);
+
+  if (!validAd) return null;
 
   return (
     <Animated.View 
-      style={[styles.bannerAdContainer, style]}
-      entering={FadeInRight.duration(400)}
+      style={[
+        styles.bannerAdContainer,
+        { backgroundColor: colors.card, borderColor: colors.border },
+        style,
+      ]}
+      entering={reduceMotion ? undefined : FadeInRight.duration(300)}
     >
       <TouchableOpacity
         activeOpacity={0.9}
         onPress={handlePress}
         style={styles.bannerTouchable}
-        accessible
-        accessibilityLabel={`Banner advertisement: ${ad.title}`}
+        accessibilityLabel={`Sponsored: ${ad.title}`}
         accessibilityRole="button"
       >
         <View style={styles.bannerContent}>
-          {/* Image */}
-          <View style={styles.bannerImageContainer}>
+          <View style={[styles.bannerImageContainer, { backgroundColor: colors.secondary }]}>
             {(loading || isLoadingThumbnail) && (
-              <View style={styles.loadingContainer}>
-                <ActivityIndicator size="small" color={COLORS.primary} />
+              <View style={[styles.loadingContainer, { backgroundColor: colors.secondary }]}>
+                <ActivityIndicator size="small" color={colors.primaryAccent} />
               </View>
             )}
 
             {error ? (
-              <View style={styles.errorContainer}>
-                <Ionicons name="image-outline" size={24} color={COLORS.textMuted} />
+              <View style={[styles.errorContainer, { backgroundColor: colors.secondary }]}>
+                <Ionicons name="image-outline" size={24} color={colors.textMuted} />
               </View>
             ) : thumbnailUrl ? (
               <Image
                 source={{ uri: thumbnailUrl }}
                 style={styles.bannerImage}
+                contentFit="cover"
+                recyclingKey={ad.id}
+                transition={reduceMotion ? 0 : 180}
                 onLoad={handleImageLoad}
                 onError={handleImageError}
-                resizeMode="cover"
               />
             ) : (
               <ImagePlaceholder size="small" text="Ad" />
             )}
           </View>
 
-          {/* Text Content */}
           <View style={styles.bannerTextContent}>
             <View style={styles.bannerHeader}>
-              <Text style={styles.bannerTitle} numberOfLines={1}>
+              <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.bannerTitle, { color: colors.text }]} numberOfLines={1}>
                 {ad.title}
               </Text>
               {ad.headline && (
-                <Text style={styles.bannerHeadline} numberOfLines={1}>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.bannerHeadline, { color: colors.primaryAccent }]} numberOfLines={1}>
                   {ad.headline}
                 </Text>
               )}
             </View>
-            <Text style={styles.bannerDescription} numberOfLines={1}>
+            <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.bannerDescription, { color: colors.textSecondary }]} numberOfLines={2}>
               {ad.description}
             </Text>
             <View style={styles.bannerFooter}>
-              {ad.sponsored && <SponsoredBadge variant="small" />}
+              {showSponsoredBadge && <SponsoredBadge variant="small" />}
               <DynamicCTAButton
                 callToAction={ad.callToAction as CTAType}
                 onPress={handlePress}
@@ -984,16 +1025,15 @@ const BannerAdComponent = ({
             </View>
           </View>
 
-          {/* Dismiss Button */}
           {showDismissButton && (
             <TouchableOpacity
               style={styles.dismissButton}
-              onPress={() => onAdDismiss?.(ad)}
-              accessible
+              onPress={handleDismiss}
+              hitSlop={8}
               accessibilityLabel="Dismiss advertisement"
               accessibilityRole="button"
             >
-              <Ionicons name="close" size={18} color={COLORS.textMuted} />
+              <Ionicons name="close" size={18} color={colors.textMuted} />
             </TouchableOpacity>
           )}
         </View>
@@ -1004,79 +1044,77 @@ const BannerAdComponent = ({
 BannerAdComponent.displayName = 'BannerAd';
 export const BannerAd = memo(BannerAdComponent);
 
-/**
- * Compact Ad Component - Minimal footprint
- */
 const CompactAdComponent = ({ 
   ad, 
   onAdClick, 
   onAdLoad, 
-  onAdError, 
+  onAdError,
+  showSponsoredBadge = true,
   style 
 }: AdComponentProps) => {
-  // Call hooks unconditionally at the top
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const validAd = ad?.id && ad?.title ? ad : null;
+  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
   const { loading, error, handlePress, handleImageLoad, handleImageError } = useBaseAdComponent({
     ad: validAd,
+    thumbnailUrl,
     onAdClick,
     onAdLoad,
     onAdError,
   });
-  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
 
-  // Early return after hooks
-  if (!validAd) {
-    console.warn('CompactAd: Invalid ad object');
-    return null;
-  }
+  if (!validAd) return null;
 
   return (
     <Animated.View 
-      style={[styles.compactAdContainer, style]}
-      entering={FadeIn.duration(300)}
+      style={[
+        styles.compactAdContainer,
+        { backgroundColor: colors.card, borderColor: colors.border },
+        style,
+      ]}
+      entering={reduceMotion ? undefined : FadeIn.duration(250)}
     >
       <TouchableOpacity
         activeOpacity={0.9}
         onPress={handlePress}
         style={styles.compactTouchable}
-        accessible
-        accessibilityLabel={`Compact advertisement: ${ad.title}`}
+        accessibilityLabel={`Sponsored: ${ad.title}`}
         accessibilityRole="button"
       >
         <View style={styles.compactContent}>
-          {/* Image */}
-          <View style={styles.compactImageContainer}>
+          <View style={[styles.compactImageContainer, { backgroundColor: colors.secondary }]}>
             {(loading || isLoadingThumbnail) && (
-              <View style={styles.loadingContainer}>
-                <ActivityIndicator size="small" color={COLORS.primary} />
+              <View style={[styles.loadingContainer, { backgroundColor: colors.secondary }]}>
+                <ActivityIndicator size="small" color={colors.primaryAccent} />
               </View>
             )}
 
             {error ? (
-              <View style={styles.errorContainer}>
-                <Ionicons name="image-outline" size={20} color={COLORS.textMuted} />
+              <View style={[styles.errorContainer, { backgroundColor: colors.secondary }]}>
+                <Ionicons name="image-outline" size={20} color={colors.textMuted} />
               </View>
             ) : thumbnailUrl ? (
               <Image
                 source={{ uri: thumbnailUrl }}
                 style={styles.compactImage}
+                contentFit="cover"
+                recyclingKey={ad.id}
                 onLoad={handleImageLoad}
                 onError={handleImageError}
-                resizeMode="cover"
               />
             ) : (
-              <View style={styles.compactPlaceholder}>
-                <Ionicons name="megaphone-outline" size={16} color={COLORS.textMuted} />
+              <View style={[styles.compactPlaceholder, { backgroundColor: colors.secondary }]}>
+                <Ionicons name="megaphone-outline" size={16} color={colors.textMuted} />
               </View>
             )}
           </View>
 
-          {/* Text */}
           <View style={styles.compactTextContent}>
-            <Text style={styles.compactTitle} numberOfLines={1}>
+            <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.compactTitle, { color: colors.text }]} numberOfLines={2}>
               {ad.title}
             </Text>
-            {ad.sponsored && <SponsoredBadge variant="small" />}
+            {showSponsoredBadge && <SponsoredBadge variant="small" />}
           </View>
         </View>
       </TouchableOpacity>
@@ -1086,103 +1124,118 @@ const CompactAdComponent = ({
 CompactAdComponent.displayName = 'CompactAd';
 export const CompactAd = memo(CompactAdComponent);
 
-/**
- * Native Ad Component - Blends with content feed
- */
 const NativeAdComponent = ({
   ad,
   onAdClick,
   onAdLoad,
   onAdError,
+  onMorePress,
+  showSponsoredBadge = true,
   style,
 }: AdComponentProps) => {
-  // Call hooks unconditionally at the top
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const validAd = ad?.id && ad?.title ? ad : null;
+  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
   const { loading, error, handlePress, handleImageLoad, handleImageError } = useBaseAdComponent({
     ad: validAd,
+    thumbnailUrl,
     onAdClick,
     onAdLoad,
     onAdError,
   });
-  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
 
-  // Early return after hooks
-  if (!validAd) {
-    console.warn('NativeAd: Invalid ad object');
-    return null;
-  }
+  const handleMorePress = useCallback(() => {
+    if (validAd) onMorePress?.(validAd);
+  }, [onMorePress, validAd]);
+
+  if (!validAd) return null;
 
   return (
     <Animated.View 
-      style={[styles.nativeAdContainer, style]}
-      entering={FadeInDown.duration(400)}
+      style={[
+        styles.nativeAdContainer,
+        { backgroundColor: colors.card, borderColor: colors.border },
+        style,
+      ]}
+      entering={reduceMotion ? undefined : FadeInDown.duration(300)}
     >
       <TouchableOpacity
         activeOpacity={0.95}
         onPress={handlePress}
         style={styles.adTouchable}
-        accessible
-        accessibilityLabel={`Native advertisement: ${ad.title}. ${ad.description}`}
+        accessibilityLabel={`Sponsored: ${ad.title}. ${ad.description}`}
         accessibilityRole="button"
       >
-        {/* Header */}
         <View style={styles.nativeAdHeader}>
           <View style={styles.nativeAdAdvertiserInfo}>
-            <View style={styles.nativeAdAvatar}>
-              <Ionicons name="business" size={16} color={COLORS.primary} />
+            <View style={[styles.nativeAdAvatar, { backgroundColor: colors.secondary }]}>
+              <Ionicons name="business" size={16} color={colors.primaryAccent} />
             </View>
             <View>
-              <Text style={styles.nativeAdAdvertiserName}>Advertiser</Text>
-              <View style={styles.nativeAdSponsoredRow}>
-                <Text style={styles.nativeAdSponsoredText}>Sponsored</Text>
-                <Ionicons name="earth" size={12} color={COLORS.textMuted} />
-              </View>
+              <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.nativeAdAdvertiserName, { color: colors.text }]}>
+                Advertiser
+              </Text>
+              {showSponsoredBadge && (
+                <View style={styles.nativeAdSponsoredRow}>
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.nativeAdSponsoredText, { color: colors.textMuted }]}>
+                    Sponsored
+                  </Text>
+                  <Ionicons name="earth" size={12} color={colors.textMuted} />
+                </View>
+              )}
             </View>
           </View>
-          <TouchableOpacity
-            style={styles.nativeAdMenuButton}
-            accessible
-            accessibilityLabel="Ad options"
-            accessibilityRole="button"
-          >
-            <Ionicons name="ellipsis-horizontal" size={20} color={COLORS.textMuted} />
-          </TouchableOpacity>
+          {onMorePress && (
+            <TouchableOpacity
+              style={styles.nativeAdMenuButton}
+              onPress={handleMorePress}
+              hitSlop={8}
+              accessibilityLabel="Ad options"
+              accessibilityRole="button"
+            >
+              <Ionicons name="ellipsis-horizontal" size={20} color={colors.textMuted} />
+            </TouchableOpacity>
+          )}
         </View>
 
-        {/* Content */}
-        <Text style={styles.nativeAdText}>{ad.description}</Text>
+        <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.nativeAdText, { color: colors.text }]}>
+          {ad.description}
+        </Text>
 
-        {/* Image */}
-        <View style={styles.nativeAdImageContainer}>
+        <View style={[styles.nativeAdImageContainer, { backgroundColor: colors.secondary }]}>
           {(loading || isLoadingThumbnail) && (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={COLORS.primary} />
+            <View style={[styles.loadingContainer, { backgroundColor: colors.secondary }]}>
+              <ActivityIndicator size="large" color={colors.primaryAccent} />
             </View>
           )}
 
           {error ? (
-            <View style={styles.errorContainer}>
-              <Ionicons name="image-outline" size={48} color={COLORS.textMuted} />
+            <View style={[styles.errorContainer, { backgroundColor: colors.secondary }]}>
+              <Ionicons name="image-outline" size={48} color={colors.textMuted} />
             </View>
           ) : thumbnailUrl ? (
             <Image
               source={{ uri: thumbnailUrl }}
               style={styles.nativeAdImage}
+              contentFit="cover"
+              recyclingKey={ad.id}
+              transition={reduceMotion ? 0 : 180}
               onLoad={handleImageLoad}
               onError={handleImageError}
-              resizeMode="cover"
             />
           ) : (
             <ImagePlaceholder size="large" />
           )}
         </View>
 
-        {/* CTA Section */}
-        <View style={styles.nativeAdCta}>
+        <View style={[styles.nativeAdCta, { backgroundColor: colors.secondary }]}>
           <View style={styles.nativeAdCtaInfo}>
             <AdHeadline headline={ad.headline} style={styles.nativeAdHeadline} />
-            <Text style={styles.nativeAdCtaTitle}>{ad.title}</Text>
-            <Text style={styles.nativeAdCtaDescription} numberOfLines={1}>
+            <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.nativeAdCtaTitle, { color: colors.text }]}>
+              {ad.title}
+            </Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.nativeAdCtaDescription, { color: colors.textMuted }]} numberOfLines={1}>
               {ad.targetUrl || 'Learn more'}
             </Text>
           </View>
@@ -1193,7 +1246,6 @@ const NativeAdComponent = ({
           />
         </View>
 
-        {/* Performance Footer */}
         <View style={styles.nativeAdFooter}>
           <PerformanceMetrics impressions={ad.impressions} clicks={ad.clicks} />
         </View>
@@ -1204,80 +1256,81 @@ const NativeAdComponent = ({
 NativeAdComponent.displayName = 'NativeAd';
 export const NativeAd = memo(NativeAdComponent);
 
-/**
- * Card Ad Component - Card-based layout
- */
 const CardAdComponent = ({
   ad,
   onAdClick,
   onAdLoad,
   onAdError,
+  showSponsoredBadge = true,
   style,
 }: AdComponentProps) => {
   const { width: screenWidth } = useWindowDimensions();
-  // Call hooks unconditionally at the top
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const validAd = ad?.id && ad?.title ? ad : null;
+  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
   const { loading, error, handlePress, handleImageLoad, handleImageError } = useBaseAdComponent({
     ad: validAd,
+    thumbnailUrl,
     onAdClick,
     onAdLoad,
     onAdError,
   });
-  const { thumbnailUrl, isLoadingThumbnail } = useThumbnail(validAd);
 
-  // Early return after hooks
-  if (!validAd) {
-    console.warn('CardAd: Invalid ad object');
-    return null;
-  }
+  const cardWidth = useMemo(() => Math.min(screenWidth * 0.7, 340), [screenWidth]);
+
+  if (!validAd) return null;
 
   return (
     <Animated.View 
-      style={[styles.cardAdContainer, { width: screenWidth * 0.7 }, style]}
-      entering={FadeInDown.duration(400)}
+      style={[
+        styles.cardAdContainer,
+        { width: cardWidth, backgroundColor: colors.card, borderColor: colors.border },
+        style,
+      ]}
+      entering={reduceMotion ? undefined : FadeInDown.duration(300)}
     >
       <TouchableOpacity
         activeOpacity={0.9}
         onPress={handlePress}
         style={styles.cardAdTouchable}
-        accessible
-        accessibilityLabel={`Card advertisement: ${ad.title}`}
+        accessibilityLabel={`Sponsored: ${ad.title}`}
         accessibilityRole="button"
       >
-        {/* Image */}
-        <View style={styles.cardAdImageContainer}>
+        <View style={[styles.cardAdImageContainer, { backgroundColor: colors.secondary }]}>
           {(loading || isLoadingThumbnail) && (
-            <View style={styles.loadingContainer}>
-              <ActivityIndicator size="large" color={COLORS.primary} />
+            <View style={[styles.loadingContainer, { backgroundColor: colors.secondary }]}>
+              <ActivityIndicator size="large" color={colors.primaryAccent} />
             </View>
           )}
 
           {error ? (
-            <View style={styles.errorContainer}>
-              <Ionicons name="image-outline" size={40} color={COLORS.textMuted} />
+            <View style={[styles.errorContainer, { backgroundColor: colors.secondary }]}>
+              <Ionicons name="image-outline" size={40} color={colors.textMuted} />
             </View>
           ) : thumbnailUrl ? (
             <Image
               source={{ uri: thumbnailUrl }}
               style={styles.cardAdImage}
+              contentFit="cover"
+              recyclingKey={ad.id}
+              transition={reduceMotion ? 0 : 180}
               onLoad={handleImageLoad}
               onError={handleImageError}
-              resizeMode="cover"
             />
           ) : (
             <ImagePlaceholder size="medium" />
           )}
 
-          {ad.sponsored && <SponsoredBadge style={styles.cardSponsoredPosition} />}
+          {showSponsoredBadge && <SponsoredBadge style={styles.cardSponsoredPosition} />}
         </View>
 
-        {/* Content */}
         <View style={styles.cardAdContent}>
           <AdHeadline headline={ad.headline} style={styles.cardAdHeadline} />
-          <Text style={styles.cardAdTitle} numberOfLines={2}>
+          <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.cardAdTitle, { color: colors.text }]} numberOfLines={2}>
             {ad.title}
           </Text>
-          <Text style={styles.cardAdDescription} numberOfLines={2}>
+          <Text maxFontSizeMultiplier={FONT_SCALE.body} style={[styles.cardAdDescription, { color: colors.textSecondary }]} numberOfLines={2}>
             {ad.description}
           </Text>
           <View style={styles.cardAdFooter}>
@@ -1296,13 +1349,6 @@ const CardAdComponent = ({
 CardAdComponent.displayName = 'CardAd';
 export const CardAd = memo(CardAdComponent);
 
-// ============================================================================
-// SMART AD SELECTOR
-// ============================================================================
-
-/**
- * SmartAd - Intelligent ad type selector based on ad data and position
- */
 const SmartAdComponent = ({
   ad,
   variant = 'standard',
@@ -1310,19 +1356,17 @@ const SmartAdComponent = ({
   onAdLoad,
   onAdError,
   onAdDismiss,
+  onMorePress,
   onVideoComplete,
   showDismissButton,
+  showSponsoredBadge = true,
   autoPlayVideo,
+  isVisible = true,
   style,
 }: AdComponentProps & { variant?: AdVariant }) => {
-  if (!ad || typeof ad !== 'object') {
-    console.warn('SmartAd: Invalid ad object');
-    return null;
-  }
+  if (!ad || typeof ad !== 'object') return null;
 
-  // Determine the best ad type
   const determineAdType = (): AdVariant => {
-    // If ad has a specific type, map it
     if (ad.type) {
       const typeMap: Record<string, AdVariant> = {
         regular: 'standard',
@@ -1333,7 +1377,6 @@ const SmartAdComponent = ({
       return typeMap[ad.type] || variant;
     }
 
-    // If ad has video, prefer featured for better experience
     if (ad.videoUrl && ad.videoUrl.trim() !== '') {
       return 'featured';
     }
@@ -1348,9 +1391,12 @@ const SmartAdComponent = ({
     onAdLoad,
     onAdError,
     onAdDismiss,
+    onMorePress,
     onVideoComplete,
     showDismissButton,
+    showSponsoredBadge,
     autoPlayVideo,
+    isVisible,
     style,
   };
 
@@ -1644,7 +1690,7 @@ const styles = StyleSheet.create({
   },
   standardAdContent: {
     flexDirection: 'row',
-    height: 120,
+    minHeight: 120,
   },
   standardAdImageContainer: {
     width: 120,
@@ -1703,7 +1749,7 @@ const styles = StyleSheet.create({
   },
   featuredAdImageContainer: {
     width: '100%',
-    height: 200,
+    aspectRatio: 16 / 9,
     backgroundColor: COLORS.surface,
     position: 'relative',
   },
@@ -1748,7 +1794,7 @@ const styles = StyleSheet.create({
     marginVertical: 8,
     borderWidth: 1,
     borderColor: COLORS.border,
-    height: 80,
+    minHeight: 84,
     ...SHADOWS.small,
   },
   bannerTouchable: {
@@ -1756,12 +1802,12 @@ const styles = StyleSheet.create({
   },
   bannerContent: {
     flexDirection: 'row',
-    height: '100%',
-    alignItems: 'center',
+    minHeight: 84,
+    alignItems: 'stretch',
   },
   bannerImageContainer: {
-    width: 80,
-    height: '100%',
+    width: 84,
+    minHeight: 84,
     backgroundColor: COLORS.surface,
   },
   bannerImage: {
@@ -1792,12 +1838,12 @@ const styles = StyleSheet.create({
     right: 6,
   },
   dismissButton: {
-    padding: 12,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
     justifyContent: 'center',
     alignItems: 'center',
   },
 
-  // Compact Ad
   compactAdContainer: {
     backgroundColor: COLORS.background,
     borderRadius: 8,
@@ -1805,7 +1851,7 @@ const styles = StyleSheet.create({
     marginVertical: 6,
     borderWidth: 1,
     borderColor: COLORS.border,
-    height: 56,
+    minHeight: 56,
     ...SHADOWS.small,
   },
   compactTouchable: {
@@ -1813,12 +1859,12 @@ const styles = StyleSheet.create({
   },
   compactContent: {
     flexDirection: 'row',
-    height: '100%',
+    minHeight: 56,
     alignItems: 'center',
   },
   compactImageContainer: {
     width: 56,
-    height: '100%',
+    minHeight: 56,
     backgroundColor: COLORS.surface,
   },
   compactImage: {
@@ -1888,7 +1934,10 @@ const styles = StyleSheet.create({
     color: COLORS.textMuted,
   },
   nativeAdMenuButton: {
-    padding: 8,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   nativeAdText: {
     paddingHorizontal: 12,

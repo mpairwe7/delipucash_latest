@@ -30,8 +30,12 @@
  * ```
  */
 
-import React, { memo, useCallback, useState, useEffect, useRef } from 'react';
+import React, { memo, useCallback, useState, useEffect, useMemo, useRef } from 'react';
 import { LEGAL_URLS } from '@/utils/share';
+import { openSafeAdUrl } from '@/utils/adUrl';
+import { useReducedMotion } from '@/utils/accessibility';
+import { AdFrequencyManager } from '@/services/adFrequencyManager';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   View,
   Text,
@@ -39,9 +43,7 @@ import {
   TouchableOpacity,
   Modal,
   ScrollView,
-  Linking,
   Alert,
-  Platform,
 } from 'react-native';
 import Animated, {
   useSharedValue,
@@ -173,15 +175,48 @@ const FEEDBACK_OPTIONS: {
   },
 ];
 
-const TARGETING_REASONS = [
-  { key: 'interests', label: 'Your interests and activity' },
-  { key: 'demographics', label: 'Your demographics (age, location)' },
-  { key: 'similar', label: 'Similar users who engaged' },
-  { key: 'topic', label: 'Topic of content you viewed' },
-  { key: 'general', label: 'General audience targeting' },
-];
-
 const AD_FEEDBACK_KEY = '@ad_feedback_history';
+const MAX_FEEDBACK_HISTORY = 50;
+const REPORT_FEEDBACK_TYPES: ReadonlySet<FeedbackType> = new Set([
+  'misleading',
+  'inappropriate',
+  'offensive',
+]);
+
+function buildTargetingReasons(ad: Ad): { key: string; label: string }[] {
+  const reasons: { key: string; label: string }[] = [];
+  if (ad.targetLocations && ad.targetLocations.length > 0) {
+    reasons.push({
+      key: 'locations',
+      label: `Targeted locations: ${ad.targetLocations.slice(0, 3).join(', ')}`,
+    });
+  }
+  if (ad.targetInterests && ad.targetInterests.length > 0) {
+    reasons.push({
+      key: 'interests',
+      label: `Selected interests: ${ad.targetInterests.slice(0, 3).join(', ')}`,
+    });
+  }
+  if (ad.targetAgeRanges && ad.targetAgeRanges.length > 0) {
+    reasons.push({
+      key: 'ages',
+      label: `Age range targeting: ${ad.targetAgeRanges.slice(0, 3).join(', ')}`,
+    });
+  }
+  if (ad.placement) {
+    reasons.push({
+      key: 'placement',
+      label: `Ad placement: ${ad.placement}`,
+    });
+  }
+  if (reasons.length === 0) {
+    reasons.push({
+      key: 'general',
+      label: 'Shown as a general app placement (no audience targeting details provided).',
+    });
+  }
+  return reasons;
+}
 
 // ============================================================================
 // COMPONENT
@@ -197,7 +232,10 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
   testID,
 }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const reducedMotion = useReducedMotion();
   const blockAdvertiser = useAdUIStore(s => s.blockAdvertiser);
+  const dismissAd = useAdUIStore(s => s.dismissAd);
 
   // ========== STATE ==========
   const [activeTab, setActiveTab] = useState<'feedback' | 'why'>('feedback');
@@ -214,18 +252,17 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
 
   useEffect(() => {
     if (visible) {
-      backdropOpacity.value = withTiming(1, { duration: 200 });
-      sheetTranslate.value = withSpring(0, { damping: 20 });
+      backdropOpacity.value = reducedMotion ? 1 : withTiming(1, { duration: 200 });
+      sheetTranslate.value = reducedMotion ? 0 : withSpring(0, { damping: 20 });
     } else {
-      backdropOpacity.value = withTiming(0, { duration: 150 });
-      sheetTranslate.value = withTiming(300, { duration: 150 });
-      // Reset state
+      backdropOpacity.value = reducedMotion ? 0 : withTiming(0, { duration: 150 });
+      sheetTranslate.value = reducedMotion ? 300 : withTiming(300, { duration: 150 });
       setSelectedFeedback(null);
       setHideAdvertiser(false);
       setShowConfirmation(false);
       setActiveTab('feedback');
     }
-  }, [visible, backdropOpacity, sheetTranslate]);
+  }, [visible, backdropOpacity, sheetTranslate, reducedMotion]);
 
   // ========== HANDLERS ==========
 
@@ -264,24 +301,41 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
         timestamp: Date.now(),
       };
 
-      // Store feedback locally
-      const existingFeedback = await AsyncStorage.getItem(AD_FEEDBACK_KEY);
-      const feedbackHistory = existingFeedback ? JSON.parse(existingFeedback) : [];
-      feedbackHistory.push(result);
-      await AsyncStorage.setItem(AD_FEEDBACK_KEY, JSON.stringify(feedbackHistory));
+      try {
+        const existingFeedback = await AsyncStorage.getItem(AD_FEEDBACK_KEY);
+        let feedbackHistory: AdFeedbackResult[] = [];
+        if (existingFeedback) {
+          try {
+            const parsed = JSON.parse(existingFeedback);
+            if (Array.isArray(parsed)) {
+              feedbackHistory = parsed;
+            }
+          } catch {
+            feedbackHistory = [];
+          }
+        }
+        feedbackHistory.push(result);
+        const cappedHistory = feedbackHistory.slice(-MAX_FEEDBACK_HISTORY);
+        await AsyncStorage.setItem(AD_FEEDBACK_KEY, JSON.stringify(cappedHistory));
+      } catch (storageError) {
+        console.warn('Failed to persist ad feedback history:', storageError);
+      }
 
-      // Store advertiser preference if hiding — use AdUIStore (persisted via Zustand)
+      dismissAd(ad.id);
+      if (REPORT_FEEDBACK_TYPES.has(selectedFeedback)) {
+        await AdFrequencyManager.recordReport(ad.id, selectedFeedback).catch(() => {});
+      } else {
+        await AdFrequencyManager.recordDismissal(ad.id).catch(() => {});
+      }
+
       if (hideAdvertiser && ad.userId) {
         blockAdvertiser(ad.userId);
       }
 
-      // Callback
       onFeedback?.(result);
 
-      // Show confirmation
       setShowConfirmation(true);
-      
-      // Auto-close after delay
+
       if (!isVisibleRef.current) return;
       if (closeTimerRef.current) {
         clearTimeout(closeTimerRef.current);
@@ -297,11 +351,13 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
     } finally {
       setIsSubmitting(false);
     }
-  }, [selectedFeedback, ad, hideAdvertiser, blockAdvertiser, onFeedback, onClose]);
+  }, [selectedFeedback, ad, hideAdvertiser, blockAdvertiser, dismissAd, onFeedback, onClose]);
 
   const handleOpenPrivacyPolicy = useCallback(() => {
-    Linking.openURL(LEGAL_URLS.privacy).catch(() => {
-      Alert.alert('Unable to open link', 'Please try again later.');
+    openSafeAdUrl(LEGAL_URLS.privacy).then((opened) => {
+      if (!opened) {
+        Alert.alert('Unable to open link', 'Please try again later.');
+      }
     });
   }, []);
 
@@ -327,8 +383,8 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
   const selectedOption = FEEDBACK_OPTIONS.find(o => o.type === selectedFeedback);
   const isSevereReport = selectedOption?.severity === 'high';
 
-  // Get mock targeting reasons
-  const targetingReasons = TARGETING_REASONS.slice(0, 3);
+  const targetingReasons = useMemo(() => buildTargetingReasons(ad), [ad]);
+  const advertiserLabel = ad.user?.firstName || 'this advertiser';
 
   // ========== RENDER ==========
 
@@ -364,7 +420,10 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
         <Animated.View
           style={[
             styles.sheet,
-            { backgroundColor: colors.card },
+            {
+              backgroundColor: colors.card,
+              paddingBottom: Math.max(insets.bottom, SPACING.md),
+            },
             sheetStyle,
           ]}
         >
@@ -375,22 +434,24 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
 
           {/* Header */}
           <View style={styles.header}>
-            <View style={styles.headerTabs}>
+            <View style={styles.headerTabs} accessibilityRole="tablist">
               <TouchableOpacity
                 style={[
                   styles.tabButton,
-                  activeTab === 'feedback' && { backgroundColor: withAlpha(colors.primary, 0.1) },
+                  activeTab === 'feedback' && { backgroundColor: withAlpha(colors.primaryAccent, 0.14) },
                 ]}
                 onPress={() => setActiveTab('feedback')}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: activeTab === 'feedback' }}
               >
                 <MessageSquare
                   size={18}
-                  color={activeTab === 'feedback' ? colors.primary : colors.textSecondary}
+                  color={activeTab === 'feedback' ? colors.primaryAccent : colors.textSecondary}
                 />
                 <Text
                   style={[
                     styles.tabText,
-                    { color: activeTab === 'feedback' ? colors.primary : colors.textSecondary },
+                    { color: activeTab === 'feedback' ? colors.primaryAccent : colors.textSecondary },
                   ]}
                 >
                   Feedback
@@ -401,18 +462,20 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                 <TouchableOpacity
                   style={[
                     styles.tabButton,
-                    activeTab === 'why' && { backgroundColor: withAlpha(colors.primary, 0.1) },
+                    activeTab === 'why' && { backgroundColor: withAlpha(colors.primaryAccent, 0.14) },
                   ]}
                   onPress={() => setActiveTab('why')}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: activeTab === 'why' }}
                 >
                   <HelpCircle
                     size={18}
-                    color={activeTab === 'why' ? colors.primary : colors.textSecondary}
+                    color={activeTab === 'why' ? colors.primaryAccent : colors.textSecondary}
                   />
                   <Text
                     style={[
                       styles.tabText,
-                      { color: activeTab === 'why' ? colors.primary : colors.textSecondary },
+                      { color: activeTab === 'why' ? colors.primaryAccent : colors.textSecondary },
                     ]}
                   >
                     Why this ad?
@@ -442,7 +505,7 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
             {showConfirmation ? (
               <Animated.View
                 style={styles.confirmationContainer}
-                entering={FadeIn}
+                entering={reducedMotion ? undefined : FadeIn}
               >
                 <View style={[styles.confirmationIcon, { backgroundColor: withAlpha(colors.success, 0.1) }]}>
                   <Check size={32} color={colors.success} />
@@ -451,7 +514,7 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                   Thanks for your feedback
                 </Text>
                 <Text style={[styles.confirmationText, { color: colors.textSecondary }]}>
-                  We&apos;ll use this to improve your ad experience
+                  Your feedback is saved on this device and this ad is now hidden from your feed.
                 </Text>
               </Animated.View>
             ) : activeTab === 'feedback' ? (
@@ -515,7 +578,7 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                         </View>
                         {isSelected && (
                           <View style={[styles.selectedIndicator, { backgroundColor: colors.primary }]}>
-                            <Check size={12} color="#FFFFFF" />
+                            <Check size={12} color={colors.primaryText} />
                           </View>
                         )}
                       </TouchableOpacity>
@@ -524,17 +587,17 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                 </View>
 
                 {/* Hide Advertiser Toggle */}
-                {allowHideAdvertiser && ad.user?.firstName && (
+                {allowHideAdvertiser && Boolean(ad.userId) && (
                   <TouchableOpacity
                     style={[styles.hideAdvertiserRow, { backgroundColor: colors.card }]}
                     onPress={() => setHideAdvertiser(!hideAdvertiser)}
-                    accessibilityLabel={`Stop seeing ads from ${ad.user?.firstName}`}
+                    accessibilityLabel={`Stop seeing ads from ${advertiserLabel}`}
                     accessibilityRole="checkbox"
                     accessibilityState={{ checked: hideAdvertiser }}
                   >
                     <Ban size={20} color={colors.textSecondary} />
                     <Text style={[styles.hideAdvertiserText, { color: colors.text }]}>
-                      Stop seeing ads from {ad.user?.firstName}
+                      Stop seeing ads from {advertiserLabel}
                     </Text>
                     <View
                       style={[
@@ -543,7 +606,7 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                         hideAdvertiser && { backgroundColor: colors.primary, borderColor: colors.primary },
                       ]}
                     >
-                      {hideAdvertiser && <Check size={14} color="#FFFFFF" />}
+                      {hideAdvertiser && <Check size={14} color={colors.primaryText} />}
                     </View>
                   </TouchableOpacity>
                 )}
@@ -553,7 +616,7 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                   <View style={[styles.severeNotice, { backgroundColor: withAlpha(colors.error, 0.1) }]}>
                     <AlertTriangle size={16} color={colors.error} />
                     <Text style={[styles.severeNoticeText, { color: colors.error }]}>
-                      This ad will be reviewed by our team. False reports may affect your account.
+                      Your report is saved on this device and hides this ad from your feed.
                     </Text>
                   </View>
                 )}
@@ -575,12 +638,12 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
 
                 {/* Targeting Reasons */}
                 <View style={styles.reasonsContainer}>
-                  {targetingReasons.map((reason, index) => (
+                  {targetingReasons.map((reason) => (
                     <View
                       key={reason.key}
                       style={[styles.reasonItem, { backgroundColor: colors.card }]}
                     >
-                      <View style={[styles.reasonBullet, { backgroundColor: colors.primary }]} />
+                      <View style={[styles.reasonBullet, { backgroundColor: colors.primaryAccent }]} />
                       <Text style={[styles.reasonText, { color: colors.text }]}>
                         {reason.label}
                       </Text>
@@ -591,13 +654,13 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                 {/* Advertiser Info */}
                 {ad.user?.firstName && (
                   <View style={[styles.advertiserInfo, { backgroundColor: colors.card }]}>
-                    <Shield size={20} color={colors.success} />
+                    <Shield size={20} color={colors.textSecondary} />
                     <View style={styles.advertiserContent}>
                       <Text style={[styles.advertiserName, { color: colors.text }]}>
-                        {ad.user?.firstName}
+                        {ad.user.firstName}
                       </Text>
                       <Text style={[styles.advertiserLabel, { color: colors.textSecondary }]}>
-                        Verified advertiser
+                        Advertiser account
                       </Text>
                     </View>
                   </View>
@@ -611,11 +674,11 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                     accessibilityLabel="Manage ad preferences"
                     accessibilityRole="button"
                   >
-                    <Settings size={18} color={colors.primary} />
-                    <Text style={[styles.linkText, { color: colors.primary }]}>
+                    <Settings size={18} color={colors.primaryAccent} />
+                    <Text style={[styles.linkText, { color: colors.primaryAccent }]}>
                       Manage ad preferences
                     </Text>
-                    <ChevronRight size={18} color={colors.primary} />
+                    <ChevronRight size={18} color={colors.primaryAccent} />
                   </TouchableOpacity>
 
                   <TouchableOpacity
@@ -624,11 +687,11 @@ const AdFeedbackModalComponent: React.FC<AdFeedbackModalProps> = ({
                     accessibilityLabel="View privacy policy"
                     accessibilityRole="link"
                   >
-                    <ExternalLink size={18} color={colors.primary} />
-                    <Text style={[styles.linkText, { color: colors.primary }]}>
+                    <ExternalLink size={18} color={colors.primaryAccent} />
+                    <Text style={[styles.linkText, { color: colors.primaryAccent }]}>
                       Learn about our privacy policy
                     </Text>
-                    <ChevronRight size={18} color={colors.primary} />
+                    <ChevronRight size={18} color={colors.primaryAccent} />
                   </TouchableOpacity>
                 </View>
               </>
@@ -684,7 +747,6 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: RADIUS.xl,
     borderTopRightRadius: RADIUS.xl,
     maxHeight: '80%',
-    paddingBottom: Platform.OS === 'ios' ? 34 : SPACING.md,
   },
 
   // Handle
@@ -715,7 +777,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.xs,
-    paddingHorizontal: SPACING.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs,
     borderRadius: RADIUS.full,
   },
@@ -774,6 +837,7 @@ const styles = StyleSheet.create({
   optionButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: COMPONENT_SIZE.touchTarget,
     padding: SPACING.sm,
     borderRadius: RADIUS.md,
     borderWidth: 1,
@@ -811,6 +875,7 @@ const styles = StyleSheet.create({
   hideAdvertiserRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: COMPONENT_SIZE.touchTarget,
     padding: SPACING.md,
     borderRadius: RADIUS.md,
     gap: SPACING.sm,
@@ -922,6 +987,7 @@ const styles = StyleSheet.create({
   linkButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: COMPONENT_SIZE.touchTarget,
     paddingVertical: SPACING.sm,
     gap: SPACING.sm,
   },

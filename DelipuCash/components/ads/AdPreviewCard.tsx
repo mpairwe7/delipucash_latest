@@ -24,15 +24,17 @@
  * ```
  */
 
-import React, { memo, useMemo } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  Image,
   ScrollView,
   TouchableOpacity,
 } from 'react-native';
+import { Image } from 'expo-image';
+import { getAdCtaLabel } from '@/utils/adUrl';
+import { useReducedMotion } from '@/utils/accessibility';
 import Animated, {
   FadeInDown,
 } from 'react-native-reanimated';
@@ -58,6 +60,7 @@ import {
   SPACING,
   TYPOGRAPHY,
   RADIUS,
+  COMPONENT_SIZE,
   withAlpha,
 } from '@/utils/theme';
 import type { Ad } from '@/types';
@@ -151,19 +154,6 @@ const DEVICE_FRAMES = {
   },
 };
 
-const CTA_LABELS: Record<string, string> = {
-  learn_more: 'Learn More',
-  shop_now: 'Shop Now',
-  sign_up: 'Sign Up',
-  download: 'Download',
-  get_offer: 'Get Offer',
-  book_now: 'Book Now',
-  apply_now: 'Apply Now',
-  subscribe: 'Subscribe',
-  watch_video: 'Watch Video',
-  contact_us: 'Contact Us',
-};
-
 const VARIANT_TABS = [
   { id: 'native', label: 'Native', icon: Sparkles },
   { id: 'banner', label: 'Banner', icon: Monitor },
@@ -175,20 +165,51 @@ const VARIANT_TABS = [
 // SUB-COMPONENTS
 // ============================================================================
 
+const PreviewImage: React.FC<{
+  uri?: string;
+  style: any;
+  fallback: React.ReactNode;
+  reducedMotion: boolean;
+}> = memo(({ uri, style, fallback, reducedMotion }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [uri]);
+
+  if (!uri || failed) {
+    return <>{fallback}</>;
+  }
+
+  return (
+    <Image
+      source={{ uri }}
+      style={style}
+      contentFit="cover"
+      transition={reducedMotion ? 0 : 150}
+      onError={() => setFailed(true)}
+    />
+  );
+});
+PreviewImage.displayName = 'PreviewImage';
+
 // Banner Preview
-const BannerPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, colors }) => (
+const BannerPreview: React.FC<{ ad: AdPreviewData; colors: any; reducedMotion: boolean }> = memo(({ ad, colors, reducedMotion }) => (
   <View style={[previewStyles.bannerContainer, { backgroundColor: colors.card }]}>
     <View style={previewStyles.bannerContent}>
-      {ad.imageUrl ? (
-        <Image source={{ uri: ad.imageUrl }} style={previewStyles.bannerImage} />
-      ) : (
-        <View style={[previewStyles.bannerImagePlaceholder, { backgroundColor: colors.border }]}>
-          <Text style={{ color: colors.textSecondary }}>Ad Image</Text>
-        </View>
-      )}
+      <PreviewImage
+        uri={ad.imageUrl}
+        style={previewStyles.bannerImage}
+        reducedMotion={reducedMotion}
+        fallback={(
+          <View style={[previewStyles.bannerImagePlaceholder, { backgroundColor: colors.border }]}>
+            <Text style={{ color: colors.textSecondary }}>Ad Image</Text>
+          </View>
+        )}
+      />
       <View style={previewStyles.bannerTextContent}>
-        <View style={[previewStyles.sponsoredBadge, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
-          <Text style={[previewStyles.sponsoredText, { color: colors.primary }]}>Sponsored</Text>
+        <View style={[previewStyles.sponsoredBadge, { backgroundColor: withAlpha(colors.primaryAccent, 0.14) }]}>
+          <Text style={[previewStyles.sponsoredText, { color: colors.primaryAccent }]}>Sponsored</Text>
         </View>
         <Text style={[previewStyles.bannerTitle, { color: colors.text }]} numberOfLines={1}>
           {ad.title || 'Your Ad Title'}
@@ -201,8 +222,8 @@ const BannerPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, 
         style={[previewStyles.bannerCTA, { backgroundColor: colors.primary }]}
         disabled
       >
-        <Text style={previewStyles.bannerCTAText}>
-          {CTA_LABELS[ad.callToAction || 'learn_more'] || 'Learn More'}
+        <Text style={[previewStyles.bannerCTAText, { color: colors.primaryText }]}>
+          {getAdCtaLabel(ad.callToAction)}
         </Text>
       </TouchableOpacity>
     </View>
@@ -211,26 +232,29 @@ const BannerPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, 
 BannerPreview.displayName = 'BannerPreview';
 
 // Native/Feed Preview
-const NativePreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, colors }) => (
+const NativePreview: React.FC<{ ad: AdPreviewData; colors: any; reducedMotion: boolean }> = memo(({ ad, colors, reducedMotion }) => (
   <View style={[previewStyles.nativeContainer, { backgroundColor: colors.card }]}>
     {/* Header */}
     <View style={previewStyles.nativeHeader}>
-      {ad.userAvatar ? (
-        <Image source={{ uri: ad.userAvatar }} style={previewStyles.nativeAvatar} />
-      ) : (
-        <View style={[previewStyles.nativeAvatarPlaceholder, { backgroundColor: colors.primary }]}>
-          <Text style={previewStyles.nativeAvatarText}>
-            {(ad.userName || 'A')[0].toUpperCase()}
-          </Text>
-        </View>
-      )}
+      <PreviewImage
+        uri={ad.userAvatar}
+        style={previewStyles.nativeAvatar}
+        reducedMotion={reducedMotion}
+        fallback={(
+          <View style={[previewStyles.nativeAvatarPlaceholder, { backgroundColor: colors.primary }]}>
+            <Text style={[previewStyles.nativeAvatarText, { color: colors.primaryText }]}>
+              {(ad.userName || 'A')[0].toUpperCase()}
+            </Text>
+          </View>
+        )}
+      />
       <View style={previewStyles.nativeHeaderText}>
         <View style={previewStyles.nativeNameRow}>
           <Text style={[previewStyles.nativeName, { color: colors.text }]}>
             {ad.userName || 'Advertiser Name'}
           </Text>
-          <View style={[previewStyles.sponsoredPill, { backgroundColor: withAlpha(colors.primary, 0.1) }]}>
-            <Text style={[previewStyles.sponsoredPillText, { color: colors.primary }]}>Sponsored</Text>
+          <View style={[previewStyles.sponsoredPill, { backgroundColor: withAlpha(colors.primaryAccent, 0.14) }]}>
+            <Text style={[previewStyles.sponsoredPillText, { color: colors.primaryAccent }]}>Sponsored</Text>
           </View>
         </View>
         <Text style={[previewStyles.nativeTimestamp, { color: colors.textSecondary }]}>
@@ -246,7 +270,7 @@ const NativePreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, 
     <Text style={[previewStyles.nativeTitle, { color: colors.text }]} numberOfLines={2}>
       {ad.title || 'Your Ad Title'}
     </Text>
-    
+
     {ad.description && (
       <Text style={[previewStyles.nativeDescription, { color: colors.textSecondary }]} numberOfLines={3}>
         {ad.description}
@@ -255,13 +279,16 @@ const NativePreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, 
 
     {/* Image */}
     <View style={previewStyles.nativeImageContainer}>
-      {ad.imageUrl ? (
-        <Image source={{ uri: ad.imageUrl }} style={previewStyles.nativeImage} />
-      ) : (
-        <View style={[previewStyles.nativeImagePlaceholder, { backgroundColor: colors.border }]}>
-          <Text style={{ color: colors.textSecondary }}>Ad Image Preview</Text>
-        </View>
-      )}
+      <PreviewImage
+        uri={ad.imageUrl}
+        style={previewStyles.nativeImage}
+        reducedMotion={reducedMotion}
+        fallback={(
+          <View style={[previewStyles.nativeImagePlaceholder, { backgroundColor: colors.border }]}>
+            <Text style={{ color: colors.textSecondary }}>Ad Image Preview</Text>
+          </View>
+        )}
+      />
     </View>
 
     {/* CTA */}
@@ -269,14 +296,14 @@ const NativePreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, 
       style={[previewStyles.nativeCTA, { backgroundColor: colors.primary }]}
       disabled
     >
-      <Text style={previewStyles.nativeCTAText}>
-        {CTA_LABELS[ad.callToAction || 'learn_more'] || 'Learn More'}
+      <Text style={[previewStyles.nativeCTAText, { color: colors.primaryText }]}>
+        {getAdCtaLabel(ad.callToAction)}
       </Text>
-      <ExternalLink size={16} color="#FFFFFF" />
+      <ExternalLink size={16} color={colors.primaryText} />
     </TouchableOpacity>
 
     {/* Engagement Row */}
-    <View style={previewStyles.nativeEngagement}>
+    <View style={[previewStyles.nativeEngagement, { borderTopColor: colors.border }]}>
       <View style={previewStyles.engagementItem}>
         <ThumbsUp size={18} color={colors.textSecondary} />
         <Text style={[previewStyles.engagementText, { color: colors.textSecondary }]}>Like</Text>
@@ -295,20 +322,20 @@ const NativePreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, 
 NativePreview.displayName = 'NativePreview';
 
 // Video Preview
-const VideoPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, colors }) => (
+const VideoPreview: React.FC<{ ad: AdPreviewData; colors: any; reducedMotion: boolean }> = memo(({ ad, colors, reducedMotion }) => (
   <View style={previewStyles.videoContainer}>
     {/* Video Thumbnail */}
     <View style={previewStyles.videoThumbnailContainer}>
-      {ad.thumbnailUrl || ad.imageUrl ? (
-        <Image 
-          source={{ uri: ad.thumbnailUrl || ad.imageUrl }} 
-          style={previewStyles.videoThumbnail} 
-        />
-      ) : (
-        <View style={[previewStyles.videoThumbnailPlaceholder, { backgroundColor: '#000' }]}>
-          <Play size={48} color="#FFFFFF" fill="rgba(255,255,255,0.3)" />
-        </View>
-      )}
+      <PreviewImage
+        uri={ad.thumbnailUrl || ad.imageUrl}
+        style={previewStyles.videoThumbnail}
+        reducedMotion={reducedMotion}
+        fallback={(
+          <View style={[previewStyles.videoThumbnailPlaceholder, { backgroundColor: '#000' }]}>
+            <Play size={48} color="#FFFFFF" fill="rgba(255,255,255,0.3)" />
+          </View>
+        )}
+      />
 
       {/* Gradient Overlay */}
       <LinearGradient
@@ -352,10 +379,10 @@ const VideoPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, c
           {ad.title || 'Your Video Ad Title'}
         </Text>
         <TouchableOpacity style={[previewStyles.videoCTA, { backgroundColor: colors.primary }]} disabled>
-          <Text style={previewStyles.videoCTAText}>
-            {CTA_LABELS[ad.callToAction || 'learn_more'] || 'Learn More'}
+          <Text style={[previewStyles.videoCTAText, { color: colors.primaryText }]}>
+            {getAdCtaLabel(ad.callToAction)}
           </Text>
-          <ExternalLink size={14} color="#FFFFFF" />
+          <ExternalLink size={14} color={colors.primaryText} />
         </TouchableOpacity>
       </View>
     </View>
@@ -364,22 +391,21 @@ const VideoPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, c
 VideoPreview.displayName = 'VideoPreview';
 
 // Story Preview
-const StoryPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, colors }) => (
+const StoryPreview: React.FC<{ ad: AdPreviewData; colors: any; reducedMotion: boolean }> = memo(({ ad, colors, reducedMotion }) => (
   <View style={previewStyles.storyContainer}>
     {/* Story Background */}
     <View style={previewStyles.storyBackground}>
-      {ad.imageUrl || ad.thumbnailUrl ? (
-        <Image 
-          source={{ uri: ad.imageUrl || ad.thumbnailUrl }} 
-          style={previewStyles.storyImage}
-          resizeMode="cover"
-        />
-      ) : (
-        <LinearGradient
-          colors={[colors.primary, withAlpha(colors.primary, 0.7)]}
-          style={previewStyles.storyPlaceholder}
-        />
-      )}
+      <PreviewImage
+        uri={ad.imageUrl || ad.thumbnailUrl}
+        style={previewStyles.storyImage}
+        reducedMotion={reducedMotion}
+        fallback={(
+          <LinearGradient
+            colors={[colors.primary, withAlpha(colors.primary, 0.7)]}
+            style={previewStyles.storyPlaceholder}
+          />
+        )}
+      />
 
       {/* Gradient Overlay */}
       <LinearGradient
@@ -393,11 +419,11 @@ const StoryPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, c
     <View style={previewStyles.storyProgressRow}>
       {[1, 2, 3, 4, 5].map((_, i) => (
         <View key={i} style={previewStyles.storyProgressSegment}>
-          <View 
+          <View
             style={[
-              previewStyles.storyProgressFill, 
+              previewStyles.storyProgressFill,
               { width: i === 0 ? '60%' : '0%' }
-            ]} 
+            ]}
           />
         </View>
       ))}
@@ -406,15 +432,18 @@ const StoryPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, c
     {/* Header */}
     <View style={previewStyles.storyHeader}>
       <View style={previewStyles.storyUserInfo}>
-        {ad.userAvatar ? (
-          <Image source={{ uri: ad.userAvatar }} style={previewStyles.storyAvatar} />
-        ) : (
-          <View style={[previewStyles.storyAvatarPlaceholder, { backgroundColor: colors.primary }]}>
-            <Text style={{ color: '#FFFFFF', fontWeight: 'bold' }}>
-              {(ad.userName || 'A')[0].toUpperCase()}
-            </Text>
-          </View>
-        )}
+        <PreviewImage
+          uri={ad.userAvatar}
+          style={previewStyles.storyAvatar}
+          reducedMotion={reducedMotion}
+          fallback={(
+            <View style={[previewStyles.storyAvatarPlaceholder, { backgroundColor: colors.primary }]}>
+              <Text style={{ color: colors.primaryText, fontWeight: 'bold' }}>
+                {(ad.userName || 'A')[0].toUpperCase()}
+              </Text>
+            </View>
+          )}
+        />
         <Text style={previewStyles.storyUserName}>{ad.userName || 'Advertiser'}</Text>
         <View style={previewStyles.storySponsoredBadge}>
           <Text style={previewStyles.storySponsoredText}>Sponsored</Text>
@@ -427,12 +456,12 @@ const StoryPreview: React.FC<{ ad: AdPreviewData; colors: any }> = memo(({ ad, c
       <Text style={previewStyles.storyTitle} numberOfLines={2}>
         {ad.title || 'Your Story Ad Title'}
       </Text>
-      
+
       {/* Swipe Up CTA */}
       <View style={previewStyles.storySwipeUp}>
         <View style={[previewStyles.storySwipeButton, { backgroundColor: colors.primary }]}>
-          <Text style={previewStyles.storySwipeText}>
-            {CTA_LABELS[ad.callToAction || 'learn_more'] || 'Learn More'}
+          <Text style={[previewStyles.storySwipeText, { color: colors.primaryText }]}>
+            {getAdCtaLabel(ad.callToAction)}
           </Text>
         </View>
         <Text style={previewStyles.storySwipeHint}>Swipe up</Text>
@@ -459,6 +488,7 @@ const AdPreviewCardComponent: React.FC<AdPreviewCardProps> = ({
   testID,
 }) => {
   const { colors, isDark } = useTheme();
+  const reducedMotion = useReducedMotion();
 
   // Use preview theme colors
   const previewColors = useMemo(() => {
@@ -470,9 +500,11 @@ const AdPreviewCardComponent: React.FC<AdPreviewCardProps> = ({
       text: themeColors.text,
       textSecondary: themeColors.textSecondary,
       primary: colors.primary,
+      primaryAccent: colors.primaryAccent,
+      primaryText: colors.primaryText,
       border: themeColors.border,
     };
-  }, [themeMode, isDark, colors.primary]);
+  }, [themeMode, isDark, colors.primary, colors.primaryAccent, colors.primaryText]);
 
   const deviceFrame = DEVICE_FRAMES[deviceType];
   const previewWidth = deviceFrame.width * scale;
@@ -497,16 +529,16 @@ const AdPreviewCardComponent: React.FC<AdPreviewCardProps> = ({
   const renderPreview = () => {
     switch (variant) {
       case 'banner':
-        return <BannerPreview ad={normalizedAd} colors={previewColors} />;
+        return <BannerPreview ad={normalizedAd} colors={previewColors} reducedMotion={reducedMotion} />;
       case 'video':
-        return <VideoPreview ad={normalizedAd} colors={previewColors} />;
+        return <VideoPreview ad={normalizedAd} colors={previewColors} reducedMotion={reducedMotion} />;
       case 'story':
-        return <StoryPreview ad={normalizedAd} colors={previewColors} />;
+        return <StoryPreview ad={normalizedAd} colors={previewColors} reducedMotion={reducedMotion} />;
       case 'native':
       case 'feed':
       case 'question':
       default:
-        return <NativePreview ad={normalizedAd} colors={previewColors} />;
+        return <NativePreview ad={normalizedAd} colors={previewColors} reducedMotion={reducedMotion} />;
     }
   };
 
@@ -568,7 +600,7 @@ const AdPreviewCardComponent: React.FC<AdPreviewCardProps> = ({
               borderColor: '#333',
             },
           ]}
-          entering={FadeInDown.duration(300)}
+          entering={reducedMotion ? undefined : FadeInDown.duration(300)}
         >
           {/* Device Frame Content */}
           <View
@@ -590,7 +622,7 @@ const AdPreviewCardComponent: React.FC<AdPreviewCardProps> = ({
             {/* Status Bar Mock */}
             {showDeviceFrame && (
               <View style={styles.statusBar}>
-                <Text style={styles.statusBarTime}>9:41</Text>
+                <Text style={[styles.statusBarTime, { color: previewColors.text }]}>9:41</Text>
               </View>
             )}
 
@@ -606,7 +638,7 @@ const AdPreviewCardComponent: React.FC<AdPreviewCardProps> = ({
             {/* Home Indicator (iPhone) */}
             {showDeviceFrame && deviceType === 'iphone' && (
               <View style={styles.homeIndicator}>
-                <View style={styles.homeIndicatorBar} />
+                <View style={[styles.homeIndicatorBar, { backgroundColor: withAlpha(previewColors.text, 0.3) }]} />
               </View>
             )}
           </View>
@@ -646,6 +678,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: SPACING.xs,
+    minHeight: COMPONENT_SIZE.touchTarget,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
     borderRadius: RADIUS.full,
@@ -688,7 +721,6 @@ const styles = StyleSheet.create({
     marginTop: 20,
   },
   statusBarTime: {
-    color: '#000',
     fontSize: 12,
     fontWeight: '600',
   },
@@ -706,7 +738,6 @@ const styles = StyleSheet.create({
   homeIndicatorBar: {
     width: 100,
     height: 4,
-    backgroundColor: '#333',
     borderRadius: 2,
   },
   previewLabel: {
@@ -754,7 +785,7 @@ const previewStyles = StyleSheet.create({
     borderRadius: 4,
   },
   sponsoredText: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
   },
   bannerTitle: {
@@ -822,7 +853,7 @@ const previewStyles = StyleSheet.create({
     borderRadius: 10,
   },
   sponsoredPillText: {
-    fontSize: 9,
+    fontSize: 11,
     fontWeight: '600',
   },
   nativeTimestamp: {
@@ -930,7 +961,7 @@ const previewStyles = StyleSheet.create({
   },
   videoAdBadgeText: {
     color: '#FFFFFF',
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     letterSpacing: 1,
   },
@@ -1090,7 +1121,7 @@ const previewStyles = StyleSheet.create({
   },
   storySponsoredText: {
     color: '#FFFFFF',
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '600',
   },
   storyBottom: {

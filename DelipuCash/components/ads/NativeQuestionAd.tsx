@@ -28,17 +28,16 @@
  * ```
  */
 
-import React, { memo, useCallback, useState, useEffect } from 'react';
+import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   TouchableOpacity,
-  Image,
   Pressable,
   Platform,
-  Linking,
 } from 'react-native';
+import { Image } from 'expo-image';
 import Animated, {
   FadeInDown,
   useSharedValue,
@@ -48,7 +47,6 @@ import Animated, {
 } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
-  MessageCircle,
   Eye,
   ThumbsUp,
   MoreHorizontal,
@@ -60,6 +58,9 @@ import {
   Sparkles,
   CheckCircle,
 } from 'lucide-react-native';
+import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
+import { getAdCtaLabel, openSafeAdUrl } from '@/utils/adUrl';
 import {
   useTheme,
   SPACING,
@@ -106,23 +107,6 @@ type FeedbackOption = {
 // CONSTANTS
 // ============================================================================
 
-const CTA_LABELS: Record<string, string> = {
-  learn_more: 'Learn More',
-  shop_now: 'Shop Now',
-  sign_up: 'Sign Up',
-  download: 'Download',
-  get_offer: 'Get Offer',
-  book_now: 'Book Now',
-  apply_now: 'Apply Now',
-  subscribe: 'Subscribe',
-  watch_video: 'Watch',
-  contact_us: 'Contact',
-};
-
-// ============================================================================
-// COMPONENT
-// ============================================================================
-
 const NativeQuestionAdComponent: React.FC<NativeQuestionAdProps> = ({
   ad,
   index = 0,
@@ -135,41 +119,39 @@ const NativeQuestionAdComponent: React.FC<NativeQuestionAdProps> = ({
   testID,
 }) => {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const [showFeedbackMenu, setShowFeedbackMenu] = useState(false);
+  const [imageError, setImageError] = useState(false);
 
-  // Animations
   const scale = useSharedValue(1);
   const menuOpacity = useSharedValue(0);
 
-  // Report impression on mount
-  useEffect(() => {
-    onLoad?.(ad);
-  }, [ad, onLoad]);
-
-  // Derived values
-  const ctaLabel = CTA_LABELS[ad.callToAction || 'learn_more'] || 'Learn More';
+  const ctaLabel = getAdCtaLabel(ad.callToAction);
   const displayTitle = ad.headline || ad.title || 'Sponsored Question';
   const displayDescription = ad.description || 'Discover more from this advertiser';
   const advertiserName = ad.user?.firstName 
     ? `${ad.user.firstName} ${ad.user.lastName || ''}`.trim()
     : 'Sponsored';
-  const hasImage = Boolean(ad.imageUrl || ad.thumbnailUrl);
   const imageUrl = ad.thumbnailUrl || ad.imageUrl;
+  const hasRealImage = Boolean(imageUrl && !imageError);
 
-  // Handlers
+  useEffect(() => {
+    setImageError(false);
+    if (!imageUrl) {
+      onLoad?.(ad);
+    }
+  }, [ad, imageUrl, onLoad]);
+
   const handlePress = useCallback(() => {
-    // Animate scale
-    scale.value = withSpring(0.98, { damping: 15 }, () => {
-      scale.value = withSpring(1);
-    });
-
-    // Open target URL
-    if (ad.targetUrl) {
-      Linking.openURL(ad.targetUrl).catch(console.error);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.98, { damping: 15 }, () => {
+        scale.value = withSpring(1);
+      });
     }
 
+    openSafeAdUrl(ad.targetUrl).catch(() => {});
     onPress?.(ad);
-  }, [ad, onPress, scale]);
+  }, [ad, onPress, reduceMotion, scale]);
 
   const handleFeedback = useCallback((type: 'not_interested' | 'report' | 'info') => {
     setShowFeedbackMenu(false);
@@ -179,8 +161,16 @@ const NativeQuestionAdComponent: React.FC<NativeQuestionAdProps> = ({
   const toggleFeedbackMenu = useCallback(() => {
     const newValue = !showFeedbackMenu;
     setShowFeedbackMenu(newValue);
-    menuOpacity.value = withTiming(newValue ? 1 : 0, { duration: 200 });
-  }, [showFeedbackMenu, menuOpacity]);
+    menuOpacity.value = reduceMotion ? (newValue ? 1 : 0) : withTiming(newValue ? 1 : 0, { duration: 200 });
+  }, [showFeedbackMenu, menuOpacity, reduceMotion]);
+
+  const handleImageLoad = useCallback(() => {
+    onLoad?.(ad);
+  }, [ad, onLoad]);
+
+  const handleImageError = useCallback(() => {
+    setImageError(true);
+  }, []);
 
   // Animated styles
   const containerAnimatedStyle = useAnimatedStyle(() => ({
@@ -220,7 +210,7 @@ const NativeQuestionAdComponent: React.FC<NativeQuestionAdProps> = ({
   return (
     <Animated.View
       testID={testID}
-      entering={FadeInDown.delay(index * 50).duration(400).springify()}
+      entering={reduceMotion ? undefined : FadeInDown.delay(index * 50).duration(400).springify()}
       style={[styles.container, style]}
     >
       <Animated.View style={containerAnimatedStyle}>
@@ -310,9 +300,14 @@ const NativeQuestionAdComponent: React.FC<NativeQuestionAdProps> = ({
                 <Image
                   source={{ uri: ad.user.avatar }}
                   style={styles.avatarImage}
+                  contentFit="cover"
+                  recyclingKey={`${ad.id}-avatar`}
                 />
               ) : (
-                <Text style={[styles.avatarInitial, { color: colors.primary }]}>
+                <Text
+                  maxFontSizeMultiplier={FONT_SCALE.label}
+                  style={[styles.avatarInitial, { color: colors.primaryAccent }]}
+                >
                   {advertiserName.charAt(0).toUpperCase()}
                 </Text>
               )}
@@ -356,15 +351,17 @@ const NativeQuestionAdComponent: React.FC<NativeQuestionAdProps> = ({
             </Text>
           )}
 
-          {/* Image (if available) */}
-          {hasImage && imageUrl && (
+          {hasRealImage && imageUrl && (
             <View style={styles.imageContainer}>
               <Image
                 source={{ uri: imageUrl }}
                 style={styles.image}
-                resizeMode="cover"
+                contentFit="cover"
+                recyclingKey={ad.id}
+                transition={reduceMotion ? 0 : 180}
+                onLoad={handleImageLoad}
+                onError={handleImageError}
               />
-              {/* Subtle gradient overlay */}
               <LinearGradient
                 colors={['transparent', withAlpha('#000000', 0.3)]}
                 style={styles.imageGradient}
@@ -372,27 +369,24 @@ const NativeQuestionAdComponent: React.FC<NativeQuestionAdProps> = ({
             </View>
           )}
 
-          {/* Engagement Metrics (mock/real) */}
-          {showMetrics && (
+          {showMetrics && ((ad.views ?? 0) > 0 || (ad.clicks ?? 0) > 0) && (
             <View style={styles.metricsRow}>
-              <View style={styles.metric}>
-                <Eye size={14} color={colors.textMuted} />
-                <Text style={[styles.metricText, { color: colors.textMuted }]}>
-                  {formatNumber(ad.views || Math.floor(Math.random() * 10000) + 1000)} views
-                </Text>
-              </View>
-              <View style={styles.metric}>
-                <ThumbsUp size={14} color={colors.textMuted} />
-                <Text style={[styles.metricText, { color: colors.textMuted }]}>
-                  {formatNumber(ad.clicks || Math.floor(Math.random() * 500) + 50)} likes
-                </Text>
-              </View>
-              <View style={styles.metric}>
-                <MessageCircle size={14} color={colors.textMuted} />
-                <Text style={[styles.metricText, { color: colors.textMuted }]}>
-                  {Math.floor(Math.random() * 30) + 5} answers
-                </Text>
-              </View>
+              {(ad.views ?? 0) > 0 && (
+                <View style={styles.metric}>
+                  <Eye size={14} color={colors.textMuted} />
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.metricText, styles.tabularText, { color: colors.textMuted }]}>
+                    {formatNumber(ad.views)} views
+                  </Text>
+                </View>
+              )}
+              {(ad.clicks ?? 0) > 0 && (
+                <View style={styles.metric}>
+                  <ThumbsUp size={14} color={colors.textMuted} />
+                  <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.metricText, styles.tabularText, { color: colors.textMuted }]}>
+                    {formatNumber(ad.clicks)} clicks
+                  </Text>
+                </View>
+              )}
             </View>
           )}
 
@@ -442,7 +436,7 @@ const styles = StyleSheet.create({
   card: {
     borderRadius: RADIUS.lg,
     padding: SPACING.base,
-    overflow: 'hidden',
+    overflow: 'visible',
     ...Platform.select({
       ios: {
         shadowColor: '#000',
@@ -485,8 +479,8 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   moreButton: {
-    width: 32,
-    height: 32,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.full,
     alignItems: 'center',
     justifyContent: 'center',
@@ -519,8 +513,12 @@ const styles = StyleSheet.create({
     gap: SPACING.sm,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderBottomWidth: StyleSheet.hairlineWidth,
     minWidth: 160,
+  },
+  tabularText: {
+    fontVariant: ['tabular-nums'],
   },
   feedbackOptionText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,

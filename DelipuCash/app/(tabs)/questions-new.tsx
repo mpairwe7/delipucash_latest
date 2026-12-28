@@ -34,7 +34,6 @@ import {
   RefreshControl,
   Pressable,
   ListRenderItemInfo,
-  ViewabilityConfig,
   ActivityIndicator,
   NativeSyntheticEvent,
   NativeScrollEvent,
@@ -95,7 +94,6 @@ import {
 // Ads
 import {
   InFeedAd,
-  BetweenContentAd,
   AdPlacementWrapper,
 } from "@/components/ads";
 
@@ -117,6 +115,13 @@ import {
   useRecordAdImpression,
 } from "@/services/adHooksRefactored";
 import { useShouldShowAds } from "@/services/useShouldShowAds";
+import {
+  useAdUIStore,
+  selectDismissedAdIds,
+  selectBlockedAdvertisers,
+  filterDisplayableAds,
+} from "@/store/AdUIStore";
+import { useShallow } from "zustand/react/shallow";
 import { useSearch } from "@/hooks/useSearch";
 import { useAuth } from "@/utils/auth/useAuth";
 import { useReducedMotion } from "@/utils/accessibility";
@@ -165,6 +170,7 @@ const MemoizedInFeedAd = memo<MemoizedInFeedAdProps>(
         onAdClick={onAdClick}
         onImpression={onAdImpression}
         trackViewability
+        recordFrequency={false}
         style={style}
       />
     );
@@ -199,12 +205,6 @@ const FEED_TABS: FeedTab[] = [
 
 const AD_INSERTION_INTERVAL = 3;
 const FAB_SIZE = 56;
-
-// Stable viewability config (defined outside component to prevent recreation)
-const VIEWABILITY_CONFIG: ViewabilityConfig = {
-  itemVisiblePercentThreshold: 50,
-  minimumViewTime: 1000,
-};
 
 // ============================================================================
 // EXTRACTED MEMOIZED HEADER
@@ -326,6 +326,8 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
         <AdPlacementWrapper
           ad={bannerAds[0]}
           placement="banner-top"
+          contextType="questions"
+          showDismissButton={false}
           onAdClick={onAdClick}
           onImpression={onAdImpression}
           trackViewability
@@ -341,16 +343,6 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
         onPress={onAnswerEarnPress}
       />
 
-      {/* Between-CTA Ad — question placement */}
-      {feedAds && feedAds.length > 0 && (
-        <BetweenContentAd
-          ad={feedAds[0]}
-          onAdClick={onAdClick}
-          variant="compact"
-          style={styles.betweenCtaAd}
-        />
-      )}
-
       {/* Answer Instant Reward Questions Card */}
       <InstantRewardCTA
         colors={colors}
@@ -363,16 +355,6 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
         colors={colors}
         onPress={onOpenCreateWizard}
       />
-
-      {/* In-Feed Native Ad — placed after CTAs */}
-      {feedAds && feedAds.length > 1 && (
-        <BetweenContentAd
-          ad={feedAds[1]}
-          onAdClick={onAdClick}
-          variant="native"
-          style={styles.betweenContentAd}
-        />
-      )}
 
       {/* Reward Progress — wired to real stats */}
       <RewardProgress
@@ -394,22 +376,12 @@ const FeedHeader = memo<FeedHeaderProps>(function FeedHeader({
         <AdPlacementWrapper
           ad={featuredAds[0]}
           placement="between-content"
+          contextType="questions"
+          showDismissButton={false}
           onAdClick={onAdClick}
           onImpression={onAdImpression}
           trackViewability
           style={styles.featuredAdPlacement}
-        />
-      )}
-
-      {/* Compact Ad */}
-      {bannerAds && bannerAds.length > 1 && (
-        <InFeedAd
-          ad={bannerAds[1]}
-          index={1}
-          onAdClick={onAdClick}
-          onImpression={onAdImpression}
-          trackViewability
-          style={styles.inFeedAd}
         />
       )}
 
@@ -535,15 +507,34 @@ export default function QuestionsScreen(): React.ReactElement {
 
   // Consolidated ads — gated by premium status + deferred until feed loads
   const { shouldShowAds } = useShouldShowAds();
+  const { dismissedAdIds, blockedAdvertisers } = useAdUIStore(
+    useShallow((s) => ({
+      dismissedAdIds: selectDismissedAdIds(s),
+      blockedAdvertisers: selectBlockedAdvertisers(s),
+    }))
+  );
   const { data: screenAds } = useScreenAds("question", {
     feedLimit: 6,
     bannerLimit: 3,
     featuredLimit: 2,
     enabled: shouldShowAds && !isFeedLoading,
   });
-  const feedAds = screenAds?.feedAds;
-  const bannerAds = screenAds?.bannerAds;
-  const featuredAds = screenAds?.featuredAds;
+  const adFilterOptions = useMemo(
+    () => ({ shouldShowAds, dismissedAdIds, blockedAdvertisers }),
+    [shouldShowAds, dismissedAdIds, blockedAdvertisers]
+  );
+  const feedAds = useMemo(
+    () => filterDisplayableAds(screenAds?.feedAds, adFilterOptions),
+    [screenAds?.feedAds, adFilterOptions]
+  );
+  const bannerAds = useMemo(
+    () => filterDisplayableAds(screenAds?.bannerAds, adFilterOptions),
+    [screenAds?.bannerAds, adFilterOptions]
+  );
+  const featuredAds = useMemo(
+    () => filterDisplayableAds(screenAds?.featuredAds, adFilterOptions),
+    [screenAds?.featuredAds, adFilterOptions]
+  );
 
   // Extract stable .mutate references to avoid unstable deps
   const recordAdClickMutate = useRecordAdClick().mutate;
@@ -771,18 +762,21 @@ export default function QuestionsScreen(): React.ReactElement {
       recordAdClickMutate({
         adId: ad.id,
         placement: "question",
-        deviceInfo: { platform: Platform.OS, version: "1.0" },
+        deviceInfo: { platform: Platform.OS, version: String(Platform.Version ?? 'unknown') },
       });
     },
     [recordAdClickMutate]
   );
 
+  const impressedAdIdsRef = useRef<Set<string>>(new Set());
   const handleAdImpression = useCallback(
-    (ad: Ad, duration: number = 1000) => {
+    (ad: Ad, duration?: number) => {
+      if (!ad.id || impressedAdIdsRef.current.has(ad.id)) return;
+      impressedAdIdsRef.current.add(ad.id);
       recordAdImpressionMutate({
         adId: ad.id,
         placement: "question",
-        duration,
+        duration: duration ?? (ad.videoUrl ? 2000 : 1000),
         wasVisible: true,
         viewportPercentage: 100,
       });
@@ -878,17 +872,6 @@ export default function QuestionsScreen(): React.ReactElement {
       { rotate: `${fabRotation.value}deg` },
     ],
   }));
-
-  // Viewability config — ad impressions are now tracked by InFeedAd/AdPlacementWrapper
-  // via IAB viewability standard (50% visible for 1s). No duplicate impression here.
-  const viewabilityConfigCallbackPairs = useRef([
-    {
-      viewabilityConfig: VIEWABILITY_CONFIG,
-      onViewableItemsChanged: () => {
-        // Impressions handled by individual ad components via trackViewability
-      },
-    },
-  ]);
 
   // ========== RENDER FUNCTIONS ==========
   const headerElement = useMemo(
@@ -1139,9 +1122,6 @@ export default function QuestionsScreen(): React.ReactElement {
           windowSize={5}
           initialNumToRender={3}
           updateCellsBatchingPeriod={300}
-          viewabilityConfigCallbackPairs={
-            viewabilityConfigCallbackPairs.current
-          }
           accessibilityRole="list"
           accessibilityLabel="Questions feed"
         />

@@ -37,13 +37,13 @@ export {
   AdCarousel,
 } from './AdPlacementWrapper';
 
-// New Industry-Standard Components
 export { NativeQuestionAd } from './NativeQuestionAd';
 export { SkippableVideoAd } from './SkippableVideoAd';
 export { AdFeedbackModal } from './AdFeedbackModal';
 export { AdPreviewCard } from './AdPreviewCard';
+export { PostQuestionAdSlot } from './PostQuestionAdSlot';
+export { SessionSummaryAd } from './SessionSummaryAd';
 
-// Types
 export type { AdComponentProps, AdVariant } from './AdComponent';
 export type {
   AdPlacementType,
@@ -56,3 +56,5 @@ export type { NativeQuestionAdProps } from './NativeQuestionAd';
 export type { SkippableVideoAdProps } from './SkippableVideoAd';
 export type { AdFeedbackModalProps, FeedbackType, AdFeedbackResult } from './AdFeedbackModal';
 export type { AdPreviewCardProps, PreviewVariant, AdPreviewData } from './AdPreviewCard';
+export type { PostQuestionAdSlotProps } from './PostQuestionAdSlot';
+export type { SessionSummaryAdProps } from './SessionSummaryAd';

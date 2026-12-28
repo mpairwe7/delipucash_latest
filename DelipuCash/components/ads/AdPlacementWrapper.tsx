@@ -25,6 +25,7 @@
 
 import React, { memo, useEffect, useState, useCallback, useRef } from 'react';
 import {
+  AppState,
   View,
   StyleSheet,
   useWindowDimensions,
@@ -45,10 +46,12 @@ import AnimatedLib, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
+import { COMPONENT_SIZE, useTheme } from '@/utils/theme';
 import type { Ad } from '../../types';
 import { BannerAd, NativeAd, FeaturedAd, CompactAd, SmartAd } from './AdComponent';
 import VideoAdComponent from './VideoAdComponent';
-import { AdFrequencyManager } from '../../services/adFrequencyManager';
+import { AdFrequencyManager, type AdPlacementType as FreqPlacementType } from '../../services/adFrequencyManager';
 import { useSmartAdPlacement, AdContextType } from '../../services/useSmartAdPlacement';
 
 // ============================================================================
@@ -94,9 +97,7 @@ export interface AdPlacementWrapperProps {
   ad: Ad | null;
   ads?: Ad[];
   placement: AdPlacementType;
-  /** Context type for smart placement */
   contextType?: AdContextType;
-  /** Position in feed (for frequency capping) */
   feedPosition?: number;
   onAdClick?: (ad: Ad) => void;
   onAdLoad?: () => void;
@@ -104,17 +105,14 @@ export interface AdPlacementWrapperProps {
   onAdDismiss?: (ad: Ad) => void;
   onAdComplete?: (ad: Ad) => void;
   onRewardEarned?: (ad: Ad, reward: { type: string; amount: number }) => void;
-  /** Viewability callback (IAB standard met) */
   onViewable?: (ad: Ad) => void;
-  /** Impression recorded callback */
   onImpression?: (ad: Ad) => void;
   visible?: boolean;
+  isVisible?: boolean;
   onClose?: () => void;
-  autoHideAfter?: number; // milliseconds
+  autoHideAfter?: number;
   showDismissButton?: boolean;
-  /** Enable viewability tracking */
   trackViewability?: boolean;
-  /** Skip frequency cap check */
   bypassFrequencyCap?: boolean;
   style?: ViewStyle;
   children?: React.ReactNode;
@@ -126,6 +124,7 @@ export interface InterstitialAdProps {
   onClose: () => void;
   onAdClick?: (ad: Ad) => void;
   onAdComplete?: (ad: Ad) => void;
+  onImpression?: (ad: Ad) => void;
   skipAfterSeconds?: number;
   showCloseButton?: boolean;
 }
@@ -148,6 +147,8 @@ export interface InFeedAdProps {
   onViewable?: (ad: Ad) => void;
   onImpression?: (ad: Ad) => void;
   trackViewability?: boolean;
+  isVisible?: boolean;
+  recordFrequency?: boolean;
   style?: ViewStyle;
 }
 
@@ -254,20 +255,29 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
   onClose,
   onAdClick,
   onAdComplete,
+  onImpression,
   skipAfterSeconds = 5,
   showCloseButton = true,
 }) => {
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const { width: screenWidth, height: screenHeight } = useWindowDimensions();
-  const [canSkip, setCanSkip] = useState(false);
+  const [canSkip, setCanSkip] = useState(skipAfterSeconds <= 0);
   const [countdown, setCountdown] = useState(skipAfterSeconds);
-  const hasVideo = ad.videoUrl && ad.videoUrl.trim() !== '';
+  const impressionFiredForRef = useRef<string | null>(null);
+  const hasVideo = Boolean(ad.videoUrl && ad.videoUrl.trim() !== '');
 
   useEffect(() => {
     if (!visible) {
-      setCanSkip(false);
+      setCanSkip(skipAfterSeconds <= 0);
       setCountdown(skipAfterSeconds);
+      return;
+    }
+
+    if (skipAfterSeconds <= 0) {
+      setCanSkip(true);
+      setCountdown(0);
       return;
     }
 
@@ -285,11 +295,22 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
     return () => clearInterval(timer);
   }, [visible, skipAfterSeconds]);
 
+  useEffect(() => {
+    if (!visible || !onImpression || impressionFiredForRef.current === ad.id) return;
+    const minMs = hasVideo ? 2000 : 1000;
+    const timer = setTimeout(() => {
+      if (impressionFiredForRef.current === ad.id) return;
+      impressionFiredForRef.current = ad.id;
+      onImpression(ad);
+    }, minMs);
+    return () => clearTimeout(timer);
+  }, [visible, ad, hasVideo, onImpression]);
+
   const handleClose = useCallback(() => {
-    if (canSkip || !hasVideo) {
+    if (canSkip) {
       onClose();
     }
-  }, [canSkip, hasVideo, onClose]);
+  }, [canSkip, onClose]);
 
   const handleVideoComplete = useCallback(() => {
     setCanSkip(true);
@@ -309,11 +330,10 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
     >
       <View style={styles.interstitialOverlay}>
         <AnimatedLib.View
-          style={styles.interstitialContainer}
-          entering={reduceMotion ? undefined : SlideInUp.duration(400).springify()}
-          exiting={reduceMotion ? undefined : SlideOutDown.duration(300)}
+          style={[styles.interstitialContainer, { backgroundColor: colors.background }]}
+          entering={reduceMotion ? undefined : SlideInUp.duration(350).springify()}
+          exiting={reduceMotion ? undefined : SlideOutDown.duration(250)}
         >
-          {/* Ad Content */}
           <View style={[styles.interstitialContent, { paddingTop: insets.top }]}>
             {hasVideo ? (
               <VideoAdComponent
@@ -321,7 +341,8 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
                 onAdClick={onAdClick}
                 onVideoComplete={handleVideoComplete}
                 autoPlay={true}
-                muted={false}
+                isVisible={visible}
+                muted={true}
                 showControls={true}
                 showSkipButton={true}
                 skipAfterSeconds={skipAfterSeconds}
@@ -333,6 +354,7 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
               <FeaturedAd
                 ad={ad}
                 onAdClick={onAdClick}
+                showSponsoredBadge={false}
                 style={[
                   styles.interstitialFeaturedAd,
                   { width: screenWidth - 32, maxHeight: screenHeight * 0.7 },
@@ -341,31 +363,34 @@ const InterstitialAdComponent: React.FC<InterstitialAdProps> = memo(({
             )}
           </View>
 
-          {/* Close/Skip Button */}
           {showCloseButton && (
             <TouchableOpacity
               style={[
                 styles.interstitialCloseButton,
                 { top: insets.top + 16 },
-                !canSkip && hasVideo && styles.interstitialCloseButtonDisabled,
+                !canSkip && styles.interstitialCloseButtonDisabled,
               ]}
               onPress={handleClose}
-              disabled={!canSkip && !!hasVideo}
-              accessible
+              disabled={!canSkip}
+              hitSlop={8}
               accessibilityLabel={canSkip ? 'Close advertisement' : `Skip in ${countdown} seconds`}
               accessibilityRole="button"
+              accessibilityState={{ disabled: !canSkip }}
             >
-              {canSkip || !hasVideo ? (
+              {canSkip ? (
                 <Ionicons name="close" size={24} color="#FFFFFF" />
               ) : (
-                <Text style={styles.countdownText}>{countdown}</Text>
+                <Text maxFontSizeMultiplier={FONT_SCALE.label} style={styles.countdownText}>
+                  {countdown}
+                </Text>
               )}
             </TouchableOpacity>
           )}
 
-          {/* Ad Label */}
           <View style={[styles.interstitialAdLabel, { top: insets.top + 16 }]}>
-            <Text style={styles.interstitialAdLabelText}>AD</Text>
+            <Text maxFontSizeMultiplier={FONT_SCALE.label} style={styles.interstitialAdLabelText}>
+              AD
+            </Text>
           </View>
         </AnimatedLib.View>
       </View>
@@ -389,6 +414,7 @@ const StickyBannerComponent: React.FC<StickyBannerProps> = memo(({
   showDismissButton = true,
   style,
 }) => {
+  const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const [isVisible, setIsVisible] = useState(true);
@@ -442,6 +468,7 @@ const StickyBannerComponent: React.FC<StickyBannerProps> = memo(({
     <Animated.View
       style={[
         styles.stickyBanner,
+        { backgroundColor: colors.card, borderColor: colors.border },
         position === 'top' 
           ? { top: 0, paddingTop: insets.top } 
           : { bottom: 0, paddingBottom: insets.bottom },
@@ -452,21 +479,10 @@ const StickyBannerComponent: React.FC<StickyBannerProps> = memo(({
       <BannerAd
         ad={ad}
         onAdClick={onAdClick}
-        onAdDismiss={onDismiss}
+        onAdDismiss={handleDismiss}
         showDismissButton={showDismissButton}
         style={styles.stickyBannerAd}
       />
-      {showDismissButton && (
-        <TouchableOpacity
-          style={styles.stickyDismissButton}
-          onPress={handleDismiss}
-          accessible
-          accessibilityLabel="Dismiss banner"
-          accessibilityRole="button"
-        >
-          <Ionicons name="close-circle" size={22} color={COLORS.textMuted} />
-        </TouchableOpacity>
-      )}
     </Animated.View>
   );
 });
@@ -486,37 +502,42 @@ const InFeedAdComponent: React.FC<InFeedAdProps> = memo(({
   onViewable,
   onImpression,
   trackViewability = true,
+  isVisible,
+  recordFrequency = true,
   style,
 }) => {
-  // Limit stagger delay to prevent very long delays for deep items
+  const reduceMotion = useReducedMotion();
   const delay = Math.min(index * 100, 500);
   const { height: screenHeight } = useWindowDimensions();
-  const impressionRecordedRef = useRef(false);
+  const impressionRecordedForRef = useRef<string | null>(null);
   const containerRef = useRef<View>(null);
 
-  // Stable viewability callback — avoid anonymous closure that breaks memo
   const handleViewable = useCallback(() => {
     onViewable?.(ad);
-    // Record impression when viewable (IAB standard)
-    if (!impressionRecordedRef.current) {
-      impressionRecordedRef.current = true;
-      AdFrequencyManager.recordImpression(ad.id, 'feed');
+    if (impressionRecordedForRef.current !== ad.id) {
+      impressionRecordedForRef.current = ad.id;
+      if (recordFrequency) {
+        AdFrequencyManager.recordImpression(ad.id, 'feed').catch(() => {});
+      }
       onImpression?.(ad);
     }
-  }, [ad, onViewable, onImpression]);
+  }, [ad, onViewable, onImpression, recordFrequency]);
 
-  // Viewability tracking
   const { updateVisibility } = useViewabilityTracking(
     ad.id,
     trackViewability,
-    handleViewable
+    handleViewable,
+    Boolean(ad.videoUrl)
   );
 
-  // Handle layout for viewability calculation
-  // Instead of assuming 100% visible immediately, measure actual position
-  // relative to viewport. The IAB timer in useViewabilityTracking ensures
-  // the impression only fires after 1s of continuous 50%+ visibility.
+  useEffect(() => {
+    if (typeof isVisible === 'boolean') {
+      updateVisibility(isVisible ? 100 : 0);
+    }
+  }, [isVisible, updateVisibility]);
+
   const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    if (typeof isVisible === 'boolean') return;
     const { height } = event.nativeEvent.layout;
     if (containerRef.current) {
       containerRef.current.measureInWindow((_x, y, _w, h) => {
@@ -528,24 +549,19 @@ const InFeedAdComponent: React.FC<InFeedAdProps> = memo(({
         updateVisibility(Math.round(percent));
       });
     }
-  }, [updateVisibility, screenHeight]);
+  }, [isVisible, updateVisibility, screenHeight]);
 
   return (
     <AnimatedLib.View
       style={[styles.inFeedContainer, style]}
-      entering={FadeIn.delay(delay).duration(400)}
+      entering={reduceMotion ? undefined : FadeIn.delay(delay).duration(300)}
     >
-      <View
-        ref={containerRef}
-        onLayout={handleLayout}
-        accessible
-        accessibilityRole="button"
-        accessibilityLabel={`Sponsored content: ${ad.title || 'Advertisement'}. Tap to learn more.`}
-      >
+      <View ref={containerRef} onLayout={handleLayout}>
         <NativeAd
           ad={ad}
           onAdClick={onAdClick}
           onAdLoad={onAdLoad}
+          isVisible={isVisible ?? true}
           style={styles.inFeedAd}
         />
       </View>
@@ -556,14 +572,12 @@ InFeedAdComponent.displayName = 'InFeedAd';
 
 export const InFeedAd = InFeedAdComponent;
 
-// ============================================================================
-// BETWEEN CONTENT AD COMPONENT
-// ============================================================================
-
 interface BetweenContentAdProps {
   ad: Ad;
   onAdClick?: (ad: Ad) => void;
   onAdLoad?: () => void;
+  onImpression?: (ad: Ad) => void;
+  isVisible?: boolean;
   variant?: 'banner' | 'native' | 'compact' | 'featured';
   style?: ViewStyle;
 }
@@ -572,10 +586,27 @@ const BetweenContentAdComponent: React.FC<BetweenContentAdProps> = memo(({
   ad,
   onAdClick,
   onAdLoad,
+  onImpression,
+  isVisible = true,
   variant = 'banner',
   style,
 }) => {
-  const AdComponent = {
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
+  const impressionFiredForRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!onImpression || !isVisible || impressionFiredForRef.current === ad.id) return;
+    const minMs = ad.videoUrl ? 2000 : 1000;
+    const timer = setTimeout(() => {
+      if (impressionFiredForRef.current === ad.id) return;
+      impressionFiredForRef.current = ad.id;
+      onImpression(ad);
+    }, minMs);
+    return () => clearTimeout(timer);
+  }, [ad, isVisible, onImpression]);
+
+  const InnerAd = {
     banner: BannerAd,
     native: NativeAd,
     compact: CompactAd,
@@ -585,17 +616,21 @@ const BetweenContentAdComponent: React.FC<BetweenContentAdProps> = memo(({
   return (
     <AnimatedLib.View
       style={[styles.betweenContentContainer, style]}
-      entering={FadeIn.duration(300)}
+      entering={reduceMotion ? undefined : FadeIn.duration(250)}
     >
       <View style={styles.betweenContentDivider}>
-        <View style={styles.dividerLine} />
-        <Text style={styles.dividerText}>Sponsored</Text>
-        <View style={styles.dividerLine} />
+        <View style={[styles.dividerLine, { backgroundColor: colors.border }]} />
+        <Text maxFontSizeMultiplier={FONT_SCALE.label} style={[styles.dividerText, { color: colors.textMuted }]}>
+          Sponsored
+        </Text>
+        <View style={[styles.dividerLine, { backgroundColor: colors.border }]} />
       </View>
-      <AdComponent
+      <InnerAd
         ad={ad}
         onAdClick={onAdClick}
         onAdLoad={onAdLoad}
+        showSponsoredBadge={false}
+        isVisible={isVisible}
         style={styles.betweenContentAd}
       />
     </AnimatedLib.View>
@@ -605,14 +640,11 @@ BetweenContentAdComponent.displayName = 'BetweenContentAd';
 
 export const BetweenContentAd = BetweenContentAdComponent;
 
-// ============================================================================
-// AD CAROUSEL COMPONENT (Multiple Ads)
-// ============================================================================
-
 interface AdCarouselProps {
   ads: Ad[];
   onAdClick?: (ad: Ad) => void;
   onAdLoad?: () => void;
+  onImpression?: (ad: Ad) => void;
   autoScrollInterval?: number;
   style?: ViewStyle;
 }
@@ -621,24 +653,45 @@ const AdCarouselComponent: React.FC<AdCarouselProps> = memo(({
   ads,
   onAdClick,
   onAdLoad,
+  onImpression,
   autoScrollInterval = 5000,
   style,
 }) => {
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [isActiveApp, setIsActiveApp] = useState(
+    AppState.currentState !== 'background' && AppState.currentState !== 'inactive'
+  );
   const fadeAnim = useRef(new Animated.Value(1)).current;
+  const isMountedRef = useRef(true);
+  const firedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (ads.length <= 1) return;
+    isMountedRef.current = true;
+    const sub = AppState.addEventListener('change', (state) => {
+      setIsActiveApp(state !== 'background' && state !== 'inactive');
+    });
+    return () => {
+      isMountedRef.current = false;
+      sub.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (ads.length <= 1 || !isActiveApp || reduceMotion) {
+      fadeAnim.setValue(1);
+      return;
+    }
 
     const interval = setInterval(() => {
-      // Fade out
       Animated.timing(fadeAnim, {
         toValue: 0,
         duration: 300,
         useNativeDriver: true,
-      }).start(() => {
+      }).start(({ finished }) => {
+        if (!isMountedRef.current || !finished) return;
         setCurrentIndex((prev) => (prev + 1) % ads.length);
-        // Fade in
         Animated.timing(fadeAnim, {
           toValue: 1,
           duration: 300,
@@ -648,11 +701,22 @@ const AdCarouselComponent: React.FC<AdCarouselProps> = memo(({
     }, autoScrollInterval);
 
     return () => clearInterval(interval);
-  }, [ads.length, autoScrollInterval, fadeAnim]);
+  }, [ads.length, autoScrollInterval, fadeAnim, isActiveApp, reduceMotion]);
 
-  if (ads.length === 0) return null;
+  const currentAd = ads.length > 0 ? ads[currentIndex % ads.length] : null;
 
-  const currentAd = ads[currentIndex];
+  useEffect(() => {
+    if (!currentAd || !onImpression || !isActiveApp || firedRef.current.has(currentAd.id)) return;
+    const minMs = currentAd.videoUrl ? 2000 : 1000;
+    const timer = setTimeout(() => {
+      if (!isMountedRef.current || firedRef.current.has(currentAd.id)) return;
+      firedRef.current.add(currentAd.id);
+      onImpression(currentAd);
+    }, minMs);
+    return () => clearTimeout(timer);
+  }, [currentAd, isActiveApp, onImpression]);
+
+  if (!currentAd) return null;
 
   return (
     <View style={[styles.carouselContainer, style]}>
@@ -661,18 +725,19 @@ const AdCarouselComponent: React.FC<AdCarouselProps> = memo(({
           ad={currentAd}
           onAdClick={onAdClick}
           onAdLoad={onAdLoad}
+          isVisible={isActiveApp}
         />
       </Animated.View>
       
-      {/* Pagination Dots */}
       {ads.length > 1 && (
         <View style={styles.carouselPagination}>
-          {ads.map((_, index) => (
+          {ads.map((item, index) => (
             <View
-              key={index}
+              key={item.id || index}
               style={[
                 styles.paginationDot,
-                index === currentIndex && styles.paginationDotActive,
+                { backgroundColor: colors.border },
+                index === currentIndex % ads.length && { backgroundColor: colors.primary, width: 24 },
               ]}
             />
           ))}
@@ -685,10 +750,6 @@ AdCarouselComponent.displayName = 'AdCarousel';
 
 export const AdCarousel = AdCarouselComponent;
 
-// ============================================================================
-// MAIN AD PLACEMENT WRAPPER
-// ============================================================================
-
 const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
   ad,
   ads,
@@ -700,98 +761,102 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
   onAdError,
   onAdDismiss,
   onAdComplete,
-  onRewardEarned,
   onViewable,
   onImpression,
   visible = true,
+  isVisible = true,
   onClose,
   autoHideAfter,
   showDismissButton = true,
   trackViewability = true,
   bypassFrequencyCap = false,
   style,
-  children,
 }) => {
-  // Map placement type to AdFrequencyManager type
-  const frequencyPlacementType = placement === 'in-feed' || placement === 'inline'
-    ? 'feed'
-    : placement === 'between-content'
-      ? 'between_content'
-      : placement === 'interstitial' || placement === 'rewarded'
-        ? 'interstitial'
-        : placement === 'banner-top' || placement === 'banner-bottom'
-          ? 'banner'
-          : placement === 'pre-roll' || placement === 'mid-roll'
-            ? 'video'
-            : 'native';
+  const reduceMotion = useReducedMotion();
+  const singleAd = ad || (ads && ads[0]) || null;
+  const firedForAdRef = useRef<string | null>(null);
+  const canShowDismissButton =
+    showDismissButton &&
+    (Boolean(onAdDismiss) || placement === 'interstitial' || placement === 'rewarded');
 
-  // Use smart ad placement hook
+  const frequencyPlacementType: FreqPlacementType =
+    placement === 'in-feed' || placement === 'inline'
+      ? 'feed'
+      : placement === 'between-content'
+        ? 'between_content'
+        : placement === 'interstitial' || placement === 'rewarded'
+          ? 'interstitial'
+          : placement === 'banner-top' || placement === 'banner-bottom'
+            ? 'banner'
+            : placement === 'pre-roll' || placement === 'mid-roll'
+              ? 'video'
+              : 'native';
+
   const smartPlacement = useSmartAdPlacement({
-    placementType: frequencyPlacementType as any,
+    placementType: frequencyPlacementType,
     contextType,
     position: feedPosition,
-    adId: ad?.id || ads?.[0]?.id || 'unknown',
+    adId: singleAd?.id || 'unknown',
     forceShow: bypassFrequencyCap,
     trackViewability,
+    enabled: Boolean(singleAd && visible),
   });
 
-  // Extract stable method refs so useCallback deps don't cascade re-renders
   const { trackClick, trackImpression } = smartPlacement;
 
-  // Handle ad click with tracking
   const handleAdClick = useCallback((clickedAd: Ad) => {
     trackClick();
     onAdClick?.(clickedAd);
   }, [trackClick, onAdClick]);
 
-  // Handle viewable callback
   const handleViewable = useCallback((viewableAd: Ad) => {
+    if (firedForAdRef.current === viewableAd.id) return;
+    firedForAdRef.current = viewableAd.id;
     trackImpression();
     onViewable?.(viewableAd);
-  }, [trackImpression, onViewable]);
+    onImpression?.(viewableAd);
+  }, [trackImpression, onViewable, onImpression]);
 
-  if (!ad && (!ads || ads.length === 0)) return null;
-  if (!visible) return null;
+  const canRender = bypassFrequencyCap || (smartPlacement.isReady && smartPlacement.canShowAd);
 
-  // Wait for eligibility check to complete
-  if (!smartPlacement.isReady) return null;
+  const isDirectPlacement = placement !== 'in-feed' && placement !== 'inline';
+  useEffect(() => {
+    if (!isDirectPlacement || !trackViewability || !singleAd || !visible || !isVisible || !canRender) return;
+    if (firedForAdRef.current === singleAd.id) return;
+    const minMs = singleAd.videoUrl ? 2000 : 1000;
+    const timer = setTimeout(() => {
+      handleViewable(singleAd);
+    }, minMs);
+    return () => clearTimeout(timer);
+  }, [isDirectPlacement, trackViewability, singleAd, visible, isVisible, canRender, handleViewable]);
 
-  // Check frequency cap (unless bypassed)
-  if (!bypassFrequencyCap && !smartPlacement.canShowAd) {
-    // Log blocked reason for analytics (only if not initializing)
-    if (smartPlacement.blockedReason !== 'initializing') {
-      if (__DEV__) console.log(`[AdPlacement] Blocked: ${smartPlacement.blockedReason} for ad ${ad?.id}`);
-    }
-    return null;
-  }
-
-  // Single ad rendering logic
-  const singleAd = ad || (ads && ads[0]);
+  if (!singleAd || !visible || !canRender) return null;
 
   switch (placement) {
     case 'interstitial':
     case 'rewarded':
       return (
         <InterstitialAd
-          ad={singleAd!}
+          ad={singleAd}
           visible={visible}
           onClose={onClose || (() => {})}
-          onAdClick={onAdClick}
+          onAdClick={handleAdClick}
           onAdComplete={onAdComplete}
+          onImpression={handleViewable}
           skipAfterSeconds={placement === 'rewarded' ? 15 : 5}
-          showCloseButton={showDismissButton}
+          showCloseButton={canShowDismissButton}
         />
       );
 
     case 'sticky-top':
       return (
         <StickyBanner
-          ad={singleAd!}
+          ad={singleAd}
           position="top"
-          onAdClick={onAdClick}
+          onAdClick={handleAdClick}
           onDismiss={onAdDismiss}
           autoHideAfter={autoHideAfter}
-          showDismissButton={showDismissButton}
+          showDismissButton={canShowDismissButton}
           style={style}
         />
       );
@@ -799,12 +864,12 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
     case 'sticky-bottom':
       return (
         <StickyBanner
-          ad={singleAd!}
+          ad={singleAd}
           position="bottom"
-          onAdClick={onAdClick}
+          onAdClick={handleAdClick}
           onDismiss={onAdDismiss}
           autoHideAfter={autoHideAfter}
-          showDismissButton={showDismissButton}
+          showDismissButton={canShowDismissButton}
           style={style}
         />
       );
@@ -814,14 +879,14 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
       return (
         <AnimatedLib.View
           style={[styles.bannerPlacement, style]}
-          entering={FadeIn.duration(300)}
+          entering={reduceMotion ? undefined : FadeIn.duration(250)}
         >
           <BannerAd
-            ad={singleAd!}
-            onAdClick={onAdClick}
+            ad={singleAd}
+            onAdClick={handleAdClick}
             onAdLoad={onAdLoad}
             onAdDismiss={onAdDismiss}
-            showDismissButton={showDismissButton}
+            showDismissButton={canShowDismissButton}
           />
         </AnimatedLib.View>
       );
@@ -830,12 +895,13 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
     case 'inline':
       return (
         <InFeedAd
-          ad={singleAd!}
+          ad={singleAd}
           onAdClick={handleAdClick}
           onAdLoad={onAdLoad}
           onViewable={handleViewable}
-          onImpression={onImpression}
           trackViewability={trackViewability}
+          isVisible={isVisible}
+          recordFrequency={false}
           style={style}
         />
       );
@@ -843,9 +909,10 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
     case 'between-content':
       return (
         <BetweenContentAd
-          ad={singleAd!}
-          onAdClick={onAdClick}
+          ad={singleAd}
+          onAdClick={handleAdClick}
           onAdLoad={onAdLoad}
+          isVisible={isVisible}
           variant="native"
           style={style}
         />
@@ -853,17 +920,18 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
 
     case 'pre-roll':
     case 'mid-roll':
-      return singleAd?.videoUrl ? (
+      return singleAd.videoUrl ? (
         <AnimatedLib.View
           style={[styles.videoAdPlacement, style]}
-          entering={FadeIn.duration(400)}
+          entering={reduceMotion ? undefined : FadeIn.duration(300)}
         >
           <VideoAdComponent
             ad={singleAd}
-            onAdClick={onAdClick}
+            onAdClick={handleAdClick}
             onVideoComplete={onAdComplete}
             autoPlay={true}
-            muted={false}
+            isVisible={isVisible}
+            muted={true}
             showControls={true}
             showSkipButton={placement === 'pre-roll'}
             skipAfterSeconds={5}
@@ -875,12 +943,13 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
       return (
         <AnimatedLib.View
           style={[styles.endCardPlacement, style]}
-          entering={SlideInDown.duration(400)}
+          entering={reduceMotion ? undefined : SlideInDown.duration(300)}
         >
           <FeaturedAd
-            ad={singleAd!}
-            onAdClick={onAdClick}
+            ad={singleAd}
+            onAdClick={handleAdClick}
             onAdLoad={onAdLoad}
+            isVisible={isVisible}
           />
         </AnimatedLib.View>
       );
@@ -889,12 +958,13 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
       return (
         <AnimatedLib.View
           style={[styles.postActionPlacement, style]}
-          entering={FadeIn.delay(500).duration(400)}
+          entering={reduceMotion ? undefined : FadeIn.delay(400).duration(300)}
         >
           <NativeAd
-            ad={singleAd!}
-            onAdClick={onAdClick}
+            ad={singleAd}
+            onAdClick={handleAdClick}
             onAdLoad={onAdLoad}
+            isVisible={isVisible}
           />
         </AnimatedLib.View>
       );
@@ -902,10 +972,11 @@ const AdPlacementWrapperComponent: React.FC<AdPlacementWrapperProps> = ({
     default:
       return (
         <SmartAd
-          ad={singleAd!}
-          onAdClick={onAdClick}
+          ad={singleAd}
+          onAdClick={handleAdClick}
           onAdLoad={onAdLoad}
           onAdError={onAdError}
+          isVisible={isVisible}
           style={style}
         />
       );
@@ -944,9 +1015,9 @@ const styles = StyleSheet.create({
   interstitialCloseButton: {
     position: 'absolute',
     right: 16,
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
+    borderRadius: COMPONENT_SIZE.touchTarget / 2,
     backgroundColor: 'rgba(0, 0, 0, 0.5)',
     justifyContent: 'center',
     alignItems: 'center',
