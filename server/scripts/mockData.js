@@ -7,19 +7,19 @@
 // Sample Video URLs and Thumbnails
 // ===========================================
 const SAMPLE_VIDEOS = {
-  bigBuckBunny: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-  elephantsDream: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
-  forBiggerBlazes: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-  forBiggerEscapes: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
-  forBiggerFun: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
-  forBiggerJoyrides: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
-  forBiggerMeltdowns: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4",
-  sintel: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
-  subaru: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackOnStreetAndDirt.mp4",
-  tearsOfSteel: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
-  volkswagenGTI: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/VolkswagenGTIReview.mp4",
-  weAreGoingOnBullrun: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4",
-  whatCarCanYouGetForAGrand: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WhatCarCanYouGetForAGrand.mp4",
+  bigBuckBunny: "https://www.youtube.com/watch?v=XJwn-VYxWek",
+  elephantsDream: "https://www.youtube.com/watch?v=mueXKoRQszE",
+  forBiggerBlazes: "https://www.youtube.com/watch?v=9N1fetvMKDM",
+  forBiggerEscapes: "https://www.youtube.com/watch?v=SDyGM7eMAEg",
+  forBiggerFun: "https://www.youtube.com/watch?v=RrNUBgK3j6I",
+  forBiggerJoyrides: "https://www.youtube.com/watch?v=cdQv6aW1pck",
+  forBiggerMeltdowns: "https://www.youtube.com/watch?v=xmfNI649wEQ",
+  sintel: "https://www.youtube.com/watch?v=IShHnMoq420",
+  subaru: "https://www.youtube.com/shorts/v0eVk90kwWg",
+  tearsOfSteel: "https://www.youtube.com/shorts/tpOqkE5lQ3s",
+  volkswagenGTI: "https://www.youtube.com/watch?v=XJwn-VYxWek",
+  weAreGoingOnBullrun: "https://www.youtube.com/watch?v=mueXKoRQszE",
+  whatCarCanYouGetForAGrand: "https://www.youtube.com/watch?v=9N1fetvMKDM",
 };
 
 const SAMPLE_THUMBNAILS = {
@@ -1152,10 +1152,10 @@ const AD_IMAGES = {
 };
 
 const AD_VIDEOS = {
-  forBiggerBlazes: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-  forBiggerFun: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
-  forBiggerEscapes: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
-  forBiggerJoyrides: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
+  forBiggerBlazes: null,
+  forBiggerFun: null,
+  forBiggerEscapes: null,
+  forBiggerJoyrides: null,
 };
 
 /**

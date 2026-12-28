@@ -1,6 +1,7 @@
 import { SPACING } from '@/utils/theme';
 
 export const SEEK_HIT_AREA_HEIGHT = 36;
+export const BOTTOM_INFO_CLEARANCE = 64;
 export const CREATOR_AVATAR_SLOT_HEIGHT = 66;
 export const ACTION_BUTTONS_BASE_HEIGHT = 229;
 

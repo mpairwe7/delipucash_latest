@@ -35,6 +35,7 @@ import React, {
 import {
   View,
   FlatList,
+  Pressable,
   StyleSheet,
   useWindowDimensions,
   ViewToken,
@@ -145,6 +146,12 @@ export interface VerticalVideoFeedProps {
   emptyTitle?: string;
   /** Custom empty state subtitle (per-tab differentiation) */
   emptySubtitle?: string;
+  /** Active feed key (resets scroll/active video on tab or search transitions) */
+  feedKey?: string;
+  isError?: boolean;
+  /** Error message to show when the active feed failed with no items */
+  errorMessage?: string;
+  onRetry?: () => void;
   /** Test ID for testing */
   testID?: string;
   /** Callback when FlatList scrolls (for scroll-based animations) */
@@ -179,6 +186,10 @@ function VerticalVideoFeedComponent({
   headerHeight,
   emptyTitle,
   emptySubtitle,
+  feedKey,
+  isError = false,
+  errorMessage,
+  onRetry,
   testID,
   onScroll,
 }: VerticalVideoFeedProps): React.ReactElement {
@@ -252,17 +263,32 @@ function VerticalVideoFeedComponent({
   // EFFECTS
   // ============================================================================
 
-  // Sync videos with store
+  const prevFeedKeyRef = useRef(feedKey);
+  const onAdImpressionRef = useRef(onAdImpression);
+  useEffect(() => {
+    onAdImpressionRef.current = onAdImpression;
+  }, [onAdImpression]);
+
+  useEffect(() => {
+    if (feedKey === undefined || prevFeedKeyRef.current === feedKey) return;
+    prevFeedKeyRef.current = feedKey;
+    flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
+    setActiveVideo(videos[0]?.id ?? null, videos.length > 0 ? 0 : -1);
+  }, [feedKey, videos, setActiveVideo]);
+
   useEffect(() => {
     if (videos.length > 0) {
       setVideos(videos);
-      if (!isInitialized && videos.length > 0) {
-        // Set initial active video
-        setActiveVideo(videos[initialIndex]?.id ?? null, initialIndex);
+      const activePresent = activeVideoId
+        ? videos.some((v) => v.id === activeVideoId)
+        : false;
+      if (!isInitialized || !activePresent) {
+        const targetIndex = isInitialized ? 0 : Math.min(initialIndex, videos.length - 1);
+        setActiveVideo(videos[targetIndex]?.id ?? null, targetIndex);
         setIsInitialized(true);
       }
     }
-  }, [videos, setVideos, isInitialized, initialIndex, setActiveVideo]);
+  }, [videos, setVideos, isInitialized, activeVideoId, initialIndex, setActiveVideo]);
 
   // Preloading is no longer "marked" here speculatively — each VideoFeedItem
   // attaches its source when computeShouldLoad puts it inside the load window,
@@ -304,17 +330,16 @@ function VerticalVideoFeedComponent({
       }));
       handleViewableItemsChanged(mappedItems);
 
-      // Track ad impressions for sponsored videos that become visible
-      if (onAdImpression) {
+      if (onAdImpressionRef.current) {
         for (const vt of viewableItems) {
           const video = vt.item as Video;
           if (vt.isViewable && video.isSponsored) {
-            onAdImpression(video);
+            onAdImpressionRef.current(video);
           }
         }
       }
     },
-    [handleViewableItemsChanged, onAdImpression]
+    [handleViewableItemsChanged]
   );
 
   // Memoized viewability config ref
@@ -468,10 +493,36 @@ function VerticalVideoFeedComponent({
     );
   }, [isLoadingMore, itemHeight, colors]);
 
-  // Render empty state — supports per-tab customization via emptyTitle/emptySubtitle props
   const renderEmpty = useCallback(() => {
     if (isLoading) {
       return <VideoFeedSkeleton count={3} itemHeight={itemHeight} bottomInset={bottomInset} />;
+    }
+    if (isError) {
+      return (
+        <View
+          style={[styles.emptyContainer, { height: itemHeight }]}
+          accessibilityRole="alert"
+        >
+          <Text style={[styles.emptyTitle, { color: colors.text }]}>
+            Unable to load videos
+          </Text>
+          <Text style={[styles.emptySubtitle, { color: colors.textMuted }]}>
+            {errorMessage || 'Check your connection and try again.'}
+          </Text>
+          {onRetry && (
+            <Pressable
+              onPress={onRetry}
+              accessibilityRole="button"
+              accessibilityLabel="Retry loading videos"
+              style={[styles.retryButton, { backgroundColor: colors.primary }]}
+            >
+              <Text style={[styles.retryText, { color: colors.primaryText }]}>
+                Retry
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      );
     }
     return (
       <View style={[styles.emptyContainer, { height: itemHeight }]}>
@@ -483,7 +534,7 @@ function VerticalVideoFeedComponent({
         </Text>
       </View>
     );
-  }, [isLoading, itemHeight, bottomInset, colors, emptyTitle, emptySubtitle]);
+  }, [isLoading, isError, errorMessage, onRetry, itemHeight, bottomInset, colors, emptyTitle, emptySubtitle]);
 
   // Stable scroll-to-index failure handler (extracted from inline closure)
   const handleScrollToIndexFailed = useCallback(
@@ -630,6 +681,19 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.base,
     textAlign: 'center',
+  },
+  retryButton: {
+    marginTop: SPACING.md,
+    paddingHorizontal: SPACING.xl,
+    paddingVertical: SPACING.sm + 2,
+    borderRadius: 999,
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  retryText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
 });
 

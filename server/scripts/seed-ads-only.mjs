@@ -38,10 +38,10 @@ const IMG = {
 };
 
 const VID = {
-  blazes:   'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
-  fun:      'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
-  escapes:  'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
-  joyrides: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4',
+  blazes:   null,
+  fun:      null,
+  escapes:  null,
+  joyrides: null,
 };
 
 // 20 ads covering ALL 7 frontend placements and ALL 4 backend ad types

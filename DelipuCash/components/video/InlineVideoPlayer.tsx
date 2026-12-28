@@ -42,6 +42,8 @@ import Animated, {
   Extrapolation,
 } from 'react-native-reanimated';
 import { useVideoPlayer, VideoView } from 'expo-video';
+import { YouTubeFeedPlayer, type YouTubeFeedPlayerHandle } from './YouTubeFeedPlayer';
+import { extractYouTubeVideoId } from '@/utils/youtube-utils';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   Play,
@@ -164,7 +166,11 @@ function InlineVideoPlayerComponent({
   // VIDEO PLAYER
   // ============================================================================
   
-  const player = useVideoPlayer(video.videoUrl || null, (player) => {
+  const youtubeVideoId = extractYouTubeVideoId(video.videoUrl);
+  const isYouTube = Boolean(youtubeVideoId);
+  const youtubePlayerRef = useRef<YouTubeFeedPlayerHandle | null>(null);
+
+  const player = useVideoPlayer(isYouTube ? null : (video.videoUrl || null), (player) => {
     try {
       player.loop = true;
       player.muted = isMuted;
@@ -205,33 +211,38 @@ function InlineVideoPlayerComponent({
     loadThumbnail();
   }, [video.thumbnail, video.videoUrl]);
   
-  // Handle visibility changes (pause when scrolled off screen)
   useEffect(() => {
     if (!isVisible && isPlaying) {
-      player.pause();
+      if (isYouTube) {
+        youtubePlayerRef.current?.pause();
+      } else {
+        player.pause();
+      }
       setIsPlaying(false);
       setShowThumbnail(true);
     }
-  }, [isVisible, isPlaying, player]);
-  
+  }, [isVisible, isPlaying, isYouTube, player]);
+
   const isPlayingRef = useRef(isPlaying);
   useEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 
-  // Auto-play when visible (muted)
   useEffect(() => {
-    if (autoPlay && isVisible && !isPlayingRef.current && player) {
+    if (autoPlay && isVisible && !isPlayingRef.current) {
       setShowThumbnail(false);
-      player.play();
+      if (isYouTube) {
+        youtubePlayerRef.current?.play();
+      } else if (player) {
+        player.play();
+      }
       setIsPlaying(true);
       playButtonOpacity.value = withTiming(0, { duration: 200 });
     }
-  }, [autoPlay, isVisible, player, playButtonOpacity]);
-  
-  // Player status subscription
+  }, [autoPlay, isVisible, isYouTube, player, playButtonOpacity]);
+
   useEffect(() => {
-    if (!player) return;
+    if (isYouTube || !player) return;
     
     const statusSubscription = player.addListener('statusChange', (event) => {
       if (event.status === 'readyToPlay') {
@@ -258,11 +269,10 @@ function InlineVideoPlayerComponent({
       statusSubscription.remove();
       playingSubscription.remove();
     };
-  }, [player]);
-  
-  // Progress tracking
+  }, [isYouTube, player]);
+
   useEffect(() => {
-    if (!player || !isPlaying) return;
+    if (isYouTube || !player || !isPlaying) return;
     
     const interval = setInterval(() => {
       if (player.currentTime && duration > 0) {
@@ -272,7 +282,7 @@ function InlineVideoPlayerComponent({
     }, 100);
     
     return () => clearInterval(interval);
-  }, [player, isPlaying, duration, progressWidth]);
+  }, [isYouTube, player, isPlaying, duration, progressWidth]);
   
   // Auto-hide controls
   useEffect(() => {
@@ -294,22 +304,26 @@ function InlineVideoPlayerComponent({
   // ============================================================================
   
   const handlePlay = useCallback(() => {
-    if (!player) return;
-    
     setShowThumbnail(false);
-    player.play();
+    if (isYouTube) {
+      youtubePlayerRef.current?.play();
+    } else if (player) {
+      player.play();
+    }
     setIsPlaying(true);
     playButtonOpacity.value = withTiming(0, { duration: 200 });
-  }, [player, playButtonOpacity]);
-  
+  }, [isYouTube, player, playButtonOpacity]);
+
   const handlePause = useCallback(() => {
-    if (!player) return;
-    
-    player.pause();
+    if (isYouTube) {
+      youtubePlayerRef.current?.pause();
+    } else if (player) {
+      player.pause();
+    }
     setIsPlaying(false);
     playButtonOpacity.value = withTiming(1, { duration: 200 });
     setShowControls(true);
-  }, [player, playButtonOpacity]);
+  }, [isYouTube, player, playButtonOpacity]);
   
   const handleTogglePlayPause = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -327,11 +341,13 @@ function InlineVideoPlayerComponent({
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const newMuted = !isMuted;
     setIsMuted(newMuted);
-    if (player) {
+    if (isYouTube) {
+      youtubePlayerRef.current?.setMuted(newMuted);
+    } else if (player) {
       player.muted = newMuted;
       player.volume = newMuted ? 0 : 1;
     }
-  }, [isMuted, player]);
+  }, [isMuted, isYouTube, player]);
   
   const handleTap = useCallback(() => {
     const now = Date.now();
@@ -434,15 +450,44 @@ function InlineVideoPlayerComponent({
             </Animated.View>
           )}
           
-          {/* Video Layer */}
           {!showThumbnail && video.videoUrl && (
             <View style={styles.videoLayer}>
-              <VideoView
-                player={player}
-                style={styles.video}
-                contentFit="cover"
-                nativeControls={false}
-              />
+              {isYouTube && youtubeVideoId ? (
+                <YouTubeFeedPlayer
+                  ref={youtubePlayerRef}
+                  videoId={youtubeVideoId}
+                  shouldMount={!showThumbnail && isVisible}
+                  autoplay={isPlaying}
+                  isMuted={isMuted}
+                  loop
+                  onReady={(ytDuration) => {
+                    setIsBuffering(false);
+                    if (ytDuration > 0) setDuration(ytDuration);
+                  }}
+                  onPlayingChange={(playing) => {
+                    setIsPlaying(playing);
+                    if (playing) setShowThumbnail(false);
+                  }}
+                  onBufferingChange={setIsBuffering}
+                  onProgress={(time, total) => {
+                    if (total > 0) {
+                      progressWidth.value = withTiming((time / total) * 100, { duration: 100 });
+                    }
+                  }}
+                  onError={() => {
+                    setIsBuffering(false);
+                    setIsPlaying(false);
+                    setShowThumbnail(true);
+                  }}
+                />
+              ) : (
+                <VideoView
+                  player={player}
+                  style={styles.video}
+                  contentFit="cover"
+                  nativeControls={false}
+                />
+              )}
             </View>
           )}
           

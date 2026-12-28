@@ -22,9 +22,14 @@
 // 2026 VIDEO FEED COMPONENTS
 // ============================================================================
 
-// Vertical Video Feed (Main Feed Component)
 export { VerticalVideoFeed } from './VerticalVideoFeed';
 export type { VerticalVideoFeedProps } from './VerticalVideoFeed';
+
+export { VideoGridFeed } from './VideoGridFeed';
+export type { VideoGridFeedProps } from './VideoGridFeed';
+
+export { YouTubeFeedPlayer } from './YouTubeFeedPlayer';
+export type { YouTubeFeedPlayerProps, YouTubeFeedPlayerHandle } from './YouTubeFeedPlayer';
 
 // Video Feed Item (Individual Video Card)
 export { VideoFeedItem } from './VideoFeedItem';

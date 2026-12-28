@@ -49,27 +49,17 @@ const pickN = (arr, n) => {
 /** Hours ago as Date */
 const hoursAgo = (h) => new Date(Date.now() - h * 3600_000);
 
-// ── Public video URLs (Google GTV sample bucket — highly reliable) ───────────
-// These are Google-hosted sample videos used by Chromecast/Android TV demos.
-// They are stable, CORS-friendly, and don't require authentication.
-
 const VIDEO_URLS = [
-  // Short clips (15s each) — perfect for short-form vertical feed
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',       duration: 15 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',      duration: 15 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',          duration: 60 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4',     duration: 15 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4',    duration: 15 },
-  // Medium clips
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/SubaruOutbackOnStreetAndDirt.mp4', duration: 66 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/VolkswagenGTIReview.mp4',   duration: 66 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4',   duration: 47 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/WhatCarCanYouGetForAGrand.mp4', duration: 72 },
-  // Longer clips (feature-length samples)
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',          duration: 596 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',        duration: 653 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4',                duration: 888 },
-  { url: 'https://storage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4',          duration: 734 },
+  { url: 'https://www.youtube.com/watch?v=XJwn-VYxWek', duration: 42, youtubeId: 'XJwn-VYxWek' },
+  { url: 'https://www.youtube.com/watch?v=mueXKoRQszE', duration: 51, youtubeId: 'mueXKoRQszE' },
+  { url: 'https://www.youtube.com/watch?v=9N1fetvMKDM', duration: 52, youtubeId: '9N1fetvMKDM' },
+  { url: 'https://www.youtube.com/watch?v=SDyGM7eMAEg', duration: 64, youtubeId: 'SDyGM7eMAEg' },
+  { url: 'https://www.youtube.com/watch?v=RrNUBgK3j6I', duration: 75, youtubeId: 'RrNUBgK3j6I' },
+  { url: 'https://www.youtube.com/watch?v=cdQv6aW1pck', duration: 95, youtubeId: 'cdQv6aW1pck' },
+  { url: 'https://www.youtube.com/watch?v=xmfNI649wEQ', duration: 99, youtubeId: 'xmfNI649wEQ' },
+  { url: 'https://www.youtube.com/watch?v=IShHnMoq420', duration: 140, youtubeId: 'IShHnMoq420' },
+  { url: 'https://www.youtube.com/shorts/v0eVk90kwWg', duration: 29, youtubeId: 'v0eVk90kwWg' },
+  { url: 'https://www.youtube.com/shorts/tpOqkE5lQ3s', duration: 28, youtubeId: 'tpOqkE5lQ3s' },
 ];
 
 // ── Creator profiles ─────────────────────────────────────────────────────────
@@ -239,7 +229,7 @@ async function main() {
         title: video.title,
         description: video.desc,
         videoUrl: videoSource.url,
-        thumbnail: `https://picsum.photos/seed/vid${index}/640/360`,
+        thumbnail: `https://i.ytimg.com/vi/${videoSource.youtubeId}/hqdefault.jpg`,
         userId: creator.id,
         duration: videoSource.duration,
         likes: video.likes,
@@ -250,7 +240,7 @@ async function main() {
         topicTags: video.tags,
         country: 'UG',
         language: 'en',
-        storageProvider: 'external',
+        storageProvider: 'youtube',
         isProcessed: true,
         processingStatus: 'completed',
         createdAt: hoursAgo(video.hoursOld),

@@ -1,31 +1,24 @@
 /**
  * Mock Ad Data
  * Sample advertisements for development and testing
- * Real sample URLs from Google, YouTube, and Unsplash for testing
+ * Sample image URLs from Unsplash for testing
  * Inspired by Google Ads and YouTube Ads formats
  */
 
-// ============================================================================
-// REAL SAMPLE VIDEO URLS (Google's Public Test Videos)
-// These are freely available for testing and development
-// ============================================================================
-
-const GOOGLE_VIDEO_BASE = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample';
-
 export const SAMPLE_VIDEO_ADS = {
-  bigBuckBunny: `${GOOGLE_VIDEO_BASE}/BigBuckBunny.mp4`,
-  elephantsDream: `${GOOGLE_VIDEO_BASE}/ElephantsDream.mp4`,
-  forBiggerBlazes: `${GOOGLE_VIDEO_BASE}/ForBiggerBlazes.mp4`,
-  forBiggerEscapes: `${GOOGLE_VIDEO_BASE}/ForBiggerEscapes.mp4`,
-  forBiggerFun: `${GOOGLE_VIDEO_BASE}/ForBiggerFun.mp4`,
-  forBiggerJoyrides: `${GOOGLE_VIDEO_BASE}/ForBiggerJoyrides.mp4`,
-  forBiggerMeltdowns: `${GOOGLE_VIDEO_BASE}/ForBiggerMeltdowns.mp4`,
-  sintel: `${GOOGLE_VIDEO_BASE}/Sintel.mp4`,
-  subaru: `${GOOGLE_VIDEO_BASE}/SubaruOutbackOnStreetAndDirt.mp4`,
-  tearsOfSteel: `${GOOGLE_VIDEO_BASE}/TearsOfSteel.mp4`,
-  volkswagenGTI: `${GOOGLE_VIDEO_BASE}/VolkswagenGTIReview.mp4`,
-  weAreGoingOnBullrun: `${GOOGLE_VIDEO_BASE}/WeAreGoingOnBullrun.mp4`,
-  whatCarCanYouGetForAGrand: `${GOOGLE_VIDEO_BASE}/WhatCarCanYouGetForAGrand.mp4`,
+  bigBuckBunny: null,
+  elephantsDream: null,
+  forBiggerBlazes: null,
+  forBiggerEscapes: null,
+  forBiggerFun: null,
+  forBiggerJoyrides: null,
+  forBiggerMeltdowns: null,
+  sintel: null,
+  subaru: null,
+  tearsOfSteel: null,
+  volkswagenGTI: null,
+  weAreGoingOnBullrun: null,
+  whatCarCanYouGetForAGrand: null,
 };
 
 // ============================================================================

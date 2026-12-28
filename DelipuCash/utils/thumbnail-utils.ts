@@ -5,6 +5,7 @@
  */
 
 import * as VideoThumbnails from 'expo-video-thumbnails';
+import { extractYouTubeVideoId, getYouTubeThumbnailUrl } from './youtube-utils';
 
 // ============================================================================
 // TYPES
@@ -209,30 +210,8 @@ export const isLiveStreamUrl = (url: string): boolean => {
  */
 export const getYouTubeThumbnail = (url: string): string | null => {
   try {
-    let videoId: string | null = null;
-
-    // Extract video ID from various YouTube URL formats
-    const patterns = [
-      /youtube\.com\/watch\?v=([^&]+)/,
-      /youtube\.com\/embed\/([^?]+)/,
-      /youtu\.be\/([^?]+)/,
-      /youtube\.com\/v\/([^?]+)/,
-    ];
-
-    for (const pattern of patterns) {
-      const match = url.match(pattern);
-      if (match) {
-        videoId = match[1];
-        break;
-      }
-    }
-
-    if (videoId) {
-      // Return high-quality thumbnail
-      return `https://img.youtube.com/vi/${videoId}/maxresdefault.jpg`;
-    }
-
-    return null;
+    const videoId = extractYouTubeVideoId(url);
+    return videoId ? getYouTubeThumbnailUrl(videoId, 'hq') : null;
   } catch (error) {
     console.error('[Thumbnail] Error extracting YouTube thumbnail:', error);
     return null;

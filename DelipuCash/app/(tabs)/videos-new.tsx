@@ -99,6 +99,7 @@ import {
 } from '@/services/videoHooks';
 import {
   VerticalVideoFeed,
+  VideoGridFeed,
   VideoPlayer,
   EnhancedMiniPlayer,
   VideoCommentsSheet,
@@ -402,6 +403,7 @@ export default function VideosScreen(): React.ReactElement {
   const toggleBookmark = useVideoFeedStore(s => s.toggleBookmark);
   const openComments = useVideoFeedStore(s => s.openComments);
   const closeComments = useVideoFeedStore(s => s.closeComments);
+  const openFullPlayer = useVideoFeedStore(s => s.openFullPlayer);
   const closeFullPlayer = useVideoFeedStore(s => s.closeFullPlayer);
   const closeMiniPlayer = useVideoFeedStore(s => s.closeMiniPlayer);
   const expandMiniPlayer = useVideoFeedStore(s => s.expandMiniPlayer);
@@ -439,6 +441,9 @@ export default function VideosScreen(): React.ReactElement {
   const [sessionAdCount, setSessionAdCount] = useState(0);
   const [headerHeight, setHeaderHeight] = useState(0);
   const [moreOptionsVideo, setMoreOptionsVideo] = useState<Video | null>(null);
+  const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const [seenSnapshot, setSeenSnapshot] = useState<Set<string>>(() => new Set());
+  const [selectedGridVideo, setSelectedGridVideo] = useState<Video | null>(null);
 
   // Memoized tab icons — prevents AnimatedTabPill re-renders from new JSX refs
   const followingIcon = useMemo(() => <Users size={12} color={colors.text} strokeWidth={2} />, [colors.text]);
@@ -487,23 +492,23 @@ export default function VideosScreen(): React.ReactElement {
 
   // Per-tab data sources — each tab gets its own query for proper scroll/pagination isolation
 
-  // For You: personalized feed with server-side ML-lite scoring + dedupe via seenVideoIds
-  const seenIdsArray = useMemo(() => [...seenVideoIds], [seenVideoIds]);
   const {
     data: videosData,
     isLoading: isForYouLoading,
+    isError: isForYouError,
+    error: forYouError,
     refetch: refetchForYou,
-    isFetching: isForYouFetching,
     fetchNextPage: fetchNextForYou,
     hasNextPage: hasNextForYou,
     isFetchingNextPage: isFetchingNextForYou,
-  } = usePersonalizedFeed({ limit: 15, excludeIds: seenIdsArray });
+  } = usePersonalizedFeed({ limit: 15, excludeIds: [] });
 
   const {
     data: followingData,
     isLoading: isFollowingLoading,
+    isError: isFollowingError,
+    error: followingError,
     refetch: refetchFollowing,
-    isFetching: isFollowingFetching,
     fetchNextPage: fetchNextFollowing,
     hasNextPage: hasNextFollowing,
     isFetchingNextPage: isFetchingNextFollowing,
@@ -512,12 +517,12 @@ export default function VideosScreen(): React.ReactElement {
     enabled: isAuthenticated ?? undefined,
   });
 
-  // Trending: infinite scroll with pagination + localization
   const {
     data: trendingData,
     isLoading: isTrendingLoading,
+    isError: isTrendingError,
+    error: trendingError,
     refetch: refetchTrending,
-    isFetching: isTrendingFetching,
     fetchNextPage: fetchNextTrending,
     hasNextPage: hasNextTrending,
     isFetchingNextPage: isFetchingNextTrending,
@@ -666,21 +671,6 @@ export default function VideosScreen(): React.ReactElement {
       .filter((video) => hasPlayableVideoUrl(video.videoUrl));
   }, [trendingData?.pages]);
 
-  // Tab-aware derived state — avoids if/else chains in handlers
-  const isLoading = activeTab === 'for-you' ? isForYouLoading
-    : activeTab === 'following' ? isFollowingLoading
-    : isTrendingLoading;
-
-  const isFetching = activeTab === 'for-you' ? isForYouFetching
-    : activeTab === 'following' ? isFollowingFetching
-    : isTrendingFetching;
-
-  const isFetchingNextPage = activeTab === 'for-you' ? isFetchingNextForYou
-    : activeTab === 'following' ? isFetchingNextFollowing
-    : isFetchingNextTrending;
-
-  // Search hook — still uses useSearch for recent history + suggestions, but
-  // actual results now come from server-side useVideoSearchInfinite
   const {
     query: searchQuery,
     setQuery: setSearchQuery,
@@ -695,13 +685,52 @@ export default function VideosScreen(): React.ReactElement {
     debounceMs: 250,
   });
 
-  // Server-side search with infinite scroll (must be after useSearch for searchQuery)
+  const isSearchMode = showSearchResults && searchQuery.trim().length > 0;
+
   const {
     data: searchData,
+    isLoading: isSearchLoading,
+    isError: isSearchError,
+    error: searchError,
+    refetch: refetchSearch,
     fetchNextPage: fetchNextSearch,
     hasNextPage: hasNextSearch,
     isFetchingNextPage: isFetchingNextSearch,
   } = useVideoSearchInfinite(searchQuery, 15);
+
+  const isLoading = isSearchMode
+    ? isSearchLoading
+    : activeTab === 'for-you'
+      ? isForYouLoading
+      : activeTab === 'following'
+        ? isFollowingLoading
+        : isTrendingLoading;
+
+  const isError = isSearchMode
+    ? isSearchError
+    : activeTab === 'for-you'
+      ? isForYouError
+      : activeTab === 'following'
+        ? isFollowingError
+        : isTrendingError;
+
+  const activeError = isSearchMode
+    ? searchError
+    : activeTab === 'for-you'
+      ? forYouError
+      : activeTab === 'following'
+        ? followingError
+        : trendingError;
+
+  const errorMessage = activeError instanceof Error ? activeError.message : undefined;
+
+  const isFetchingNextPage = isSearchMode
+    ? isFetchingNextSearch
+    : activeTab === 'for-you'
+      ? isFetchingNextForYou
+      : activeTab === 'following'
+        ? isFetchingNextFollowing
+        : isFetchingNextTrending;
 
   // Server-side search results: flatten infinite pages
   const searchResultVideos = useMemo(() => {
@@ -726,8 +755,7 @@ export default function VideosScreen(): React.ReactElement {
   const videosWithAds = useMemo(() => {
     const playableVideoAds = (videoAds || []).filter((ad) => hasPlayableVideoUrl(ad.videoUrl));
 
-    // If searching, return server-side search results (no ads)
-    if (showSearchResults && searchQuery) {
+    if (isSearchMode) {
       return searchResultVideos;
     }
 
@@ -741,9 +769,9 @@ export default function VideosScreen(): React.ReactElement {
           forYouVideos,
           exploreVideos || [],
           trendingVideos,
-          seenVideoIdsRef.current,
+          seenSnapshot,
           videosWatchedCount,
-          undefined, // use default config
+          undefined,
           getColdStartTier(videosWatchedCount),
         );
         break;
@@ -810,12 +838,17 @@ export default function VideosScreen(): React.ReactElement {
         ctaText: ctaLabel,
       } as Video;
     });
-  }, [forYouVideos, followingVideos, trendingVideos, exploreVideos, activeTab, showSearchResults, searchQuery, searchResultVideos, videoAds, videosWatchedCount, hiddenVideoIds, hiddenCreatorIds]);
+  }, [forYouVideos, followingVideos, trendingVideos, exploreVideos, activeTab, isSearchMode, searchResultVideos, videoAds, videosWatchedCount, hiddenVideoIds, hiddenCreatorIds, seenSnapshot]);
 
   const videos = videosWithAds;
 
-  // Tab-specific empty state messaging
   const emptyState = useMemo(() => {
+    if (isSearchMode) {
+      return {
+        title: `No results for "${searchQuery.trim()}"`,
+        subtitle: 'Try searching for Nimukama, kennel, farm, or K9',
+      };
+    }
     switch (activeTab) {
       case 'following':
         return {
@@ -834,13 +867,16 @@ export default function VideosScreen(): React.ReactElement {
           subtitle: 'Pull down to refresh or check back later',
         };
     }
-  }, [activeTab]);
+  }, [activeTab, isSearchMode, searchQuery]);
 
   // Show premium banner below header when user is not premium
   const showPremiumBanner = authReady && isAuthenticated && !hasVideoPremium && !videoPremiumLoading;
 
   // Get current video data from store
   const currentVideoData = useMemo(() => {
+    if (selectedGridVideo) {
+      return selectedGridVideo;
+    }
     if (ui.miniPlayerVideoId) {
       return getVideoById(ui.miniPlayerVideoId);
     }
@@ -848,7 +884,7 @@ export default function VideosScreen(): React.ReactElement {
       return getVideoById(ui.fullPlayerVideoId);
     }
     return undefined;
-  }, [ui.miniPlayerVideoId, ui.fullPlayerVideoId, getVideoById]);
+  }, [selectedGridVideo, ui.miniPlayerVideoId, ui.fullPlayerVideoId, getVideoById]);
 
   // ============================================================================
   // HANDLERS — Tab-aware refresh + pagination
@@ -856,19 +892,27 @@ export default function VideosScreen(): React.ReactElement {
 
   const handleRefresh = useCallback(async () => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
+    setIsManualRefreshing(true);
     setRefreshing(true);
-    // Clear seen video IDs on pull-to-refresh for fresh personalization
     clearSeen();
-    // Refresh only the active tab's data source
-    switch (activeTab) {
-      case 'following': await refetchFollowing(); break;
-      case 'trending': await refetchTrending(); break;
-      case 'for-you':
-      default: await refetchForYou(); break;
+    setSeenSnapshot(new Set());
+    try {
+      if (isSearchMode) {
+        await refetchSearch();
+      } else {
+        switch (activeTab) {
+          case 'following': await refetchFollowing(); break;
+          case 'trending': await refetchTrending(); break;
+          case 'for-you':
+          default: await refetchForYou(); break;
+        }
+      }
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    } finally {
+      setIsManualRefreshing(false);
+      setRefreshing(false);
     }
-    setRefreshing(false);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-  }, [activeTab, refetchForYou, refetchFollowing, refetchTrending, setRefreshing, clearSeen]);
+  }, [activeTab, isSearchMode, refetchSearch, refetchForYou, refetchFollowing, refetchTrending, setRefreshing, clearSeen]);
 
   const handleEndReached = useCallback(() => {
     if (showSearchResults && searchQuery) {
@@ -1162,10 +1206,23 @@ export default function VideosScreen(): React.ReactElement {
   }, [videoAds, adFrequency, recordCompletion]);
 
   const handleTabChange = useCallback((tab: FeedTab) => {
-    // 2026: Rigid haptic for tab switch - distinct from soft interactions
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
-    setActiveTab(tab); // Persisted via VideoFeedStore Zustand persist middleware
-  }, [setActiveTab]);
+    setShowSearchResults(false);
+    setSeenSnapshot(new Set(seenVideoIdsRef.current));
+    fabTranslateY.value = withTiming(0, { duration: 150 });
+    setActiveTab(tab);
+  }, [setActiveTab, fabTranslateY]);
+
+  const handleSelectGridVideo = useCallback((video: Video) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSelectedGridVideo(video);
+    openFullPlayer(video.id);
+  }, [openFullPlayer]);
+
+  const handleCloseFullPlayer = useCallback(() => {
+    setSelectedGridVideo(null);
+    closeFullPlayer();
+  }, [closeFullPlayer]);
 
   const toggleViewMode = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -1249,30 +1306,54 @@ export default function VideosScreen(): React.ReactElement {
         {/* Main Video Feed — rendered FIRST so the header naturally paints on top.
             The feed uses flex: 1 and is offset by headerHeight via contentContainerStyle. */}
         <VideoErrorBoundary>
-          <VerticalVideoFeed
-            videos={videos}
-            isLoading={isLoading}
-            isRefreshing={isFetching}
-            isLoadingMore={isFetchingNextPage}
-            onRefresh={handleRefresh}
-            onEndReached={handleEndReached}
-            onLike={handleLike}
-            onComment={handleComment}
-            onShare={handleShare}
-            onBookmark={handleBookmark}
-            onExpandPlayer={handleMoreOptions}
-            onVideoEnd={handleVideoEnd}
-            onAdCtaPress={handleAdCtaPress}
-            onAdFeedback={handleAdFeedback}
-            onAdImpression={handleInFeedAdImpression}
-            isDataSaver={isDataSaverMode}
-            cellularTrim={cellularTrim}
-            headerHeight={headerHeight > 0 ? headerHeight : undefined}
-            emptyTitle={emptyState.title}
-            emptySubtitle={emptyState.subtitle}
-            onScroll={handleFeedScroll}
-            testID="video-feed"
-          />
+          {feedMode === 'grid' ? (
+            <VideoGridFeed
+              videos={videos}
+              isLoading={isLoading}
+              isRefreshing={isManualRefreshing}
+              isLoadingMore={isFetchingNextPage}
+              isError={isError}
+              errorMessage={errorMessage}
+              onRefresh={handleRefresh}
+              onRetry={handleRefresh}
+              onEndReached={handleEndReached}
+              onSelectVideo={handleSelectGridVideo}
+              onScroll={handleFeedScroll}
+              headerHeight={headerHeight > 0 ? headerHeight : undefined}
+              emptyTitle={emptyState.title}
+              emptySubtitle={emptyState.subtitle}
+              testID="video-grid-feed"
+            />
+          ) : (
+            <VerticalVideoFeed
+              videos={videos}
+              isLoading={isLoading}
+              isRefreshing={isManualRefreshing}
+              isLoadingMore={isFetchingNextPage}
+              isError={isError}
+              errorMessage={errorMessage}
+              onRefresh={handleRefresh}
+              onRetry={handleRefresh}
+              onEndReached={handleEndReached}
+              onLike={handleLike}
+              onComment={handleComment}
+              onShare={handleShare}
+              onBookmark={handleBookmark}
+              onExpandPlayer={handleMoreOptions}
+              onVideoEnd={handleVideoEnd}
+              onAdCtaPress={handleAdCtaPress}
+              onAdFeedback={handleAdFeedback}
+              onAdImpression={handleInFeedAdImpression}
+              isDataSaver={isDataSaverMode}
+              cellularTrim={cellularTrim}
+              headerHeight={headerHeight > 0 ? headerHeight : undefined}
+              feedKey={isSearchMode ? `search:${searchQuery.trim()}` : activeTab}
+              emptyTitle={emptyState.title}
+              emptySubtitle={emptyState.subtitle}
+              onScroll={handleFeedScroll}
+              testID="video-feed"
+            />
+          )}
         </VideoErrorBoundary>
 
         {/* ──────────────────────────────────────────────────────────── */}
@@ -1406,6 +1487,21 @@ export default function VideosScreen(): React.ReactElement {
             </View>
           </View>
 
+          {isSearchMode && (
+            <View style={[styles.searchBanner, { backgroundColor: withAlpha(colors.primary, 0.14), borderColor: withAlpha(colors.primary, 0.3) }]}>
+              <Text style={[styles.searchBannerText, { color: colors.text }]} numberOfLines={1}>
+                Results for &ldquo;{searchQuery.trim()}&rdquo;
+              </Text>
+              <Pressable
+                onPress={clearSearch}
+                accessibilityRole="button"
+                accessibilityLabel="Clear search results"
+                hitSlop={8}
+              >
+                <Text style={[styles.searchBannerClear, { color: colors.primary }]}>Clear</Text>
+              </Pressable>
+            </View>
+          )}
         </View>
 
         {/* Search Overlay */}
@@ -1424,12 +1520,11 @@ export default function VideosScreen(): React.ReactElement {
           trendingSearches={['Trending', 'Live streams', 'How to', 'Tutorial', 'AI tools']}
         />
 
-      {/* Full Screen Video Player */}
-      {ui.showFullPlayer && currentVideoData && (
+      {(ui.showFullPlayer || selectedGridVideo) && currentVideoData && (
         <VideoPlayer
           videoSource={currentVideoData.videoUrl}
           videoDetails={currentVideoData}
-          onClose={closeFullPlayer}
+          onClose={handleCloseFullPlayer}
           onLike={() => handleLike(currentVideoData)}
           onShare={() => handleShare(currentVideoData)}
           isLiked={likedVideoIds.has(currentVideoData.id)}
@@ -1484,7 +1579,7 @@ export default function VideosScreen(): React.ReactElement {
       <FloatingActionButton
         actions={fabActions}
         position="bottom-right"
-        bottomOffset={insets.bottom + SPACING.lg}
+        bottomOffset={SPACING.md + 4}
         onExpandedChange={setFabExpanded}
         defaultExpanded={fabExpanded}
         translateY={fabTranslateY}
@@ -1726,5 +1821,24 @@ const styles = StyleSheet.create({
   notificationCount: {
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: 9,
+  },
+  searchBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs + 2,
+    borderRadius: RADIUS.full,
+    borderWidth: 1,
+    gap: SPACING.sm,
+  },
+  searchBannerText: {
+    flex: 1,
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+  },
+  searchBannerClear: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.xs,
   },
 });

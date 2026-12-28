@@ -126,15 +126,15 @@ export function blendFeed(
     pRatio = 1 - eRatio - tRatio;
   }
 
-  // 2. Dedupe all sources against seenIds
   const pVideos = dedupeAgainst(personalized, seenIds);
   const eVideos = dedupeAgainst(explore, seenIds);
   const tVideos = dedupeAgainst(trending, seenIds);
+  const seenFallback = [...personalized, ...explore, ...trending].filter((v) => seenIds.has(v.id));
 
   // 3. Calculate how many from each source (per batch of 10)
   const batchSize = 10;
   const totalAvailable = pVideos.length + eVideos.length + tVideos.length;
-  if (totalAvailable === 0) return [];
+  if (totalAvailable === 0 && seenFallback.length === 0) return [];
 
   const pCount = Math.round(batchSize * pRatio);
   const eCount = Math.round(batchSize * eRatio);
@@ -183,6 +183,13 @@ export function blendFeed(
     });
 
     result.push(...batch);
+  }
+
+  for (const video of seenFallback) {
+    if (!usedIds.has(video.id)) {
+      usedIds.add(video.id);
+      result.push(video);
+    }
   }
 
   // 6. Freshness injection: ensure at least 1 fresh video per freshnessInterval positions

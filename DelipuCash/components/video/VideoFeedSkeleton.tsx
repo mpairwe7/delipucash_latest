@@ -17,7 +17,7 @@ import {
 } from '@/utils/theme';
 import { useReducedMotion } from '@/utils/accessibility';
 import { SkeletonGroup } from '@/components/ui/Skeleton';
-import { computeSideActionsLayout } from './sideActionsLayout';
+import { computeSideActionsLayout, BOTTOM_INFO_CLEARANCE } from './sideActionsLayout';
 
 const SHIMMER_DURATION = 1200;
 
@@ -120,8 +120,7 @@ const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: numbe
         ))}
       </View>
 
-      {/* Bottom info skeleton — 2026: includes engagement row + verified badge */}
-      <View style={styles.bottomInfo}>
+      <View style={[styles.bottomInfo, { bottom: bottomInset + BOTTOM_INFO_CLEARANCE }]}>
         {/* Creator row */}
         <View style={styles.creatorRow}>
           <View style={[styles.avatar, { backgroundColor: bgColor }]} />
@@ -146,8 +145,7 @@ const SkeletonItem = memo(({ itemHeight, bottomInset = 68 }: { itemHeight: numbe
         </View>
       </View>
 
-      {/* Progress bar skeleton */}
-      <View style={styles.progressBar}>
+      <View style={[styles.progressBar, { bottom: bottomInset }]}>
         <View style={[styles.progressTrack, { backgroundColor: bgColor }]} />
       </View>
     </View>

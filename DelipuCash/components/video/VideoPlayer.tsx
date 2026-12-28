@@ -44,8 +44,11 @@ import {
   Pressable,
   AppState,
   AppStateStatus,
+  Linking,
 } from 'react-native';
 import { VideoView, useVideoPlayer } from 'expo-video';
+import { YouTubeFeedPlayer, type YouTubeFeedPlayerHandle } from './YouTubeFeedPlayer';
+import { extractYouTubeVideoId, getYouTubeWatchUrl } from '@/utils/youtube-utils';
 import * as ScreenOrientation from 'expo-screen-orientation';
 import * as Haptics from '@/utils/haptics';
 import {
@@ -294,14 +297,19 @@ function VideoPlayerComponent({
   // VIDEO PLAYER INITIALIZATION
   // ============================================================================
 
-  // 2026: Guard against empty/null sources — expo-video errors on empty string
   const safeSource = useMemo(() => {
     const url = (videoSource || '').trim();
     return url.length > 0 ? url : null;
   }, [videoSource]);
 
-  // Initialize video player with error handling for keep-awake issues in Expo Go
-  const player = useVideoPlayer(safeSource, (playerInstance) => {
+  const youtubeVideoId = useMemo(
+    () => extractYouTubeVideoId(safeSource),
+    [safeSource],
+  );
+  const isYouTube = Boolean(youtubeVideoId);
+  const youtubePlayerRef = useRef<YouTubeFeedPlayerHandle | null>(null);
+
+  const player = useVideoPlayer(isYouTube ? null : safeSource, (playerInstance) => {
     try {
       playerInstance.loop = loop;
       playerInstance.volume = volume;
@@ -333,9 +341,8 @@ function VideoPlayerComponent({
     playbackStateRef.current = playbackState;
   }, [playbackState]);
 
-  // Subscribe to player events — 2026: Event-driven instead of polling
   useEffect(() => {
-    if (!player) return;
+    if (isYouTube || !player) return;
 
     // 2026: Use expo-video event listeners for status awareness
     const statusSub = player.addListener('statusChange', (event) => {
@@ -395,15 +402,19 @@ function VideoPlayerComponent({
         // Listeners may already be removed
       }
     };
-  }, [player, autoPlay, loop, onVideoEnd]);
+  }, [isYouTube, player, autoPlay, loop, onVideoEnd]);
 
-  // Apply playback speed when it changes
   useEffect(() => {
+    if (isYouTube) {
+      youtubePlayerRef.current?.setPlaybackRate(playbackSpeed);
+      onSpeedChange?.(playbackSpeed);
+      return;
+    }
     if (player) {
       player.playbackRate = playbackSpeed;
       onSpeedChange?.(playbackSpeed);
     }
-  }, [player, playbackSpeed, onSpeedChange]);
+  }, [isYouTube, player, playbackSpeed, onSpeedChange]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -425,6 +436,18 @@ function VideoPlayerComponent({
     };
   }, [player]);
 
+  const safePause = useCallback(() => {
+    if (isYouTube) {
+      youtubePlayerRef.current?.pause();
+      return;
+    }
+    try {
+      player?.pause();
+    } catch (error) {
+      if (__DEV__) console.warn('[VideoPlayer] Failed to pause player:', error);
+    }
+  }, [isYouTube, player]);
+
   useEffect(() => {
     const appStateRef = { current: AppState.currentState };
 
@@ -433,12 +456,8 @@ function VideoPlayerComponent({
       const isActive = nextAppState === 'active';
 
       if (wasActive && !isActive) {
-        try {
-          player?.pause();
-          setPlaybackState(PlaybackState.Paused);
-        } catch {
-          // Player may be released
-        }
+        safePause();
+        setPlaybackState(PlaybackState.Paused);
       }
 
       appStateRef.current = nextAppState;
@@ -449,18 +468,14 @@ function VideoPlayerComponent({
     return () => {
       subscription.remove();
     };
-  }, [player]);
+  }, [safePause]);
 
   useEffect(() => {
     if (!isFocused && isPlaying) {
-      try {
-        player?.pause();
-        setPlaybackState(PlaybackState.Paused);
-      } catch {
-        // Player may be released
-      }
+      safePause();
+      setPlaybackState(PlaybackState.Paused);
     }
-  }, [isFocused, isPlaying, player]);
+  }, [isFocused, isPlaying, safePause]);
 
   useEffect(() => {
     if (isFullscreen) {
@@ -544,9 +559,13 @@ function VideoPlayerComponent({
     const seekDirection = side === 'right' ? 1 : -1;
     const seekTime = DOUBLE_TAP_SEEK * seekDirection;
 
-    if (player && duration > 0) {
+    if (duration > 0) {
       const newTime = Math.max(0, Math.min(currentTime + seekTime, duration));
-      player.currentTime = newTime;
+      if (isYouTube) {
+        youtubePlayerRef.current?.seekTo(newTime);
+      } else if (player) {
+        player.currentTime = newTime;
+      }
       setCurrentTime(newTime);
       setProgress(newTime / duration);
     }
@@ -572,7 +591,7 @@ function VideoPlayerComponent({
       setDoubleTapSide(null);
       setSeekAmount(0);
     });
-  }, [player, duration, currentTime, doubleTapSide, seekAnimationOpacity, reducedMotionEnabled]);
+  }, [isYouTube, player, duration, currentTime, doubleTapSide, seekAnimationOpacity, reducedMotionEnabled]);
 
   // ============================================================================
   // TAP HANDLER (Single tap = toggle controls, Double tap = seek)
@@ -642,7 +661,11 @@ function VideoPlayerComponent({
       if (locationX > screenWidthRef.current / 2) {
         const newVolume = Math.max(0, Math.min(1, gestureStartValue.current.volume + deltaY));
         setVolume(newVolume);
-        if (player) {
+        if (isYouTube) {
+          const nextMuted = newVolume === 0;
+          youtubePlayerRef.current?.setMuted(nextMuted);
+          setIsMuted(nextMuted);
+        } else if (player) {
           player.volume = newVolume;
         }
       } else {
@@ -652,18 +675,33 @@ function VideoPlayerComponent({
     },
     onPanResponderRelease: resetGesture,
     onPanResponderTerminate: resetGesture,
-  }), [volume, brightness, player, resetGesture]);
+  }), [volume, brightness, isYouTube, player, resetGesture]);
 
   // ============================================================================
   // PLAYBACK CONTROLS
   // ============================================================================
 
-  // Play/Pause toggle
   const togglePlayPause = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (isYouTube) {
+      if (hasEnded) {
+        youtubePlayerRef.current?.seekTo(0);
+        youtubePlayerRef.current?.play();
+        setPlaybackState(PlaybackState.Playing);
+        setProgress(0);
+        setCurrentTime(0);
+      } else if (isPlaying) {
+        youtubePlayerRef.current?.pause();
+        setPlaybackState(PlaybackState.Paused);
+      } else {
+        youtubePlayerRef.current?.play();
+        setPlaybackState(PlaybackState.Playing);
+      }
+      showControls();
+      return;
+    }
     try {
       if (hasEnded) {
-        // Replay from beginning
         if (player) {
           player.currentTime = 0;
           player.play();
@@ -679,37 +717,44 @@ function VideoPlayerComponent({
         setPlaybackState(PlaybackState.Playing);
       }
     } catch {
-    // Player may have been released, ignore
     }
     showControls();
-  }, [hasEnded, isPlaying, player, showControls]);
+  }, [hasEnded, isPlaying, isYouTube, player, showControls]);
 
-  // Mute toggle
   const toggleMute = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
-    if (player) {
-      player.muted = !isMuted;
-      setIsMuted(!isMuted);
+    const nextMuted = !isMuted;
+    if (isYouTube) {
+      youtubePlayerRef.current?.setMuted(nextMuted);
+      setIsMuted(nextMuted);
+    } else if (player) {
+      player.muted = nextMuted;
+      setIsMuted(nextMuted);
     }
     showControls();
-  }, [isMuted, player, showControls]);
+  }, [isMuted, isYouTube, player, showControls]);
 
-  // Seek to position (from slider)
   const handleSeek = useCallback((seekProgress: number) => {
-    if (player && duration > 0) {
+    if (duration > 0) {
       const seekTime = seekProgress * duration;
-      player.currentTime = seekTime;
+      if (isYouTube) {
+        youtubePlayerRef.current?.seekTo(seekTime);
+        if (hasEnded) {
+          setPlaybackState(PlaybackState.Playing);
+          youtubePlayerRef.current?.play();
+        }
+      } else if (player) {
+        player.currentTime = seekTime;
+        if (hasEnded) {
+          setPlaybackState(PlaybackState.Playing);
+          player.play();
+        }
+      }
       setCurrentTime(seekTime);
       setProgress(seekProgress);
-
-      // If video had ended, restart playback
-      if (hasEnded) {
-        setPlaybackState(PlaybackState.Playing);
-        player.play();
-      }
     }
     showControls();
-  }, [player, duration, hasEnded, showControls]);
+  }, [isYouTube, player, duration, hasEnded, showControls]);
 
   // Seeking started (for preview)
   const handleSeekStart = useCallback(() => {
@@ -730,31 +775,35 @@ function VideoPlayerComponent({
     handleSeek(seekProgress);
   }, [handleSeek]);
 
-  // Skip forward
   const skipForward = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (player && duration > 0) {
+    if (duration > 0) {
       const newTime = Math.min(currentTime + SKIP_DURATION, duration);
-      player.currentTime = newTime;
+      if (isYouTube) {
+        youtubePlayerRef.current?.seekTo(newTime);
+      } else if (player) {
+        player.currentTime = newTime;
+      }
       setCurrentTime(newTime);
       setProgress(newTime / duration);
     }
     showControls();
-  }, [player, currentTime, duration, showControls]);
+  }, [isYouTube, player, currentTime, duration, showControls]);
 
-  // Skip backward
   const skipBackward = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (player) {
-      const newTime = Math.max(currentTime - SKIP_DURATION, 0);
+    const newTime = Math.max(currentTime - SKIP_DURATION, 0);
+    if (isYouTube) {
+      youtubePlayerRef.current?.seekTo(newTime);
+    } else if (player) {
       player.currentTime = newTime;
-      setCurrentTime(newTime);
-      if (duration > 0) {
-        setProgress(newTime / duration);
-      }
+    }
+    setCurrentTime(newTime);
+    if (duration > 0) {
+      setProgress(newTime / duration);
     }
     showControls();
-  }, [player, currentTime, duration, showControls]);
+  }, [isYouTube, player, currentTime, duration, showControls]);
 
   // ============================================================================
   // SETTINGS HANDLERS
@@ -781,17 +830,11 @@ function VideoPlayerComponent({
   // OTHER HANDLERS
   // ============================================================================
 
-  // Handle close
   const handleClose = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
-    // Safely pause player - wrap in try-catch to handle released player
-    try {
-      player?.pause();
-    } catch {
-      // Player may have been released already, ignore
-    }
+    safePause();
     onClose();
-  }, [player, onClose]);
+  }, [safePause, onClose]);
 
   // Handle like
   const handleLike = useCallback(() => {
@@ -903,14 +946,69 @@ function VideoPlayerComponent({
             onPress={handleTap}
             style={styles.videoTouchable}
           >
-            <VideoView
-              style={{ width: screenWidth, height: screenHeight }}
-              player={player}
-              fullscreenOptions={{ enable: true }}
-              allowsPictureInPicture
-              contentFit="contain"
-              nativeControls={false}
-            />
+            {isYouTube && youtubeVideoId ? (
+              <View style={{ width: screenWidth, height: screenHeight }}>
+                <YouTubeFeedPlayer
+                  ref={youtubePlayerRef}
+                  videoId={youtubeVideoId}
+                  shouldMount={Boolean(safeSource)}
+                  autoplay={autoPlay && isFocused}
+                  isMuted={isMuted}
+                  loop={loop}
+                  onReady={(ytDuration) => {
+                    if (ytDuration > 0) setDuration(ytDuration);
+                    youtubePlayerRef.current?.setMuted(isMuted);
+                    youtubePlayerRef.current?.setPlaybackRate(playbackSpeed);
+                    if (autoPlay && isFocused) {
+                      youtubePlayerRef.current?.play();
+                      setPlaybackState(PlaybackState.Playing);
+                    } else {
+                      youtubePlayerRef.current?.pause();
+                      setPlaybackState(PlaybackState.Paused);
+                    }
+                  }}
+                  onPlayingChange={(playing) => {
+                    if (playing) {
+                      setPlaybackState(PlaybackState.Playing);
+                    } else if (
+                      playbackStateRef.current !== PlaybackState.Ended &&
+                      playbackStateRef.current !== PlaybackState.Error
+                    ) {
+                      setPlaybackState(PlaybackState.Paused);
+                    }
+                  }}
+                  onBufferingChange={(buffering) => {
+                    if (buffering) {
+                      setPlaybackState(PlaybackState.Buffering);
+                    } else if (playbackStateRef.current === PlaybackState.Buffering) {
+                      setPlaybackState(autoPlay && isFocused ? PlaybackState.Playing : PlaybackState.Paused);
+                    }
+                  }}
+                  onProgress={(time, total) => {
+                    setCurrentTime(time);
+                    if (total > 0) {
+                      setDuration(total);
+                      setProgress(time / total);
+                    }
+                  }}
+                  onEnded={() => {
+                    setPlaybackState(PlaybackState.Ended);
+                    onVideoEnd?.();
+                  }}
+                  onError={() => setPlaybackState(PlaybackState.Error)}
+                  testID="modal-youtube-player"
+                />
+              </View>
+            ) : (
+              <VideoView
+                style={{ width: screenWidth, height: screenHeight }}
+                player={player}
+                fullscreenOptions={{ enable: true }}
+                allowsPictureInPicture
+                contentFit="contain"
+                nativeControls={false}
+              />
+            )}
           </Pressable>
 
           {/* Double Tap Seek Indicator - Left */}
@@ -1011,15 +1109,18 @@ function VideoPlayerComponent({
               <Text style={[styles.errorText, { color: colors.error }]}>
                 Failed to load video
               </Text>
-              <View style={{ flexDirection: 'row', gap: SPACING.md }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: SPACING.md }}>
                 <TouchableOpacity
                   onPress={async () => {
-                    // 2026: Retry by reloading source with replaceAsync
+                    if (isYouTube) {
+                      setPlaybackState(PlaybackState.Loading);
+                      youtubePlayerRef.current?.reload();
+                      return;
+                    }
                     if (player && safeSource) {
                       setPlaybackState(PlaybackState.Loading);
                       try {
                         await player.replaceAsync(safeSource);
-                        // statusChange → readyToPlay will update state
                       } catch {
                         setPlaybackState(PlaybackState.Error);
                       }
@@ -1033,6 +1134,20 @@ function VideoPlayerComponent({
                     Retry
                   </Text>
                 </TouchableOpacity>
+                {youtubeVideoId && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      Linking.openURL(getYouTubeWatchUrl(youtubeVideoId)).catch(() => {});
+                    }}
+                    style={[styles.errorButton, { backgroundColor: withAlpha(colors.text, 0.15) }]}
+                    accessibilityLabel="Open video on YouTube"
+                    accessibilityRole="link"
+                  >
+                    <Text style={[styles.errorButtonText, { color: colors.text }]}>
+                      Open on YouTube
+                    </Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   onPress={handleClose}
                   style={[styles.errorButton, { backgroundColor: withAlpha(colors.text, 0.15) }]}

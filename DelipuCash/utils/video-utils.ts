@@ -5,6 +5,7 @@
  */
 
 import { Dimensions, Platform } from 'react-native';
+import { extractYouTubeVideoId } from './youtube-utils';
 
 // ============================================================================
 // TYPES
@@ -345,20 +346,24 @@ export const isValidVideoUrl = (url: string): boolean => {
  * Get video ID from various platform URLs
  */
 export const extractVideoId = (url: string): { platform: string; id: string } | null => {
+  const youtubeId = extractYouTubeVideoId(url);
+  if (youtubeId) {
+    return { platform: 'youtube', id: youtubeId };
+  }
+
   const patterns: Record<string, RegExp> = {
-    youtube: /(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([^&?/]+)/,
     vimeo: /vimeo\.com\/(\d+)/,
     tiktok: /tiktok\.com\/@[\w.-]+\/video\/(\d+)/,
     instagram: /instagram\.com\/(?:reel|p)\/([^/?]+)/,
   };
-  
+
   for (const [platform, pattern] of Object.entries(patterns)) {
     const match = url.match(pattern);
     if (match) {
       return { platform, id: match[1] };
     }
   }
-  
+
   return null;
 };
 
