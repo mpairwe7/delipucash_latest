@@ -48,6 +48,7 @@
     "production-apk": {
       "extends": "production",
       "distribution": "internal",
+      "channel": "production-apk",
       "env": {
         "EXPO_PUBLIC_ENABLE_DIRECT_MOMO": "true"
       },

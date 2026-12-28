@@ -39,6 +39,8 @@ import { useTheme } from '@/utils/theme';
 import { purchasesService } from '@/services/purchasesService';
 import { useSubscriptionListener } from '@/services/purchasesHooks';
 import { syncBilling } from '@/services/billingApi';
+import { billingQueryKeys } from '@/services/billingHooks';
+import { subscriptionPaymentKeys } from '@/services/subscriptionPaymentHooks';
 import { SSEProvider } from '@/providers/SSEProvider';
 import { AdFrequencyManager } from '@/services/adFrequencyManager';
 import { useOfflineQueueProcessor } from '@/hooks/useOfflineQueueProcessor';
@@ -316,9 +318,13 @@ function RootLayoutInner() {
     lastSyncAttemptAtRef.current = now;
     syncBilling()
       .then((res) => {
-        if (res?.success) {
+        if (useAuthStore.getState().auth?.user?.id !== userId) return;
+        if (res?.success && res?.synced !== false) {
           syncedBillingUserRef.current = userId;
           syncAttemptsRef.current = 0;
+          queryClient.invalidateQueries({ queryKey: subscriptionPaymentKeys.unified() });
+          queryClient.invalidateQueries({ queryKey: billingQueryKeys.status() });
+          queryClient.invalidateQueries({ queryKey: ['user'] });
         }
       })
       .catch(() => {});

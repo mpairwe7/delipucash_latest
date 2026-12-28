@@ -180,7 +180,7 @@ function resolveAmountFromEvent(event, meta, dbConfig) {
 
 export async function reconcileUserEntitlements(tx, userId, now = new Date()) {
   if (typeof tx.$executeRaw === 'function') {
-    await tx.$executeRaw`SELECT id FROM "AppUser" WHERE id = ${userId}::uuid FOR UPDATE`;
+    await tx.$executeRaw`SELECT id FROM "AppUser" WHERE id = ${userId}::uuid FOR NO KEY UPDATE`;
   }
 
   const activePayments = await tx.payment.findMany({
@@ -336,23 +336,31 @@ function buildFeatureResponse(payment, now) {
 }
 
 async function assertTokenOwnershipBeforeAck(tokenHash, orderId, userId) {
+  let ownedByUser = false;
   if (orderId) {
     const byOrder = await prisma.payment.findUnique({
       where: { TransactionId: orderId },
       select: { userId: true },
     });
-    if (byOrder && byOrder.userId !== userId) {
-      throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This purchase is already linked to another account.');
+    if (byOrder) {
+      if (byOrder.userId !== userId) {
+        throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This purchase is already linked to another account.');
+      }
+      ownedByUser = true;
     }
   }
   const byToken = await prisma.payment.findFirst({
     where: { idempotencyKey: { startsWith: tokenHash } },
-    orderBy: { createdAt: 'asc' },
+    orderBy: { createdAt: 'desc' },
     select: { userId: true },
   });
-  if (byToken && byToken.userId !== userId) {
-    throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This purchase token is already linked to another account.');
+  if (byToken) {
+    if (byToken.userId !== userId) {
+      throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This purchase token is already linked to another account.');
+    }
+    ownedByUser = true;
   }
+  return ownedByUser;
 }
 
 async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, purchaseType }) {
@@ -371,10 +379,10 @@ async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, p
 
   if (effectiveType === 'inapp') {
     const verified = await verifyPlayProductPurchase(requestedMeta.productId, purchaseToken);
-    if (verified.obfuscatedExternalAccountId && !matchesExternalAccountId(verified.obfuscatedExternalAccountId, userId)) {
+    const ownedLocally = await assertTokenOwnershipBeforeAck(tokenHash, verified.orderId, userId);
+    if (!ownedLocally && verified.obfuscatedExternalAccountId && !matchesExternalAccountId(verified.obfuscatedExternalAccountId, userId)) {
       throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This purchase token belongs to another user.');
     }
-    await assertTokenOwnershipBeforeAck(tokenHash, verified.orderId, userId);
 
     const status = verified.purchaseState === 0
       ? 'SUCCESSFUL'
@@ -407,10 +415,10 @@ async function processVerifiedPlayPurchase({ userId, purchaseToken, productId, p
     };
   } else {
     const verified = await verifyPlaySubscriptionV2(purchaseToken);
-    if (verified.obfuscatedExternalAccountId && !matchesExternalAccountId(verified.obfuscatedExternalAccountId, userId)) {
+    const ownedLocally = await assertTokenOwnershipBeforeAck(tokenHash, verified.latestOrderId, userId);
+    if (!ownedLocally && verified.obfuscatedExternalAccountId && !matchesExternalAccountId(verified.obfuscatedExternalAccountId, userId)) {
       throw buildBillingError(409, 'TOKEN_OWNED_BY_ANOTHER_USER', 'This subscription token belongs to another user.');
     }
-    await assertTokenOwnershipBeforeAck(tokenHash, verified.latestOrderId, userId);
 
     const resolvedMeta = (verified.productId && resolveProductMeta(verified.productId)) || requestedMeta;
     const classified = classifyPlaySubscriptionState(verified.subscriptionState, verified.expiryTime, now);
@@ -759,17 +767,32 @@ export const handleRevenueCatWebhook = async (req, res) => {
       const recipient = recipientId
         ? await prisma.appUser.findUnique({ where: { id: recipientId }, select: { id: true } })
         : null;
-      const txFilter = event.transaction_id || event.original_transaction_id || null;
+      const explicitTxId = event.transaction_id || event.original_transaction_id || null;
+      let transferTxIds = explicitTxId ? [explicitTxId] : [];
+      if (!explicitTxId && recipient && isRevenueCatConfigured()) {
+        const sub = await fetchRevenueCatSubscriber(recipient.id);
+        const ids = new Set();
+        for (const item of Object.values(sub?.subscriptions || {})) {
+          if (item?.store_transaction_id) ids.add(item.store_transaction_id);
+        }
+        for (const list of Object.values(sub?.non_subscriptions || {})) {
+          if (!Array.isArray(list)) continue;
+          for (const item of list) {
+            if (item?.store_transaction_id) ids.add(item.store_transaction_id);
+          }
+        }
+        transferTxIds = [...ids];
+      }
 
       await prisma.$transaction(async (tx) => {
-        if (recipient && fromIds.length > 0) {
+        if (recipient && fromIds.length > 0 && transferTxIds.length > 0) {
           await tx.payment.updateMany({
             where: {
               userId: { in: fromIds },
               provider: { in: ['GOOGLE_PLAY', 'APP_STORE'] },
               status: 'SUCCESSFUL',
               endDate: { gt: now },
-              ...(txFilter ? { TransactionId: txFilter } : {}),
+              TransactionId: { in: transferTxIds },
             },
             data: { userId: recipient.id },
           });
@@ -786,7 +809,7 @@ export const handleRevenueCatWebhook = async (req, res) => {
         await syncFromRevenueCatSubscriber(recipient.id, now);
       }
       await completeWebhookEvent(rcEventKey);
-      return res.json({ received: true, handled: 'TRANSFER', users: new Set([...fromIds, ...toIds]).size });
+      return res.json({ received: true, handled: 'TRANSFER', users: new Set([...fromIds, ...toIds]).size, movedTxCount: transferTxIds.length });
     }
 
     const appUserId = typeof event.app_user_id === 'string' ? event.app_user_id.trim() : '';
@@ -803,7 +826,9 @@ export const handleRevenueCatWebhook = async (req, res) => {
 
     const provider = mapStoreToProvider(event.store);
     const primaryMeta = resolveProductMeta(event.product_id);
-    const metas = primaryMeta ? [primaryMeta] : resolveFeatureFallbackMetas(event.entitlement_ids);
+    const metas = primaryMeta
+      ? [primaryMeta]
+      : resolveFeatureFallbackMetas(event.entitlement_ids).sort((a, b) => a.featureType.localeCompare(b.featureType));
     const meta = metas[0] || null;
     const dbConfig = await getSubscriptionConfig();
 
@@ -1034,11 +1059,15 @@ export const handleGooglePlayRtdnWebhook = async (req, res) => {
         return res.json({ received: true, ignored: true, reason: 'payment_not_found' });
       }
       await prisma.$transaction(async (tx) => {
-        await tx.payment.update({
+        const updated = await tx.payment.update({
           where: { id: existing.id },
           data: { status: 'FAILED' },
+          select: { userId: true },
         });
-        await reconcileUserEntitlements(tx, existing.userId, now);
+        const owners = new Set([existing.userId, updated.userId]);
+        for (const ownerId of owners) {
+          await reconcileUserEntitlements(tx, ownerId, now);
+        }
       });
       await completeWebhookEvent(gplayEventKey);
       return res.json({ received: true, handled: 'voidedPurchaseNotification' });
