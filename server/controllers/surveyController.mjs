@@ -8,6 +8,7 @@ import { checkAndUnlockAchievements } from '../lib/achievementChecker.mjs';
 import { getStore } from '../lib/memoryCache.mjs';
 import { VALID_QUESTION_TYPES, normalizeQuestionType } from '../lib/surveyQuestionTypes.mjs';
 import { validateConditionalLogic, remapConditionalLogicIds } from '../lib/surveyConditionalLogic.mjs';
+import { isValidUuid } from '../lib/validation.ts';
 
 const MAX_QUESTIONS_PER_SURVEY = 200;
 
@@ -338,15 +339,18 @@ export const uploadSurvey = async (req, res) => {
 export const getSurveyById = async (req, res) => {
   const { surveyId } = req.params;
 
+  if (!isValidUuid(surveyId)) {
+    return res.status(400).json({ success: false, message: 'Invalid survey ID' });
+  }
+
   console.log('Fetching survey by ID:', surveyId);
 
   try {
     const survey = await prisma.survey.findUnique({
       where: { id: surveyId },
       include: {
-        uploads: true,  // Include related questions
+        uploads: true,
       },
-      // Prisma Accelerate: Cache surveys for 5 min, serve stale for 1 min while revalidating
     });
 
     if (!survey) {

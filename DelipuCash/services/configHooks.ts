@@ -46,6 +46,17 @@ export function pointsToUgx(points: number, config: RewardConfig): number {
   );
 }
 
+export function formatRespondentSurveyReward(
+  config: RewardConfig | undefined,
+  formatCurrencyFn: (n: number) => string,
+  options?: { prefixPlus?: boolean },
+): string {
+  const points = config?.surveyCompletionPoints ?? DEFAULT_CONFIG.surveyCompletionPoints;
+  const prefix = options?.prefixPlus ? '+' : '';
+  const ugx = config ? pointsToUgx(points, config) : null;
+  return ugx != null ? `${prefix}${points} pts (~${formatCurrencyFn(ugx)})` : `${prefix}${points} pts`;
+}
+
 /** Convert UGX to points using config-driven integer rate. */
 export function ugxToPoints(ugx: number, config: RewardConfig): number {
   return Math.ceil(

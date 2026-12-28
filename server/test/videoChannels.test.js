@@ -55,7 +55,16 @@ const prismaMock = {
   },
 };
 
+const getSignedDownloadUrlMock = mock.fn(async (key) => `https://signed.example/${key}`);
+
 mock.module('../lib/prisma.mjs', { exports: { default: prismaMock } });
+mock.module('../lib/r2.mjs', {
+  exports: {
+    getSignedDownloadUrl: getSignedDownloadUrlMock,
+    deleteFile: mock.fn(async () => true),
+    URL_EXPIRY: { DOWNLOAD_URL_EXPIRY: 86400 },
+  },
+});
 
 const { getTrendingVideos, getPersonalizedVideos, searchVideos, getVideoById } =
   await import('../controllers/videoController.mjs');
@@ -260,4 +269,91 @@ test('searchVideos paginates deterministically after relevance sorting', async (
 
   assert.deepEqual(p1.body.data.map((v) => v.id), ['older-exact', 'mid-title']);
   assert.deepEqual(p2.body.data.map((v) => v.id), ['newer-desc']);
+});
+
+test('getTrendingVideos applies blocked, not_interested, and hide_creator exclusions before take', async () => {
+  const capturedWheres = [];
+  const eligible = makeVideo({ id: 'visible-old', userId: 'creator-visible', views: 50 });
+
+  prismaMock.userBlock.findMany = mock.fn(async () => [{ blockedId: 'creator-blocked' }]);
+  prismaMock.videoFeedback.findMany = mock.fn(async () => [
+    { videoId: 'vid-dismissed', action: 'not_interested' },
+    { videoId: 'vid-from-hidden', action: 'hide_creator' },
+  ]);
+  prismaMock.video.findMany = mock.fn(async (args) => {
+    if (args?.where?.id?.in) return [{ userId: 'creator-hidden' }];
+    capturedWheres.push(args.where);
+    return capturedWheres.length === 1 ? [eligible] : [];
+  });
+
+  const res = makeRes();
+  await getTrendingVideos(
+    { query: { page: '1', limit: '2' }, user: { id: 'u-excl-trend' } },
+    res,
+    () => {},
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.data.length, 1);
+  assert.equal(res.body.data[0].id, 'visible-old');
+  assert.ok(capturedWheres[0].userId?.notIn.includes('creator-blocked'));
+  assert.ok(capturedWheres[0].userId?.notIn.includes('creator-hidden'));
+  assert.deepEqual(capturedWheres[0].id?.notIn, ['vid-dismissed']);
+});
+
+test('getPersonalizedVideos applies blocked, not_interested, and hide_creator exclusions before take', async () => {
+  let candidateWhere = null;
+  const eligible = makeVideo({ id: 'p-visible', userId: 'creator-ok' });
+
+  prismaMock.userBlock.findMany = mock.fn(async () => [{ blockedId: 'creator-blocked' }]);
+  prismaMock.videoFeedback.findMany = mock.fn(async () => [
+    { videoId: 'vid-nope', action: 'not_interested' },
+    { videoId: 'vid-hide-me', action: 'hide_creator' },
+  ]);
+  prismaMock.video.findMany = mock.fn(async (args) => {
+    if (args?.where?.id?.in) return [{ userId: 'creator-hidden' }];
+    candidateWhere = args.where;
+    return [eligible];
+  });
+
+  const res = makeRes();
+  await getPersonalizedVideos(
+    { query: { page: '1', limit: '2', exclude: JSON.stringify(['vid-seen-session']) }, user: { id: 'u-excl-pers' } },
+    res,
+    () => {},
+  );
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.data.length, 1);
+  assert.equal(res.body.data[0].id, 'p-visible');
+  assert.ok(candidateWhere.userId?.notIn.includes('creator-blocked'));
+  assert.ok(candidateWhere.userId?.notIn.includes('creator-hidden'));
+  assert.ok(candidateWhere.id?.notIn.includes('vid-seen-session'));
+  assert.ok(candidateWhere.id?.notIn.includes('vid-nope'));
+});
+
+test('searchVideos signs only the requested page after ranking all matches', async () => {
+  getSignedDownloadUrlMock.mock.resetCalls();
+  const rows = Array.from({ length: 12 }, (_, i) =>
+    makeVideo({
+      id: `r2-${i}`,
+      title: i === 11 ? 'Nimukama' : `Farm clip ${i}`,
+      description: 'nimukama dog training',
+      r2VideoKey: `videos/r2-${i}.mp4`,
+      r2ThumbnailKey: `thumbs/r2-${i}.jpg`,
+      createdAt: new Date(Date.UTC(2026, 0, i + 1)),
+    }),
+  );
+  prismaMock.video.findMany = mock.fn(async () => rows);
+
+  const res = makeRes();
+  await searchVideos({ query: { q: 'nimukama', page: '1', limit: '3' }, user: null }, res, () => {});
+
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.data.length, 3);
+  assert.equal(res.body.data[0].id, 'r2-11');
+  assert.equal(res.body.pagination.total, 12);
+  assert.equal(res.body.pagination.totalPages, 4);
+  assert.equal(res.body.pagination.hasMore, true);
+  assert.equal(getSignedDownloadUrlMock.mock.callCount(), 6);
 });

@@ -44,7 +44,7 @@ import * as Haptics from "@/utils/haptics";
 import { PrimaryButton } from "@/components";
 import { formatCurrency, formatDuration } from "@/services";
 import { useCheckSurveyAttempt, useSubmitSurvey, useSurvey } from "@/services/hooks";
-import { useRewardConfig, pointsToUgx } from "@/services/configHooks";
+import { useRewardConfig, formatRespondentSurveyReward } from "@/services/configHooks";
 import { useSurveyAttemptStore } from "@/store/SurveyAttemptStore";
 import { useShallow } from "zustand/react/shallow";
 import { UploadSurvey } from "@/types";
@@ -231,11 +231,10 @@ const SurveyAttemptScreen = (): React.ReactElement => {
   } = useCheckSurveyAttempt(id || "", userId);
 
   const { data: rewardConfig } = useRewardConfig();
-  const earnLabel = useMemo(() => {
-    const points = rewardConfig?.surveyCompletionPoints ?? 10;
-    const ugx = rewardConfig ? pointsToUgx(points, rewardConfig) : null;
-    return ugx != null ? `${points} pts (~${formatCurrency(ugx)})` : `${points} pts`;
-  }, [rewardConfig]);
+  const earnLabel = useMemo(
+    () => formatRespondentSurveyReward(rewardConfig, formatCurrency),
+    [rewardConfig],
+  );
 
   const { currentQuestionIndex, answers, submissionStatus, submittedReward } = useSurveyAttemptStore(
     useShallow((s) => ({

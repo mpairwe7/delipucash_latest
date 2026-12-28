@@ -46,6 +46,57 @@ const YT_STATE_PLAYING = 1;
 const YT_STATE_PAUSED = 2;
 const YT_STATE_BUFFERING = 3;
 
+const YOUTUBE_IFRAME_ORIGIN = 'https://www.youtube.com';
+
+type YouTubeCommand =
+  | { type: 'play' }
+  | { type: 'pause' }
+  | { type: 'seekTo'; seconds: number }
+  | { type: 'setMuted'; muted: boolean }
+  | { type: 'setVolume'; volume: number }
+  | { type: 'setPlaybackRate'; rate: number };
+
+function toNativeBridgeStatement(command: YouTubeCommand): string {
+  switch (command.type) {
+    case 'play':
+      return 'window.__ytBridge.play();';
+    case 'pause':
+      return 'window.__ytBridge.pause();';
+    case 'seekTo':
+      return `window.__ytBridge.seekTo(${command.seconds});`;
+    case 'setMuted':
+      return `window.__ytBridge.setMuted(${command.muted ? 'true' : 'false'});`;
+    case 'setVolume':
+      return `window.__ytBridge.setVolume(${command.volume});`;
+    case 'setPlaybackRate':
+      return `window.__ytBridge.setPlaybackRate(${command.rate});`;
+  }
+}
+
+function toWebPostMessages(command: YouTubeCommand, iframeId: string): string[] {
+  const send = (func: string, args: unknown[] = []) =>
+    JSON.stringify({ event: 'command', func, args, id: iframeId, channel: 'widget' });
+
+  switch (command.type) {
+    case 'play':
+      return [send('playVideo')];
+    case 'pause':
+      return [send('pauseVideo')];
+    case 'seekTo':
+      return [send('seekTo', [command.seconds, true])];
+    case 'setMuted':
+      return [send(command.muted ? 'mute' : 'unMute')];
+    case 'setVolume': {
+      const clamped = Math.max(0, Math.min(100, Math.round(command.volume * 100)));
+      return clamped === 0
+        ? [send('setVolume', [0]), send('mute')]
+        : [send('unMute'), send('setVolume', [clamped])];
+    }
+    case 'setPlaybackRate':
+      return [send('setPlaybackRate', [command.rate])];
+  }
+}
+
 interface MountedYouTubeWebViewProps {
   videoId: string;
   autoplay: boolean;
@@ -78,52 +129,105 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
     ref,
   ) {
     const webViewRef = useRef<WebView | null>(null);
+    const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const [reloadKey, setReloadKey] = useState(0);
     const [initialConfig] = useState(() => ({ autoplay, isMuted }));
     const isBridgeReadyRef = useRef(false);
-    const pendingCommandsRef = useRef<string[]>([]);
+    const pendingCommandsRef = useRef<YouTubeCommand[]>([]);
+    const webDurationRef = useRef(0);
+    const webCurrentTimeRef = useRef(0);
+    const lastWebStateRef = useRef<number | null>(null);
+    const prevMutedRef = useRef(isMuted);
+    const iframeId = `${testID}-${videoId}-${reloadKey}`;
 
-    const runOrQueue = useCallback((statement: string) => {
-      if (!isBridgeReadyRef.current) {
-        pendingCommandsRef.current.push(statement);
-        return;
+    const callbacksRef = useRef({
+      onReady,
+      onPlayingChange,
+      onBufferingChange,
+      onProgress,
+      onEnded,
+      onError,
+    });
+    callbacksRef.current = {
+      onReady,
+      onPlayingChange,
+      onBufferingChange,
+      onProgress,
+      onEnded,
+      onError,
+    };
+
+    const postWebMessages = useCallback((messages: string[]) => {
+      const target = iframeRef.current?.contentWindow;
+      if (!target) return;
+      for (const message of messages) {
+        target.postMessage(message, YOUTUBE_IFRAME_ORIGIN);
       }
-      webViewRef.current?.injectJavaScript(`(function(){if(window.__ytBridge){${statement}}})();true;`);
     }, []);
+
+    const dispatchCommand = useCallback(
+      (command: YouTubeCommand) => {
+        if (!isBridgeReadyRef.current) {
+          pendingCommandsRef.current.push(command);
+          return;
+        }
+        if (Platform.OS === 'web') {
+          postWebMessages(toWebPostMessages(command, iframeId));
+          return;
+        }
+        const statement = toNativeBridgeStatement(command);
+        webViewRef.current?.injectJavaScript(`(function(){if(window.__ytBridge){${statement}}})();true;`);
+      },
+      [iframeId, postWebMessages],
+    );
 
     const flushPendingCommands = useCallback(() => {
       isBridgeReadyRef.current = true;
       const queued = pendingCommandsRef.current;
       pendingCommandsRef.current = [];
       if (queued.length === 0) return;
-      webViewRef.current?.injectJavaScript(`(function(){if(window.__ytBridge){${queued.join('')}}})();true;`);
-    }, []);
+      if (Platform.OS === 'web') {
+        const messages = queued.flatMap((cmd) => toWebPostMessages(cmd, iframeId));
+        postWebMessages(messages);
+        return;
+      }
+      const joined = queued.map(toNativeBridgeStatement).join('');
+      webViewRef.current?.injectJavaScript(`(function(){if(window.__ytBridge){${joined}}})();true;`);
+    }, [iframeId, postWebMessages]);
+
+    const dispatchCommandRef = useRef(dispatchCommand);
+    dispatchCommandRef.current = dispatchCommand;
+    const flushPendingCommandsRef = useRef(flushPendingCommands);
+    flushPendingCommandsRef.current = flushPendingCommands;
 
     useImperativeHandle(
       ref,
       () => ({
-        play: () => runOrQueue('window.__ytBridge.play();'),
-        pause: () => runOrQueue('window.__ytBridge.pause();'),
+        play: () => dispatchCommand({ type: 'play' }),
+        pause: () => dispatchCommand({ type: 'pause' }),
         seekTo: (seconds: number) => {
           const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
-          runOrQueue(`window.__ytBridge.seekTo(${safe});`);
+          dispatchCommand({ type: 'seekTo', seconds: safe });
         },
-        setMuted: (muted: boolean) => runOrQueue(`window.__ytBridge.setMuted(${muted ? 'true' : 'false'});`),
+        setMuted: (muted: boolean) => dispatchCommand({ type: 'setMuted', muted }),
         setVolume: (volume: number) => {
           const safe = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
-          runOrQueue(`window.__ytBridge.setVolume(${safe});`);
+          dispatchCommand({ type: 'setVolume', volume: safe });
         },
         setPlaybackRate: (rate: number) => {
           const safe = Number.isFinite(rate) ? Math.min(2, Math.max(0.25, rate)) : 1;
-          runOrQueue(`window.__ytBridge.setPlaybackRate(${safe});`);
+          dispatchCommand({ type: 'setPlaybackRate', rate: safe });
         },
         reload: () => {
           isBridgeReadyRef.current = false;
           pendingCommandsRef.current = [];
+          webDurationRef.current = 0;
+          webCurrentTimeRef.current = 0;
+          lastWebStateRef.current = null;
           setReloadKey((k) => k + 1);
         },
       }),
-      [runOrQueue],
+      [dispatchCommand],
     );
 
     const html = useMemo(
@@ -138,62 +242,159 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
     );
 
     useEffect(() => {
-      if (Platform.OS === 'web') return;
-      runOrQueue(`window.__ytBridge.setMuted(${isMuted ? 'true' : 'false'});`);
-    }, [isMuted, runOrQueue]);
+      if (prevMutedRef.current === isMuted) return;
+      prevMutedRef.current = isMuted;
+      dispatchCommandRef.current({ type: 'setMuted', muted: isMuted });
+    }, [isMuted]);
+
+    const applyPlayerState = useCallback(
+      (state: number, currentTime: number, duration: number, deduplicate = false) => {
+        const cbs = callbacksRef.current;
+        if (!deduplicate || lastWebStateRef.current !== state) {
+          lastWebStateRef.current = state;
+          if (state === YT_STATE_PLAYING) {
+            cbs.onBufferingChange?.(false);
+            cbs.onPlayingChange?.(true);
+          } else if (state === YT_STATE_BUFFERING) {
+            cbs.onBufferingChange?.(true);
+          } else if (state === YT_STATE_PAUSED) {
+            cbs.onBufferingChange?.(false);
+            cbs.onPlayingChange?.(false);
+          } else if (state === YT_STATE_ENDED) {
+            cbs.onBufferingChange?.(false);
+            cbs.onPlayingChange?.(false);
+            cbs.onEnded?.();
+          }
+        }
+        if (duration > 0) {
+          cbs.onProgress?.(currentTime, duration);
+        }
+      },
+      [],
+    );
 
     const handleMessage = useCallback(
       (event: WebViewMessageEvent) => {
         const msg = parseYouTubeBridgeMessage(event.nativeEvent.data);
         if (!msg) return;
+        const cbs = callbacksRef.current;
 
         switch (msg.type) {
           case 'ready':
             flushPendingCommands();
-            onBufferingChange?.(false);
-            onReady?.(msg.duration);
+            cbs.onBufferingChange?.(false);
+            cbs.onReady?.(msg.duration);
             break;
           case 'state':
-            if (msg.state === YT_STATE_PLAYING) {
-              onBufferingChange?.(false);
-              onPlayingChange?.(true);
-            } else if (msg.state === YT_STATE_BUFFERING) {
-              onBufferingChange?.(true);
-            } else if (msg.state === YT_STATE_PAUSED) {
-              onBufferingChange?.(false);
-              onPlayingChange?.(false);
-            } else if (msg.state === YT_STATE_ENDED) {
-              onBufferingChange?.(false);
-              onPlayingChange?.(false);
-              onEnded?.();
-            }
-            if (msg.duration > 0) {
-              onProgress?.(msg.currentTime, msg.duration);
-            }
+            applyPlayerState(msg.state, msg.currentTime, msg.duration);
             break;
           case 'progress':
-            onProgress?.(msg.currentTime, msg.duration);
+            cbs.onProgress?.(msg.currentTime, msg.duration);
             break;
           case 'error':
-            onBufferingChange?.(false);
-            onPlayingChange?.(false);
-            onError?.(msg.code);
+            cbs.onBufferingChange?.(false);
+            cbs.onPlayingChange?.(false);
+            cbs.onError?.(msg.code);
             break;
         }
       },
-      [flushPendingCommands, onReady, onPlayingChange, onBufferingChange, onProgress, onEnded, onError],
+      [flushPendingCommands, applyPlayerState],
     );
 
+    useEffect(() => {
+      if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.addEventListener) {
+        return;
+      }
+
+      const handleWebMessage = (event: MessageEvent) => {
+        const targetWindow = iframeRef.current?.contentWindow;
+        if (event.origin !== YOUTUBE_IFRAME_ORIGIN || !targetWindow || event.source !== targetWindow) {
+          return;
+        }
+
+        let payload: unknown = event.data;
+        if (typeof payload === 'string') {
+          try {
+            payload = JSON.parse(payload);
+          } catch {
+            return;
+          }
+        }
+        if (!payload || typeof payload !== 'object') return;
+        const msg = payload as { event?: string; info?: unknown };
+        const cbs = callbacksRef.current;
+
+        if (msg.event === 'onReady') {
+          flushPendingCommandsRef.current();
+          cbs.onBufferingChange?.(false);
+          cbs.onReady?.(webDurationRef.current);
+          return;
+        }
+
+        if (msg.event === 'onError') {
+          const code = Number.isFinite(msg.info) ? Number(msg.info) : -1;
+          cbs.onBufferingChange?.(false);
+          cbs.onPlayingChange?.(false);
+          cbs.onError?.(code);
+          return;
+        }
+
+        if (msg.event === 'onStateChange' && Number.isFinite(msg.info)) {
+          applyPlayerState(Number(msg.info), webCurrentTimeRef.current, webDurationRef.current, true);
+          return;
+        }
+
+        if (msg.event === 'infoDelivery' && msg.info && typeof msg.info === 'object') {
+          const info = msg.info as { currentTime?: unknown; duration?: unknown; playerState?: unknown };
+          if (typeof info.duration === 'number' && Number.isFinite(info.duration) && info.duration > 0) {
+            webDurationRef.current = info.duration;
+          }
+          if (typeof info.currentTime === 'number' && Number.isFinite(info.currentTime) && info.currentTime >= 0) {
+            webCurrentTimeRef.current = info.currentTime;
+          }
+          if (typeof info.playerState === 'number' && Number.isFinite(info.playerState)) {
+            applyPlayerState(info.playerState, webCurrentTimeRef.current, webDurationRef.current, true);
+          } else if (
+            (typeof info.currentTime === 'number' || typeof info.duration === 'number') &&
+            webDurationRef.current > 0
+          ) {
+            cbs.onProgress?.(webCurrentTimeRef.current, webDurationRef.current);
+          }
+        }
+      };
+
+      window.addEventListener('message', handleWebMessage);
+      return () => {
+        window.removeEventListener?.('message', handleWebMessage);
+      };
+    }, [applyPlayerState]);
+
+    const handleWebIframeLoad = useCallback(() => {
+      postWebMessages([
+        JSON.stringify({ event: 'listening', id: iframeId, channel: 'widget' }),
+        JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onReady'], id: iframeId, channel: 'widget' }),
+        JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onStateChange'], id: iframeId, channel: 'widget' }),
+        JSON.stringify({ event: 'command', func: 'addEventListener', args: ['onError'], id: iframeId, channel: 'widget' }),
+      ]);
+    }, [iframeId, postWebMessages]);
+
     if (Platform.OS === 'web') {
+      const rawOrigin = typeof window !== 'undefined' ? window.location?.origin : undefined;
+      const webOrigin = rawOrigin && rawOrigin !== 'null' ? rawOrigin : YOUTUBE_EMBED_ORIGIN;
       const embedUrl =
-        `https://www.youtube.com/embed/${encodeURIComponent(videoId)}` +
-        `?playsinline=1&rel=0&controls=1&autoplay=${autoplay ? 1 : 0}&mute=${isMuted ? 1 : 0}` +
+        `${YOUTUBE_IFRAME_ORIGIN}/embed/${encodeURIComponent(videoId)}` +
+        `?enablejsapi=1&origin=${encodeURIComponent(webOrigin)}` +
+        `&playsinline=1&rel=0&controls=1&autoplay=${initialConfig.autoplay ? 1 : 0}&mute=${initialConfig.isMuted ? 1 : 0}` +
         `${loop ? `&loop=1&playlist=${encodeURIComponent(videoId)}` : ''}`;
       return (
         <View style={styles.container} testID={testID}>
           {React.createElement('iframe', {
+            key: `${videoId}-${reloadKey}`,
+            ref: iframeRef,
+            id: iframeId,
             src: embedUrl,
             title: `YouTube video ${videoId}`,
+            onLoad: handleWebIframeLoad,
             style: { width: '100%', height: '100%', border: '0' },
             allow: 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture',
             allowFullScreen: true,
@@ -252,6 +453,7 @@ const YouTubeFeedPlayerInner = forwardRef<YouTubeFeedPlayerHandle, YouTubeFeedPl
 
     return (
       <MountedYouTubeWebView
+        key={videoId}
         ref={ref}
         videoId={videoId}
         autoplay={autoplay}

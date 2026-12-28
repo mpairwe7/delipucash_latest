@@ -1,5 +1,6 @@
-import React from 'react';
-import { fireEvent, render } from '@testing-library/react-native';
+import React, { createRef } from 'react';
+import { Platform } from 'react-native';
+import { act, fireEvent, render } from '@testing-library/react-native';
 import { renderWithProviders } from '@/test-utils';
 import {
   extractYouTubeVideoId,
@@ -17,7 +18,7 @@ import {
   BOTTOM_INFO_CLEARANCE,
   computeSideActionsLayout,
 } from '@/components/video/sideActionsLayout';
-import { YouTubeFeedPlayer } from '@/components/video/YouTubeFeedPlayer';
+import { YouTubeFeedPlayer, type YouTubeFeedPlayerHandle } from '@/components/video/YouTubeFeedPlayer';
 import { VerticalVideoFeed } from '@/components/video/VerticalVideoFeed';
 import { VideoGridFeed } from '@/components/video/VideoGridFeed';
 import { useVideoFeedStore } from '@/store/VideoFeedStore';
@@ -133,6 +134,7 @@ describe('youtube-utils', () => {
       origin: YOUTUBE_EMBED_ORIGIN,
     });
     expect(html).toContain('enablejsapi: 1');
+    expect(html).toContain('player.setVolume(0);');
     expect(html).toContain('playsinline: 1');
     expect(html).toContain(YOUTUBE_EMBED_ORIGIN);
     expect(html).toContain('"XJwn-VYxWek"');
@@ -200,6 +202,142 @@ describe('YouTubeFeedPlayer', () => {
     const webView = getByTestId('mock-webview');
     expect(webView.props.source.html).toContain('autoplay: 1');
     expect(webView.props.source.html).toContain('mute: 0');
+  });
+
+  it('connects web iframe to the playback command queue and trusted YouTube message events', () => {
+    const originalOS = Platform.OS;
+    const originalWindow = (globalThis as { window?: unknown }).window;
+    const listeners = new Map<string, Set<(e: MessageEvent) => void>>();
+    const mockWindow = {
+      location: { origin: 'https://delipucash-latest.vercel.app' },
+      addEventListener: jest.fn((type: string, cb: (e: MessageEvent) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)?.add(cb);
+      }),
+      removeEventListener: jest.fn((type: string, cb: (e: MessageEvent) => void) => {
+        listeners.get(type)?.delete(cb);
+      }),
+    };
+    const postMessage = jest.fn();
+    const fakeContentWindow = { postMessage };
+
+    Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
+    Object.defineProperty(globalThis, 'window', { value: mockWindow, configurable: true });
+
+    try {
+      const ref = createRef<YouTubeFeedPlayerHandle>();
+      const onReady = jest.fn();
+      const onPlayingChange = jest.fn();
+      const onBufferingChange = jest.fn();
+      const onProgress = jest.fn();
+      const onEnded = jest.fn();
+      const onError = jest.fn();
+
+      const { UNSAFE_getByType, rerender, unmount } = render(
+        <YouTubeFeedPlayer
+          ref={ref}
+          videoId="XJwn-VYxWek"
+          shouldMount
+          autoplay={false}
+          isMuted
+          onReady={onReady}
+          onPlayingChange={onPlayingChange}
+          onBufferingChange={onBufferingChange}
+          onProgress={onProgress}
+          onEnded={onEnded}
+          onError={onError}
+        />,
+        {
+          createNodeMock: (element) =>
+            element.type === 'iframe' ? { contentWindow: fakeContentWindow } : null,
+        },
+      );
+
+      const iframe = UNSAFE_getByType('iframe' as never);
+      expect(iframe.props.src).toContain('enablejsapi=1');
+      expect(iframe.props.src).toContain(encodeURIComponent('https://delipucash-latest.vercel.app'));
+
+      const dispatch = (origin: string, source: unknown, data: unknown) => {
+        const handlers = listeners.get('message');
+        handlers?.forEach((cb) => cb({ origin, source, data } as MessageEvent));
+      };
+
+      act(() => {
+        iframe.props.onLoad?.();
+        ref.current?.play();
+        ref.current?.seekTo(12);
+        ref.current?.setVolume(0);
+        ref.current?.setVolume(0.4);
+        ref.current?.setPlaybackRate(1.5);
+        ref.current?.pause();
+      });
+
+      const beforeReadyFuncs = postMessage.mock.calls.map((c) => JSON.parse(c[0]).func).filter(Boolean);
+      expect(beforeReadyFuncs).not.toContain('playVideo');
+
+      act(() => {
+        dispatch('https://evil.example', fakeContentWindow, JSON.stringify({ event: 'onReady' }));
+        dispatch('https://www.youtube.com', {}, JSON.stringify({ event: 'onReady' }));
+      });
+      expect(onReady).not.toHaveBeenCalled();
+
+      act(() => {
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'infoDelivery', info: { duration: 64, currentTime: 2 } }));
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'onReady' }));
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'onStateChange', info: 1 }));
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'onStateChange', info: 3 }));
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'onStateChange', info: 2 }));
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'infoDelivery', info: { playerState: 0, currentTime: 64, duration: 64 } }));
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'onStateChange', info: 0 }));
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'onError', info: 150 }));
+      });
+
+      const sent = postMessage.mock.calls.map((c) => JSON.parse(c[0]));
+      expect(sent[0].event).toBe('listening');
+      expect(sent.map((m) => m.func).filter(Boolean)).toEqual(
+        expect.arrayContaining(['addEventListener', 'playVideo', 'seekTo', 'unMute', 'setVolume', 'mute', 'setPlaybackRate', 'pauseVideo']),
+      );
+      expect(sent.some((m) => m.func === 'setVolume' && m.args?.[0] === 0)).toBe(true);
+      expect(onReady).toHaveBeenCalledWith(64);
+      expect(onPlayingChange).toHaveBeenCalledWith(true);
+      expect(onBufferingChange).toHaveBeenCalledWith(true);
+      expect(onPlayingChange).toHaveBeenCalledWith(false);
+      expect(onEnded).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(150);
+
+      const prevKey = iframe.props.id;
+      act(() => {
+        ref.current?.reload();
+      });
+      const reloadedIframe = UNSAFE_getByType('iframe' as never);
+      expect(reloadedIframe.props.id).not.toBe(prevKey);
+
+      onReady.mockClear();
+      rerender(
+        <YouTubeFeedPlayer
+          ref={ref}
+          videoId="mueXKoRQszE"
+          shouldMount
+          autoplay={false}
+          isMuted
+          onReady={onReady}
+          onPlayingChange={onPlayingChange}
+          onBufferingChange={onBufferingChange}
+          onProgress={onProgress}
+          onEnded={onEnded}
+          onError={onError}
+        />,
+      );
+      act(() => {
+        dispatch('https://www.youtube.com', fakeContentWindow, JSON.stringify({ event: 'onReady' }));
+      });
+      expect(onReady).toHaveBeenCalledWith(0);
+
+      unmount();
+    } finally {
+      Object.defineProperty(Platform, 'OS', { value: originalOS, configurable: true });
+      Object.defineProperty(globalThis, 'window', { value: originalWindow, configurable: true });
+    }
   });
 });
 

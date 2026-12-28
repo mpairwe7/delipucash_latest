@@ -928,7 +928,6 @@ function VideoPlayerComponent({
     );
   };
 
-  // Don't render if no video source
   if (!videoSource) return null;
 
   return (
@@ -960,6 +959,7 @@ function VideoPlayerComponent({
                   loop={loop}
                   onReady={(ytDuration) => {
                     if (ytDuration > 0) setDuration(ytDuration);
+                    youtubePlayerRef.current?.setVolume(volume);
                     youtubePlayerRef.current?.setMuted(isMuted);
                     youtubePlayerRef.current?.setPlaybackRate(playbackSpeed);
                     if (autoPlay && isFocused && !userPausedRef.current) {

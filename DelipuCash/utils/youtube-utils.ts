@@ -211,6 +211,7 @@ export function buildYouTubePlayerHtml(
         if (player && ready) {
           try {
             if (clamped === 0) {
+              player.setVolume(0);
               player.mute();
             } else {
               player.unMute();
@@ -259,8 +260,10 @@ export function buildYouTubePlayerHtml(
             ready = true;
             try {
               if (desiredVolume !== null) {
-                if (desiredVolume === 0) player.mute();
-                else {
+                if (desiredVolume === 0) {
+                  player.setVolume(0);
+                  player.mute();
+                } else {
                   player.unMute();
                   player.setVolume(desiredVolume);
                 }
