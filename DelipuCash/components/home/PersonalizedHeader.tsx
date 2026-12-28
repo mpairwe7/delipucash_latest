@@ -48,6 +48,7 @@ import {
 } from '@/utils/theme';
 import { NotificationBell } from '@/components/NotificationBell';
 import { triggerHaptic } from '@/utils/quiz-utils';
+import { useReducedMotion } from '@/utils/accessibility';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 const RING_STROKE = 3;
@@ -118,10 +119,12 @@ function StreakRing({
   current,
   goal,
   onPress,
+  reduceMotion,
 }: {
   current: number;
   goal: number;
   onPress?: () => void;
+  reduceMotion: boolean;
 }): React.ReactElement {
   const { colors } = useTheme();
   const { isSmallPhone } = useResponsiveLayout();
@@ -139,11 +142,13 @@ function StreakRing({
   }));
 
   const handlePressIn = () => {
-    scale.value = withSpring(0.95);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.95);
+    }
   };
 
   const handlePressOut = () => {
-    scale.value = withSpring(1);
+    scale.value = reduceMotion ? 1 : withSpring(1);
   };
 
   const handlePress = () => {
@@ -194,7 +199,13 @@ function StreakRing({
         </View>
         {/* Streak count badge */}
         <View style={[styles.streakBadge, { backgroundColor: colors.warning }]}>
-          <Text style={styles.streakBadgeText}>{current}</Text>
+          <Text
+            style={styles.streakBadgeText}
+            allowFontScaling
+            maxFontSizeMultiplier={1.2}
+          >
+            {current}
+          </Text>
         </View>
       </Animated.View>
     </Pressable>
@@ -256,6 +267,7 @@ export function PersonalizedHeader({
   testID = 'personalized-header',
 }: PersonalizedHeaderProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const { isSmallPhone } = useResponsiveLayout();
 
   const greeting = useMemo(() => getGreeting(), []);
@@ -272,7 +284,7 @@ export function PersonalizedHeader({
     >
       {/* Left side: Greeting & name */}
       <Animated.View
-        entering={FadeIn.duration(400)}
+        entering={reduceMotion ? undefined : FadeIn.duration(400)}
         style={styles.greetingContainer}
       >
         <View style={styles.greetingRow}>
@@ -292,10 +304,14 @@ export function PersonalizedHeader({
           {/* Level badge if provided */}
           {level !== undefined && (
             <Animated.View
-              entering={ZoomIn.delay(200)}
+              entering={reduceMotion ? undefined : ZoomIn.delay(200)}
               style={[styles.levelBadge, { backgroundColor: withAlpha(colors.primary, 0.15) }]}
             >
-              <Text style={[styles.levelText, { color: colors.primary }]}>
+              <Text
+                style={[styles.levelText, { color: colors.primary }]}
+                allowFontScaling
+                maxFontSizeMultiplier={1.2}
+              >
                 Lv. {level}
               </Text>
             </Animated.View>
@@ -332,14 +348,14 @@ export function PersonalizedHeader({
         </Text>
 
         {/* Quick wallet preview */}
-        <Animated.View entering={FadeIn.delay(100).duration(300)}>
+        <Animated.View entering={reduceMotion ? undefined : FadeIn.delay(100).duration(300)}>
           <WalletPreview balance={walletBalance} onPress={onWalletPress} />
         </Animated.View>
       </Animated.View>
 
       {/* Right side: Search, Streak ring & notifications */}
       <Animated.View
-        entering={FadeInRight.delay(150).duration(400)}
+        entering={reduceMotion ? undefined : FadeInRight.delay(150).duration(400)}
         style={styles.actionsContainer}
       >
         {/* Search button */}
@@ -362,6 +378,7 @@ export function PersonalizedHeader({
           current={currentStreak}
           goal={streakGoal}
           onPress={onStreakPress}
+          reduceMotion={reduceMotion}
         />
 
         {/* Notification bell */}

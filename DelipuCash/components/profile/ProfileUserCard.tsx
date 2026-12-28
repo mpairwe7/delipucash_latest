@@ -187,11 +187,13 @@ export function ProfileUserCard({
   }));
 
   const handleEditPressIn = () => {
-    editScale.value = withSpring(0.9, { damping: 15, stiffness: 400 });
+    if (!reduceMotion) {
+      editScale.value = withSpring(0.9, { damping: 15, stiffness: 400 });
+    }
   };
 
   const handleEditPressOut = () => {
-    editScale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    editScale.value = reduceMotion ? 1 : withSpring(1, { damping: 15, stiffness: 400 });
   };
 
   const handleEditPress = () => {
@@ -235,7 +237,6 @@ export function ProfileUserCard({
     return 'User';
   }, [normFirst, normLast, emailUsername]);
 
-  // Mask phone for display: +256 7** *** **0
   const maskedPhone = useMemo(() => {
     if (!phone) return '';
     if (phone.length <= 4) return phone;
@@ -244,14 +245,12 @@ export function ProfileUserCard({
 
   return (
     <Animated.View
-      entering={FadeIn.delay(50).duration(400).reduceMotion(ReduceMotion.System)}
+      entering={reduceMotion ? undefined : FadeIn.delay(50).duration(400).reduceMotion(ReduceMotion.System)}
       style={[
         styles.container,
         { backgroundColor: colors.card, borderColor: withAlpha(colors.border, 0.6) },
       ]}
       testID={testID}
-      accessible
-      accessibilityLabel={`Profile card for ${fullName}`}
     >
       {/* Card Header with Edit Button */}
       <View style={styles.cardHeader}>
@@ -356,6 +355,7 @@ export function ProfileUserCard({
             <Animated.View
               style={[
                 styles.verifiedBadge,
+                onAvatarPress ? styles.verifiedBadgeTop : styles.verifiedBadgeBottom,
                 { backgroundColor: colors.success, borderColor: colors.card },
                 badgeAnimatedStyle,
               ]}
@@ -367,7 +367,7 @@ export function ProfileUserCard({
 
         {/* Name & Details */}
         <View style={styles.userInfo}>
-          <Animated.View entering={FadeInDown.delay(100).springify().reduceMotion(ReduceMotion.System)}>
+          <Animated.View entering={reduceMotion ? undefined : FadeInDown.delay(100).springify().reduceMotion(ReduceMotion.System)}>
             <Text style={[styles.greeting, { color: colors.textMuted }]}>{greeting} 👋</Text>
             <Text
               style={[
@@ -425,7 +425,7 @@ export function ProfileUserCard({
 
       {/* Stats Row - Earnings & Streak */}
       <Animated.View
-        entering={FadeInUp.delay(200).springify().reduceMotion(ReduceMotion.System)}
+        entering={reduceMotion ? undefined : FadeInUp.delay(200).springify().reduceMotion(ReduceMotion.System)}
         style={styles.statsContainer}
       >
         {/* Wallet Balance */}
@@ -605,14 +605,20 @@ const styles = StyleSheet.create({
   },
   verifiedBadge: {
     position: 'absolute',
-    bottom: -2,
-    right: -2,
     width: 24,
     height: 24,
     borderRadius: 12,
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  verifiedBadgeTop: {
+    top: -2,
+    right: -2,
+  },
+  verifiedBadgeBottom: {
+    bottom: -2,
+    right: -2,
   },
 
   // User Info
@@ -710,4 +716,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default ProfileUserCard;
+export default React.memo(ProfileUserCard);

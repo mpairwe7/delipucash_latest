@@ -22,7 +22,6 @@ import {
   ScrollView,
   StyleSheet,
   KeyboardAvoidingView,
-  Platform,
   ActivityIndicator,
   Alert,
   AccessibilityInfo,
@@ -59,6 +58,7 @@ import {
   ICON_SIZE,
   COMPONENT_SIZE,
 } from '@/utils/theme';
+import { useReducedMotion } from '@/utils/accessibility';
 import { AccessibleText } from './AccessibleText';
 import { FormField } from './EditProfileModal';
 
@@ -87,6 +87,7 @@ export function ChangePasswordModal({
 }: ChangePasswordModalProps): React.ReactElement {
   const insets = useSafeAreaInsets();
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
   // Refs for sequential keyboard navigation
   const currentPasswordRef = useRef<TextInput | null>(null);
@@ -107,14 +108,13 @@ export function ChangePasswordModal({
   // Animation values
   const saveScale = useSharedValue(1);
 
-  // Timer refs for cleanup on unmount / re-open
   const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Local guard against double-tap (complements parent's isSaving)
   const isSavingRef = useRef(false);
+  const isVisibleRef = useRef(visible);
 
-  // Reset form when modal opens/closes
   useEffect(() => {
+    isVisibleRef.current = visible;
     if (visible) {
       setCurrentPassword('');
       setNewPassword('');
@@ -127,14 +127,16 @@ export function ChangePasswordModal({
       setShowSuccessCheck(false);
       isSavingRef.current = false;
 
-      // Focus current password field after modal animation
       focusTimerRef.current = setTimeout(() => {
         currentPasswordRef.current?.focus();
       }, 500);
+    } else {
+      isSavingRef.current = false;
     }
 
     return () => {
-      // Clear any pending timers when modal closes or component unmounts
+      isVisibleRef.current = false;
+      isSavingRef.current = false;
       if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
       if (autoCloseTimerRef.current) clearTimeout(autoCloseTimerRef.current);
     };
@@ -197,11 +199,19 @@ export function ChangePasswordModal({
       await onChangePassword(currentPassword, newPassword);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-      // Show success animation, then auto-close
+      if (!isVisibleRef.current) {
+        isSavingRef.current = false;
+        return;
+      }
+
       setShowSuccessCheck(true);
       AccessibilityInfo.announceForAccessibility('Password changed successfully.');
 
+      if (autoCloseTimerRef.current) clearTimeout(autoCloseTimerRef.current);
       autoCloseTimerRef.current = setTimeout(() => {
+        autoCloseTimerRef.current = null;
+        isSavingRef.current = false;
+        if (!isVisibleRef.current) return;
         setShowSuccessCheck(false);
         onClose();
       }, 1200);
@@ -219,9 +229,8 @@ export function ChangePasswordModal({
     }
   }, [currentPassword, newPassword, validateForm, onChangePassword, onClose]);
 
-  // Handle close with unsaved changes warning
   const handleClose = useCallback(() => {
-    if (isSaving) return;
+    if (isSaving || isSavingRef.current) return;
 
     if (hasContent && isDirty) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -251,11 +260,13 @@ export function ChangePasswordModal({
   }));
 
   const handleSavePressIn = () => {
-    saveScale.value = withSpring(0.93, { damping: 15, stiffness: 400 });
+    if (!reduceMotion) {
+      saveScale.value = withSpring(0.93, { damping: 15, stiffness: 400 });
+    }
   };
 
   const handleSavePressOut = () => {
-    saveScale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    saveScale.value = reduceMotion ? 1 : withSpring(1, { damping: 15, stiffness: 400 });
   };
 
   // Eye toggle elements
@@ -312,18 +323,18 @@ export function ChangePasswordModal({
       navigationBarTranslucent
     >
       <Animated.View
-        entering={FadeIn.duration(200).reduceMotion(ReduceMotion.System)}
-        exiting={FadeOut.duration(200).reduceMotion(ReduceMotion.System)}
+        entering={reduceMotion ? undefined : FadeIn.duration(200).reduceMotion(ReduceMotion.System)}
+        exiting={reduceMotion ? undefined : FadeOut.duration(200).reduceMotion(ReduceMotion.System)}
         style={[cpStyles.overlay, { backgroundColor: withAlpha('#000', 0.5) }]}
       >
         <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          behavior="padding"
           style={cpStyles.keyboardView}
-          keyboardVerticalOffset={Platform.OS === 'ios' ? 0 : 20}
+          keyboardVerticalOffset={0}
         >
           <Animated.View
-            entering={SlideInDown.springify().damping(15).reduceMotion(ReduceMotion.System)}
-            exiting={SlideOutDown.springify().reduceMotion(ReduceMotion.System)}
+            entering={reduceMotion ? undefined : SlideInDown.springify().damping(15).reduceMotion(ReduceMotion.System)}
+            exiting={reduceMotion ? undefined : SlideOutDown.springify().reduceMotion(ReduceMotion.System)}
             style={[
               cpStyles.container,
               {
@@ -397,6 +408,7 @@ export function ChangePasswordModal({
               showsVerticalScrollIndicator={false}
               keyboardShouldPersistTaps="handled"
               keyboardDismissMode="interactive"
+              automaticallyAdjustKeyboardInsets
             >
               {/* Lock Icon Section */}
               <Animated.View

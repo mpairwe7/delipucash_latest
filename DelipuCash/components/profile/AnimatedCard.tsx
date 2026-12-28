@@ -30,6 +30,7 @@ import {
   ViewStyle,
   StyleProp,
   AccessibilityRole,
+  AccessibilityState,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
@@ -40,10 +41,10 @@ import Animated, {
   Extrapolation,
   FadeInDown,
   FadeInUp,
-  Layout,
   ReduceMotion,
 } from 'react-native-reanimated';
 import * as Haptics from '@/utils/haptics';
+import { useReducedMotion } from '@/utils/accessibility';
 import {
   useTheme,
   SPACING,
@@ -88,6 +89,8 @@ export interface AnimatedCardProps {
   accessibilityHint?: string;
   /** Accessibility role */
   accessibilityRole?: AccessibilityRole;
+  /** Accessibility state */
+  accessibilityState?: AccessibilityState;
   /** Test ID */
   testID?: string;
 }
@@ -122,22 +125,29 @@ export function AnimatedCard({
   accessibilityLabel,
   accessibilityHint,
   accessibilityRole = 'button',
+  accessibilityState,
   testID,
 }: AnimatedCardProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
   const pressed = useSharedValue(0);
 
   const handlePressIn = useCallback(() => {
-    if (disabled) return;
+    if (disabled || reduceMotion) return;
     scale.value = withSpring(0.97, SPRING_CONFIG);
     pressed.value = withSpring(1, SPRING_CONFIG);
-  }, [disabled, scale, pressed]);
+  }, [disabled, reduceMotion, scale, pressed]);
 
   const handlePressOut = useCallback(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+      pressed.value = 0;
+      return;
+    }
     scale.value = withSpring(1, SPRING_CONFIG);
     pressed.value = withSpring(0, SPRING_CONFIG);
-  }, [scale, pressed]);
+  }, [reduceMotion, scale, pressed]);
 
   const handlePress = useCallback(() => {
     if (disabled || !onPress) return;
@@ -216,7 +226,7 @@ export function AnimatedCard({
 
   // Determine entry animation
   const getEnteringAnimation = () => {
-    if (animationDirection === 'none') return undefined;
+    if (animationDirection === 'none' || reduceMotion) return undefined;
     const Animation = animationDirection === 'up' ? FadeInUp : FadeInDown;
     return Animation.delay(animationDelay).duration(400).springify().reduceMotion(ReduceMotion.System);
   };
@@ -248,7 +258,7 @@ export function AnimatedCard({
       accessibilityRole={isInteractive ? accessibilityRole : undefined}
       accessibilityLabel={accessibilityLabel}
       accessibilityHint={accessibilityHint}
-      accessibilityState={{ disabled }}
+      accessibilityState={{ disabled, ...accessibilityState }}
       testID={testID}
     >
       {variant === 'gradient' && gradientColors ? (
@@ -267,12 +277,9 @@ export function AnimatedCard({
   );
 
   // Wrap with entry animation if needed
-  if (animationDirection !== 'none') {
+  if (animationDirection !== 'none' && !reduceMotion) {
     return (
-      <Animated.View
-        entering={getEnteringAnimation()}
-        layout={Layout.springify().reduceMotion(ReduceMotion.System)}
-      >
+      <Animated.View entering={getEnteringAnimation()}>
         {cardElement}
       </Animated.View>
     );

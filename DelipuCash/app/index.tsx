@@ -4,13 +4,15 @@ import { triggerHaptic } from "@/utils/quiz-utils";
 import { RADIUS, SPACING, TYPOGRAPHY, useTheme, withAlpha } from "@/utils/theme";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
-import { Redirect, router, useRootNavigationState } from "expo-router";
+import { Redirect, router, useFocusEffect, useRootNavigationState } from "expo-router";
 import { useStatusBar } from '@/hooks/useStatusBar';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AccessibilityInfo,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -413,59 +415,78 @@ const SecondarySignIn = React.memo(function SecondarySignIn({
  */
 export default function SplashScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
 
-  // Force light status bar icons — dark gradient background (#1a1a2e)
   useStatusBar({ style: 'light' });
 
   const { isReady: authReady, isAuthenticated } = useAuth();
   const rootNavigationState = useRootNavigationState();
   const navigationReady = Boolean(rootNavigationState?.key);
 
-  // Track onboarding status for authenticated redirect destination
   const [onboardingChecked, setOnboardingChecked] = useState(false);
   const [hasOnboarded, setHasOnboarded] = useState(false);
+  const isNavigatingRef = useRef(false);
 
-  // All hooks MUST be called before any conditional return (Rules of Hooks)
+  useFocusEffect(
+    useCallback(() => {
+      isNavigatingRef.current = false;
+    }, [])
+  );
+
   const handleGetStarted = useCallback((): void => {
-    if (!navigationReady) return;
+    if (!navigationReady || isNavigatingRef.current) return;
+    isNavigatingRef.current = true;
     router.push("/(auth)/signup");
   }, [navigationReady]);
 
   const handleSignIn = useCallback((): void => {
-    if (!navigationReady) return;
+    if (!navigationReady || isNavigatingRef.current) return;
+    isNavigatingRef.current = true;
     router.push("/(auth)/login");
   }, [navigationReady]);
 
-  // Announce screen purpose for screen readers
   useEffect(() => {
+    if (!authReady || isAuthenticated) return;
     AccessibilityInfo.announceForAccessibility(
       "Welcome to DelipuCash. Earn real money by answering questions, watching videos, and completing surveys. Press Get Started to begin."
     );
-  }, []);
+  }, [authReady, isAuthenticated]);
 
-  // Check onboarding status when user is authenticated so we redirect
-  // to the correct destination (welcome vs home) without flashing
   useEffect(() => {
-    if (!authReady || !isAuthenticated) return;
+    if (!authReady) return;
+    if (!isAuthenticated) {
+      setOnboardingChecked(false);
+      setHasOnboarded(false);
+      return;
+    }
     let cancelled = false;
-    AsyncStorage.getItem('hasCompletedOnboarding').then((value) => {
-      if (!cancelled) {
-        setHasOnboarded(!!value);
-        setOnboardingChecked(true);
-      }
-    });
+    AsyncStorage.getItem('hasCompletedOnboarding')
+      .then((value) => {
+        if (!cancelled) {
+          setHasOnboarded(!!value);
+          setOnboardingChecked(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setHasOnboarded(false);
+          setOnboardingChecked(true);
+        }
+      });
     return () => { cancelled = true; };
   }, [authReady, isAuthenticated]);
 
-  // Skip landing for users with a valid persisted session
-  // Wait for onboarding check so we route to the correct screen
   if (authReady && isAuthenticated && navigationReady && onboardingChecked) {
     if (!hasOnboarded) {
       return <Redirect href="/welcome" />;
     }
     return <Redirect href="/(tabs)/home-redesigned" />;
+  }
+
+  if (!authReady || (isAuthenticated && (!onboardingChecked || !navigationReady))) {
+    return <View style={styles.container} />;
   }
 
   return (
@@ -480,14 +501,19 @@ export default function SplashScreen(): React.ReactElement {
       />
 
       {/* Main Content */}
-      <View
-        style={[
+      <ScrollView
+        contentContainerStyle={[
           styles.content,
           {
             paddingTop: insets.top + SPACING.xl,
             paddingBottom: insets.bottom + SPACING.lg,
+            maxWidth: layout.contentMaxWidth,
+            alignSelf: "center",
+            width: "100%",
           },
         ]}
+        showsVerticalScrollIndicator={false}
+        bounces={false}
       >
         {/* Hero Section: Logo */}
         <AnimatedLogo colors={colors} reduceMotion={reduceMotion} />
@@ -555,7 +581,7 @@ export default function SplashScreen(): React.ReactElement {
             </Text>
           </Animated.View>
         </View>
-      </View>
+      </ScrollView>
     </View>
   );
 }
@@ -570,7 +596,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#0f0f23",
   },
   content: {
-    flex: 1,
+    flexGrow: 1,
     paddingHorizontal: SPACING.lg,
   },
 

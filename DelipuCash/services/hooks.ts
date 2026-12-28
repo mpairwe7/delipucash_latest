@@ -98,10 +98,8 @@ export function useUserProfile(): UseQueryResult<AppUser, Error> {
   });
 }
 
-/**
- * Hook to fetch user statistics
- */
-export function useUserStats(): UseQueryResult<UserStats, Error> {
+export function useUserStats(options?: { enabled?: boolean }): UseQueryResult<UserStats, Error> {
+  const isAuthReady = useAuthStore(s => s.isReady && !!s.auth?.token && !!s.auth?.user?.id);
   return useQuery({
     queryKey: queryKeys.userStats,
     queryFn: async () => {
@@ -109,21 +107,22 @@ export function useUserStats(): UseQueryResult<UserStats, Error> {
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
-    staleTime: 1000 * 60 * 2, // 2 minutes
+    staleTime: 1000 * 60 * 2,
+    enabled: (options?.enabled ?? true) && isAuthReady,
   });
 }
 
-/**
- * Hook to fetch referral statistics
- */
-export function useReferralStats() {
+export function useReferralStats(options?: { enabled?: boolean }) {
+  const isAuthReady = useAuthStore(s => s.isReady && !!s.auth?.token && !!s.auth?.user?.id);
   return useQuery({
     queryKey: ['user', 'referralStats'],
     queryFn: async () => {
       const response = await apis.user.getReferralStats();
+      if (!response.success) throw new Error(response.error || 'Failed to fetch referral stats');
       return response.data as { referralCount: number; totalBonusEarned: number };
     },
-    staleTime: 1000 * 60 * 5, // 5 minutes
+    staleTime: 1000 * 60 * 5,
+    enabled: (options?.enabled ?? true) && isAuthReady,
   });
 }
 
@@ -184,10 +183,8 @@ export function useUpdateProfile(): UseMutationResult<AppUser, Error, Partial<Ap
   });
 }
 
-/**
- * Hook to fetch user login sessions
- */
-export function useUserSessions(): UseQueryResult<LoginSession[], Error> {
+export function useUserSessions(options?: { enabled?: boolean }): UseQueryResult<LoginSession[], Error> {
+  const isAuthReady = useAuthStore(s => s.isReady && !!s.auth?.token && !!s.auth?.user?.id);
   return useQuery({
     queryKey: queryKeys.userSessions,
     queryFn: async () => {
@@ -195,7 +192,8 @@ export function useUserSessions(): UseQueryResult<LoginSession[], Error> {
       if (!response.success) throw new Error(response.error);
       return response.data;
     },
-    staleTime: 1000 * 60 * 2, // 2 minutes
+    staleTime: 1000 * 60 * 2,
+    enabled: (options?.enabled ?? true) && isAuthReady,
   });
 }
 
@@ -1212,7 +1210,11 @@ export function useQuestionCategories(): UseQueryResult<string[], Error> {
  * Hook to fetch transactions
  * @deprecated Use useFlatTransactions from @/services/transactionHooks instead
  */
-export function useTransactions(params?: { type?: string; status?: string }): UseQueryResult<Transaction[], Error> {
+export function useTransactions(
+  params?: { type?: string; status?: string },
+  options?: { enabled?: boolean },
+): UseQueryResult<Transaction[], Error> {
+  const isAuthReady = useAuthStore(s => s.isReady && !!s.auth?.token && !!s.auth?.user?.id);
   return useQuery({
     queryKey: [...queryKeys.transactions, params],
     queryFn: async () => {
@@ -1221,6 +1223,7 @@ export function useTransactions(params?: { type?: string; status?: string }): Us
       return (response.data as any)?.transactions ?? response.data;
     },
     staleTime: 1000 * 60,
+    enabled: (options?.enabled ?? true) && isAuthReady,
   });
 }
 
@@ -1769,7 +1772,7 @@ export interface DailyRewardData {
 /**
  * Fetches current daily reward availability from GET /api/rewards/daily without claiming.
  */
-export function useDailyReward(): UseQueryResult<DailyRewardData, Error> {
+export function useDailyReward(options?: { enabled?: boolean }): UseQueryResult<DailyRewardData, Error> {
   return useQuery({
     queryKey: queryKeys.dailyReward,
     queryFn: async () => {
@@ -1788,7 +1791,21 @@ export function useDailyReward(): UseQueryResult<DailyRewardData, Error> {
       } satisfies DailyRewardData;
     },
     staleTime: 1000 * 60 * 5,
+    enabled: options?.enabled ?? true,
   });
+}
+
+export function transformUserStatsToDashboardStats(stats: UserStats): DashboardStats {
+  return {
+    totalEarnings: stats.totalEarnings || 0,
+    weeklyEarnings: stats.rewardsThisWeek || 0,
+    totalEngagement: (stats.totalAnswers || 0) + (stats.totalSurveysCompleted || 0) + (stats.totalVideosWatched || 0),
+    rewardsProgress: stats.totalRewards || 0,
+    rewardsGoal: 2000,
+    questionsAnswered: stats.totalAnswers || 0,
+    surveysCompleted: stats.totalSurveysCompleted || 0,
+    videosWatched: stats.totalVideosWatched || 0,
+  };
 }
 
 /**
@@ -1805,31 +1822,18 @@ export interface DashboardStats {
   videosWatched: number;
 }
 
-/**
- * Hook to fetch dashboard statistics
- */
-export function useDashboardStats(): UseQueryResult<DashboardStats, Error> {
-  return useQuery({
-    queryKey: queryKeys.dashboard,
+export function useDashboardStats(options?: { enabled?: boolean }): UseQueryResult<DashboardStats, Error> {
+  const isAuthReady = useAuthStore(s => s.isReady && !!s.auth?.token && !!s.auth?.user?.id);
+  return useQuery<UserStats, Error, DashboardStats>({
+    queryKey: queryKeys.userStats,
     queryFn: async () => {
       const userStatsResponse = await apis.user.getStats();
-      if (!userStatsResponse.success) throw new Error("Failed to fetch dashboard stats");
-      
-      const stats = userStatsResponse.data;
-      const dashboardStats: DashboardStats = {
-        totalEarnings: stats.totalEarnings || 0,
-        weeklyEarnings: stats.rewardsThisWeek || 0,
-        totalEngagement: (stats.totalAnswers || 0) + (stats.totalSurveysCompleted || 0) + (stats.totalVideosWatched || 0),
-        rewardsProgress: stats.totalRewards || 0,
-        rewardsGoal: 2000,
-        questionsAnswered: stats.totalAnswers || 0,
-        surveysCompleted: stats.totalSurveysCompleted || 0,
-        videosWatched: stats.totalVideosWatched || 0,
-      };
-      return dashboardStats;
+      if (!userStatsResponse.success) throw new Error(userStatsResponse.error || "Failed to fetch dashboard stats");
+      return userStatsResponse.data;
     },
+    select: transformUserStatsToDashboardStats,
     staleTime: 1000 * 60 * 2,
-    placeholderData: keepPreviousData,
+    enabled: (options?.enabled ?? true) && isAuthReady,
   });
 }
 

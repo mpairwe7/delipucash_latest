@@ -127,9 +127,12 @@ function formatCurrency(amount: number, compact = false): string {
  * Format relative time
  */
 function formatTimeAgo(date: Date): string {
+  const time = date.getTime();
+  if (Number.isNaN(time)) return '';
   const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
+  const diffMs = now.getTime() - time;
   const diffMins = Math.floor(diffMs / (1000 * 60));
+  if (diffMins < 1) return 'Just now';
   const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
   const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
 
@@ -230,11 +233,13 @@ export const TransactionsCard = memo(function TransactionsCard({
   }));
 
   const handlePressIn = () => {
-    cardScale.value = withSpring(0.98, { damping: 15, stiffness: 400 });
+    if (!reduceMotion) {
+      cardScale.value = withSpring(0.98, { damping: 15, stiffness: 400 });
+    }
   };
 
   const handlePressOut = () => {
-    cardScale.value = withSpring(1, { damping: 15, stiffness: 400 });
+    cardScale.value = reduceMotion ? 1 : withSpring(1, { damping: 15, stiffness: 400 });
   };
 
   const handlePress = () => {
@@ -258,21 +263,20 @@ export const TransactionsCard = memo(function TransactionsCard({
   return (
     <View testID={testID}>
       <Animated.View
-        entering={FadeInDown.delay(150).duration(400).springify().reduceMotion(ReduceMotion.System)}
+        entering={reduceMotion ? undefined : FadeInDown.delay(150).duration(400).springify().reduceMotion(ReduceMotion.System)}
       >
-        <Animated.View style={[cardAnimatedStyle]}>
-          <AnimatedTouchable
-          onPressIn={handlePressIn}
-          onPressOut={handlePressOut}
-          onPress={handlePress}
-          activeOpacity={0.95}
-          style={[styles.container, { backgroundColor: colors.card }, SHADOWS.md]}
-          accessibilityRole="button"
-          accessibilityLabel={`View transactions. Total earned ${formatCurrency(totalEarned)}. Current streak ${currentStreak} ${currentStreak === 1 ? 'day' : 'days'}.`}
-          accessibilityHint="Opens transaction history"
-        >
+        <Animated.View style={[cardAnimatedStyle, styles.container, { backgroundColor: colors.card }, SHADOWS.md]}>
           {/* Header with Title and Arrow */}
-          <View style={styles.header}>
+          <AnimatedTouchable
+            onPressIn={handlePressIn}
+            onPressOut={handlePressOut}
+            onPress={handlePress}
+            activeOpacity={0.9}
+            style={styles.header}
+            accessibilityRole="button"
+            accessibilityLabel={`View transactions. Total earned ${formatCurrency(totalEarned)}.`}
+            accessibilityHint="Opens transaction history"
+          >
             <View style={styles.headerLeft}>
               <View style={[styles.iconContainer, { backgroundColor: withAlpha(colors.success, 0.1) }]}>
                 <TrendingUp size={ICON_SIZE.lg} color={colors.success} strokeWidth={2} />
@@ -287,12 +291,18 @@ export const TransactionsCard = memo(function TransactionsCard({
               </View>
             </View>
             <ChevronRight size={ICON_SIZE.lg} color={colors.textMuted} />
-          </View>
+          </AnimatedTouchable>
 
           {/* Stats Row - Earned and Streak */}
           <View style={styles.statsRow}>
             {/* Total Earned */}
-            <View style={[styles.statCard, { backgroundColor: withAlpha(colors.success, 0.08) }]}>
+            <TouchableOpacity
+              onPress={handlePress}
+              activeOpacity={0.85}
+              style={[styles.statCard, { backgroundColor: withAlpha(colors.success, 0.08) }]}
+              accessibilityRole="button"
+              accessibilityLabel={`Total earned: ${formatCurrency(totalEarned)}. View transactions.`}
+            >
               <LinearGradient
                 colors={[withAlpha(colors.success, 0.15), 'transparent']}
                 start={{ x: 0, y: 0 }}
@@ -324,7 +334,7 @@ export const TransactionsCard = memo(function TransactionsCard({
               <AccessibleText variant="caption" color="success" style={styles.statSubtext}>
                 Lifetime earnings
               </AccessibleText>
-            </View>
+            </TouchableOpacity>
 
             {/* Current Streak */}
             <TouchableOpacity
@@ -365,7 +375,7 @@ export const TransactionsCard = memo(function TransactionsCard({
               <View style={styles.streakProgress}>
                 <View style={[styles.progressBar, { backgroundColor: withAlpha(colors.warning, 0.2) }]}>
                   <Animated.View
-                    entering={FadeIn.delay(300).duration(500).reduceMotion(ReduceMotion.System)}
+                    entering={reduceMotion ? undefined : FadeIn.delay(300).duration(500).reduceMotion(ReduceMotion.System)}
                     style={[
                       styles.progressFill,
                       {
@@ -384,7 +394,13 @@ export const TransactionsCard = memo(function TransactionsCard({
 
           {/* Recent Transactions */}
           {displayTransactions.length > 0 && (
-            <View style={styles.transactionsSection}>
+            <TouchableOpacity
+              onPress={handlePress}
+              activeOpacity={0.9}
+              style={styles.transactionsSection}
+              accessibilityRole="button"
+              accessibilityLabel="Recent activity. Tap to view all transactions."
+            >
               <View style={styles.transactionsHeader}>
                 <AccessibleText variant="label" color="textMuted">
                   Recent Activity
@@ -400,17 +416,22 @@ export const TransactionsCard = memo(function TransactionsCard({
                   />
                 ))}
               </View>
-            </View>
+            </TouchableOpacity>
           )}
 
           {/* View All Link */}
-          <View style={[styles.viewAllContainer, { borderTopColor: withAlpha(colors.border, 0.6) }]}>
+          <TouchableOpacity
+            onPress={handlePress}
+            activeOpacity={0.8}
+            style={[styles.viewAllContainer, { borderTopColor: withAlpha(colors.border, 0.6) }]}
+            accessibilityRole="button"
+            accessibilityLabel="View All Transactions"
+          >
             <AccessibleText variant="button" color="primary">
               View All Transactions
             </AccessibleText>
             <ChevronRight size={16} color={colors.primary} />
-          </View>
-          </AnimatedTouchable>
+          </TouchableOpacity>
         </Animated.View>
       </Animated.View>
     </View>

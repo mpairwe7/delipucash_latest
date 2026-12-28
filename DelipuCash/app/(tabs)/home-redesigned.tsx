@@ -75,6 +75,7 @@ import {
 import { triggerHaptic } from '@/utils/quiz-utils';
 import { useToast } from '@/components/ui/Toast';
 import { useQueryClient } from "@tanstack/react-query";
+import type { Question, Video } from "@/types";
 import useUser from "@/utils/useUser";
 import {
   StatCard,
@@ -95,9 +96,13 @@ import {
   HeroCardSkeleton,
   QuickActions,
   DashboardSkeleton,
+  VideoListSkeleton,
   EarningOpportunitiesList,
   type EarningOpportunity,
 } from "@/components/home";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { useReducedMotion } from "@/utils/accessibility";
+import apis from "@/services/api";
 import { useHomeUIStore, selectActiveModal } from "@/store/HomeUIStore";
 import {
   useTrendingVideos,
@@ -109,7 +114,7 @@ import {
   useClaimDailyReward,
   queryKeys,
 } from "@/services/hooks";
-import { useUnreadNotificationCount } from "@/services/notificationHooks";
+import { notificationQueryKeys, useUnreadNotificationCount } from "@/services/notificationHooks";
 import {
   useScreenAds,
   useRecordAdClick,
@@ -258,6 +263,7 @@ const HorizontalSeparator = memo(function HorizontalSeparator() {
 export default function HomePage(): React.ReactElement {
   const insets = useSafeAreaInsets();
   const layout = useResponsiveLayout();
+  const reduceMotion = useReducedMotion();
   const { colors } = useStatusBar();
   const { data: user, loading: userLoading, refetch } = useUser();
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -293,16 +299,21 @@ export default function HomePage(): React.ReactElement {
   const {
     data: trendingVideos,
     refetch: refetchVideos,
+    isLoading: videosLoading,
+    isFetching: videosFetching,
     isError: videosError,
   } = useTrendingVideos(6);
   const {
     data: recentQuestions,
     refetch: refetchQuestions,
+    isFetching: questionsFetching,
     isError: questionsError,
   } = useRecentQuestions(5);
   const {
     data: runningSurveys,
     refetch: refetchRunningSurveys,
+    isFetching: runningSurveysFetching,
+    isError: runningSurveysError,
   } = useRunningSurveys();
   const {
     data: upcomingSurveys = [],
@@ -315,7 +326,7 @@ export default function HomePage(): React.ReactElement {
     isError: dailyRewardError,
     isFetching: dailyRewardFetching,
     refetch: refetchDailyReward,
-  } = useDailyReward();
+  } = useDailyReward({ enabled: Boolean(user) });
   const isDailyRewardStaleDay = Boolean(
     dailyReward &&
       !dailyReward.isAvailable &&
@@ -324,17 +335,21 @@ export default function HomePage(): React.ReactElement {
         new Date().toISOString().slice(0, 10),
   );
   const effectiveDailyReward = isDailyRewardStaleDay ? undefined : dailyReward;
-  const { data: dashboardStats, refetch: refetchStats } = useDashboardStats();
+  const { data: dashboardStats } = useDashboardStats();
   const { data: unreadCount, refetch: refetchUnreadCount } = useUnreadNotificationCount();
   const claimDailyReward = useClaimDailyReward();
 
-  // Ad hooks - gated by premium status (premium users see no ads)
+  // Progressive loading: only block the entire screen when we have absolutely
+  // nothing to show (no cached user, no persisted query cache).
+  const isInitialLoading = userLoading && !user;
+
+  // Ad hooks - gated by premium status and initial load
   const { shouldShowAds } = useShouldShowAds();
   const { data: screenAds, refetch: refetchAds } = useScreenAds("home", {
     feedLimit: 4,
     bannerLimit: 3,
     featuredLimit: 2,
-    enabled: shouldShowAds,
+    enabled: shouldShowAds && !isInitialLoading,
   });
   const bannerAds = screenAds?.bannerAds;
   const homeAds = screenAds?.feedAds;
@@ -345,16 +360,33 @@ export default function HomePage(): React.ReactElement {
   // Leaderboard — deferred until user data is available
   const { data: leaderboard, isLoading: leaderboardLoading, refetch: refetchLeaderboard } = useQuestionsLeaderboard(5, !userLoading);
 
-  // Prefetch adjacent tab data after initial render settles (Spotify/Instagram pattern).
-  // Uses InteractionManager to defer until animations complete, then warms
-  // the query cache for Profile and Questions so tab switches are instant.
+  // Prefetch adjacent tab data after initial render settles
   const queryClient = useQueryClient();
   useEffect(() => {
     const task = InteractionManager.runAfterInteractions(() => {
-      if (!user) return; // Wait until user data is available
-      queryClient.prefetchQuery({ queryKey: queryKeys.userStats, staleTime: 1000 * 60 * 2 });
-      queryClient.prefetchQuery({ queryKey: queryKeys.transactions, staleTime: 1000 * 60 * 5 });
-      queryClient.prefetchQuery({ queryKey: queryKeys.notifications, staleTime: 1000 * 30 });
+      if (!user) return;
+      Promise.allSettled([
+        queryClient.prefetchQuery({
+          queryKey: [...queryKeys.transactions, undefined],
+          queryFn: async () => {
+            const response = await apis.transactions.getAll();
+            if (!response.success) throw new Error(response.error || "Failed to fetch transactions");
+            return (response.data as any)?.transactions ?? response.data;
+          },
+          staleTime: 1000 * 60 * 5,
+        }),
+        queryClient.prefetchQuery({
+          queryKey: notificationQueryKeys.unreadCount(),
+          queryFn: async () => {
+            const response = await apis.notifications.getUnreadCount();
+            if (!response.success) throw new Error(response.error || "Failed to fetch unread count");
+            return typeof response.data === "number"
+              ? response.data
+              : (response.data as { count?: number })?.count ?? 0;
+          },
+          staleTime: 1000 * 30,
+        }),
+      ]).catch(() => {});
     });
     return () => task.cancel();
   }, [user, queryClient]);
@@ -367,21 +399,12 @@ export default function HomePage(): React.ReactElement {
     });
   }, [layout]);
 
-  // Progressive loading: only block the entire screen when we have absolutely
-  // nothing to show (no cached user, no persisted query cache).
-  // With query cache persistence, this is nearly instant on repeat opens.
-  const isInitialLoading = userLoading && !user;
+  const firstBannerAd = bannerAds?.[0];
+  const secondBannerAd = bannerAds?.[1];
+  const firstHomeAd = homeAds?.[0];
+  const secondHomeAd = homeAds?.[1];
+  const firstFeaturedAd = featuredAds?.[0];
 
-  // Stable identity keys for ad arrays — prevents sections from recalculating
-  // when TanStack Query returns structurally-identical data with new references.
-  const bannerAdKey = useMemo(() => bannerAds?.map((a: any) => a.id).join(',') ?? '', [bannerAds]);
-  const homeAdKey = useMemo(() => homeAds?.map((a: any) => a.id).join(',') ?? '', [homeAds]);
-  const featuredAdKey = useMemo(() => featuredAds?.map((a: any) => a.id).join(',') ?? '', [featuredAds]);
-
-  // Build sections array for FlatList.
-  // All sections are always included — each section's renderItem handles its
-  // own loading/empty state (progressive rendering, Instagram/TikTok pattern).
-  // This prevents layout jumps when data arrives asynchronously.
   const sections: DashboardSection[] = useMemo(() => {
     const sectionsList: DashboardSection[] = [
       { id: "hero-reward", type: "hero-reward" },
@@ -389,59 +412,40 @@ export default function HomePage(): React.ReactElement {
       { id: "wallet-stats", type: "wallet-stats" },
     ];
 
-    // Smart Banner Ad - Non-intrusive placement after stats (Industry Standard)
-    if (bannerAds && bannerAds.length > 0) {
-      sectionsList.push({ id: "ad-banner", type: "ad-banner", data: bannerAds[0] });
+    if (firstBannerAd) {
+      sectionsList.push({ id: "ad-banner", type: "ad-banner", data: firstBannerAd });
     }
 
-    // Trending videos — always present; renderItem shows inline skeleton while loading
     sectionsList.push({ id: "trending-videos", type: "trending-videos" });
-
-    // Earning opportunities — always present; renderItem shows inline skeleton
     sectionsList.push({ id: "earning-opportunities", type: "earning-opportunities" });
 
-    // In-Feed Native Ad - Blends with content between sections (Industry Standard)
-    if (homeAds && homeAds.length > 0) {
-      sectionsList.push({ id: "ad-native", type: "ad-native", data: homeAds[0] });
+    if (firstHomeAd) {
+      sectionsList.push({ id: "ad-native", type: "ad-native", data: firstHomeAd });
     }
 
-    // Running surveys — always present
     sectionsList.push({ id: "running-surveys", type: "running-surveys" });
 
-    // Featured Ad - Premium placement for high-value ads (Industry Standard)
-    if (featuredAds && featuredAds.length > 0) {
-      sectionsList.push({ id: "ad-featured", type: "ad-featured", data: featuredAds[0] });
+    if (firstFeaturedAd) {
+      sectionsList.push({ id: "ad-featured", type: "ad-featured", data: firstFeaturedAd });
     }
 
-    // Upcoming surveys — always present
     sectionsList.push({ id: "upcoming-surveys", type: "upcoming-surveys" });
 
-    // Compact In-Feed Ad - Minimal footprint before statistics (Industry Standard)
-    if (bannerAds && bannerAds.length > 1) {
-      sectionsList.push({ id: "ad-in-feed", type: "ad-in-feed", data: bannerAds[1] });
+    if (secondBannerAd) {
+      sectionsList.push({ id: "ad-in-feed", type: "ad-in-feed", data: secondBannerAd });
     }
 
-    // Statistics
     sectionsList.push({ id: "statistics", type: "statistics" });
 
-    // Between Content Ad - Natural content boundary placement
-    if (homeAds && homeAds.length > 1) {
-      sectionsList.push({ id: "ad-between-content", type: "ad-between-content", data: homeAds[1] });
+    if (secondHomeAd) {
+      sectionsList.push({ id: "ad-between-content", type: "ad-between-content", data: secondHomeAd });
     }
 
-    // Explore section
     sectionsList.push({ id: "explore", type: "explore" });
-
-    // Footer spacer
     sectionsList.push({ id: "footer-spacer", type: "footer-spacer" });
 
     return sectionsList;
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- ad identity keys replace unstable array refs
-  }, [
-    bannerAdKey,
-    homeAdKey,
-    featuredAdKey,
-  ]);
+  }, [firstBannerAd, secondBannerAd, firstHomeAd, secondHomeAd, firstFeaturedAd]);
 
   // Scroll handler — toggles the scroll-to-top FAB once the user passes the fold.
   // Runs on the UI thread; only crosses to JS when the visibility actually changes.
@@ -458,35 +462,33 @@ export default function HomePage(): React.ReactElement {
   // Smoothly return to the top of the dashboard (scroll-to-top FAB).
   const handleScrollToTop = useCallback(() => {
     triggerHaptic('light');
-    flatListRef.current?.scrollToOffset({ offset: 0, animated: true });
+    flatListRef.current?.scrollToOffset({ offset: 0, animated: !reduceMotion });
     AccessibilityInfo.announceForAccessibility('Scrolled to top');
-  }, []);
+  }, [reduceMotion]);
 
   // Refresh handler
   const onRefresh = useCallback(async (): Promise<void> => {
     setRefreshing(true);
     triggerHaptic('light');
-    
-    await Promise.all([
-      refetch(),
-      refetchVideos(),
-      refetchQuestions(),
-      refetchRunningSurveys(),
-      refetchUpcomingSurveys(),
-      refetchDailyReward(),
-      refetchStats(),
-      refetchAds(),
-      refetchLeaderboard(),
-      refetchUnreadCount(),
-    ]);
-
-    setRefreshing(false);
-
-    // Announce refresh completion for screen readers
-    AccessibilityInfo.announceForAccessibility("Dashboard refreshed");
+    try {
+      await Promise.allSettled([
+        refetch(),
+        refetchVideos(),
+        refetchQuestions(),
+        refetchRunningSurveys(),
+        refetchUpcomingSurveys(),
+        refetchDailyReward(),
+        refetchAds(),
+        refetchLeaderboard(),
+        refetchUnreadCount(),
+      ]);
+      AccessibilityInfo.announceForAccessibility("Dashboard refreshed");
+    } finally {
+      setRefreshing(false);
+    }
   }, [
     refetch, refetchVideos, refetchQuestions, refetchRunningSurveys,
-    refetchUpcomingSurveys, refetchDailyReward, refetchStats,
+    refetchUpcomingSurveys, refetchDailyReward,
     refetchAds, refetchLeaderboard, refetchUnreadCount,
   ]);
 
@@ -539,6 +541,29 @@ export default function HomePage(): React.ReactElement {
     router.push("/(tabs)/surveys-new");
   }, []);
 
+  const goToWithdraw = useCallback(() => {
+    triggerHaptic('light');
+    router.push("/(tabs)/withdraw");
+  }, []);
+  const goToTransactions = useCallback(() => {
+    triggerHaptic('light');
+    router.push("/(tabs)/transactions");
+  }, []);
+  const goToNotifications = useCallback(() => router.push("/notifications" as Href), []);
+  const goToInstantRewards = useCallback(() => router.push("/instant-reward-questions"), []);
+  const openSearchOverlay = useCallback(() => setSearchOverlayVisible(true), []);
+  const closeSearchOverlay = useCallback(() => setSearchOverlayVisible(false), []);
+  const handleStreakPress = useCallback(() => {
+    triggerHaptic('light');
+    const streak = effectiveDailyReward?.currentStreak ?? dailyReward?.currentStreak ?? 0;
+    showToast({
+      message: streak > 0
+        ? `${streak}-day streak! Claim daily rewards to grow your bonus.`
+        : 'Claim your daily reward to start a streak!',
+      type: 'info',
+    });
+  }, [effectiveDailyReward?.currentStreak, dailyReward?.currentStreak, showToast]);
+
   const handleSearch = useCallback((query: string) => {
     setSearchOverlayVisible(false);
     if (!query.trim()) return;
@@ -548,32 +573,47 @@ export default function HomePage(): React.ReactElement {
     router.push(`/(tabs)/videos-new?search=${encodeURIComponent(query.trim())}` as Href);
   }, [submitSearch]);
 
-  // Ad handlers
-  const handleAdClick = useCallback((ad: any) => {
+  const recordAdClickMutate = recordAdClick.mutate;
+  const recordAdImpressionMutate = recordAdImpression.mutate;
+
+  const handleAdClick = useCallback((ad: { id: string }) => {
     triggerHaptic('light');
-    recordAdClick.mutate({
+    recordAdClickMutate({
       adId: ad.id,
       placement: "home",
       deviceInfo: { platform: Platform.OS, version: Platform.Version.toString() },
     });
-  }, [recordAdClick]);
+  }, [recordAdClickMutate]);
 
-  // Ad impression tracking — use viewability-duration based recording.
-  // FlatList only renders visible items, so we record on mount (render)
-  // with a minimum 500ms debounce to avoid premature impressions from fast scrolling.
-  const handleAdImpression = useCallback((ad: any) => {
-    // Defer impression recording to ensure the ad was actually visible
+  const impressedAdIdsRef = useRef<Set<string>>(new Set());
+  const impressionTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    const timers = impressionTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  const handleAdImpression = useCallback((ad: { id?: string } | undefined) => {
+    const adId = ad?.id;
+    if (!adId || impressedAdIdsRef.current.has(adId) || impressionTimersRef.current.has(adId)) {
+      return;
+    }
     const timer = setTimeout(() => {
-      recordAdImpression.mutate({
-        adId: ad.id,
+      impressionTimersRef.current.delete(adId);
+      impressedAdIdsRef.current.add(adId);
+      recordAdImpressionMutate({
+        adId,
         placement: "home",
         duration: 500,
         wasVisible: true,
         viewportPercentage: 100,
       });
     }, 500);
-    return () => clearTimeout(timer);
-  }, [recordAdImpression]);
+    impressionTimersRef.current.set(adId, timer);
+  }, [recordAdImpressionMutate]);
 
   // Explore modal handlers
   const handleExplorePress = useCallback((itemId: string) => {
@@ -591,33 +631,28 @@ export default function HomePage(): React.ReactElement {
     router.push('/leaderboard' as Href);
   }, []);
 
-  // Transform data for earning opportunities
   const earningOpportunities: EarningOpportunity[] = useMemo(() => {
     const opportunities: EarningOpportunity[] = [];
 
-    // Add videos as opportunities
-    // Video type: thumbnail (not thumbnailUrl), no reward/isPopular fields
     if (trendingVideos) {
-      trendingVideos.slice(0, 3).forEach((video: any) => {
+      trendingVideos.slice(0, 3).forEach((video: Video) => {
         opportunities.push({
           id: `video-${video.id}`,
           type: "video",
           title: video.title || "Watch & Earn",
-          description: video.description,
+          description: video.description ?? undefined,
           reward: 10,
           rewardType: "points",
-          thumbnailUrl: video.thumbnail,
-          duration: video.duration,
+          thumbnailUrl: video.thumbnail ?? undefined,
+          duration: video.duration != null ? String(video.duration) : undefined,
           participants: video.views,
-          isHot: video.views > 100,
+          isHot: (video.views ?? 0) > 100,
         });
       });
     }
 
-    // Add questions as opportunities
-    // Question type: text (not title/content), rewardAmount (not reward), totalAnswers (not answersCount)
     if (recentQuestions) {
-      recentQuestions.slice(0, 3).forEach((question: any) => {
+      recentQuestions.slice(0, 3).forEach((question: Question) => {
         opportunities.push({
           id: `question-${question.id}`,
           type: "question",
@@ -746,6 +781,7 @@ export default function HomePage(): React.ReactElement {
                 todayReward={effectiveDailyReward.todayReward}
                 streakBonus={effectiveDailyReward.streakBonus}
                 onClaim={handleClaimDailyReward}
+                onStreakInfoPress={handleStreakPress}
                 isLoading={claimDailyReward.isPending}
               />
             </View>
@@ -780,7 +816,7 @@ export default function HomePage(): React.ReactElement {
           return (
             <View style={styles.sectionContainer}>
               {/* Wallet Card */}
-              <Animated.View entering={FadeInDown.delay(200).duration(400)}>
+              <Animated.View entering={reduceMotion ? undefined : FadeInDown.delay(200).duration(400)}>
                 <LinearGradient
                   colors={[colors.primary, withAlpha(colors.primary, 0.8)]}
                   start={{ x: 0, y: 0 }}
@@ -817,10 +853,7 @@ export default function HomePage(): React.ReactElement {
                   <View style={styles.walletActions}>
                     <Pressable
                       style={styles.walletButton}
-                      onPress={() => {
-                        triggerHaptic('light');
-                        router.push("/(tabs)/withdraw");
-                      }}
+                      onPress={goToWithdraw}
                       accessibilityRole="button"
                       accessibilityLabel="Withdraw funds"
                       accessibilityHint="Tap to withdraw money from your wallet"
@@ -829,10 +862,7 @@ export default function HomePage(): React.ReactElement {
                     </Pressable>
                     <Pressable
                       style={[styles.walletButton, styles.walletButtonSecondary]}
-                      onPress={() => {
-                        triggerHaptic('light');
-                        router.push("/(tabs)/transactions");
-                      }}
+                      onPress={goToTransactions}
                       accessibilityRole="button"
                       accessibilityLabel="View transaction history"
                       accessibilityHint="Tap to see your transaction history"
@@ -854,14 +884,14 @@ export default function HomePage(): React.ReactElement {
                   value={`UGX ${dashboardStats?.totalEarnings?.toLocaleString() || "0"}`}
                   subtitle={`+UGX ${dashboardStats?.weeklyEarnings?.toLocaleString() || "0"} this week`}
                   subtitleColor={colors.success}
-                  onPress={() => router.push("/(tabs)/transactions")}
+                  onPress={goToTransactions}
                 />
                 <StatCard
                   icon={<Gift size={18} color={colors.warning} strokeWidth={1.5} />}
                   title="Rewards Earned"
                   value={dashboardStats?.rewardsProgress || 0}
                   subtitle={`Goal: ${(dashboardStats?.rewardsGoal || 2000).toLocaleString()}`}
-                  onPress={() => router.push("/(tabs)/transactions")}
+                  onPress={goToTransactions}
                 />
               </View>
             </View>
@@ -886,15 +916,31 @@ export default function HomePage(): React.ReactElement {
               <Section
                 title="Trending Videos"
                 icon="play-circle"
-                seeAllAction={() => router.push("/(tabs)/videos-new")}
+                seeAllAction={handleWatchVideo}
               >
                 {videosError ? (
                   <View style={[styles.emptyState, { backgroundColor: colors.elevated }]}>
                     <MaterialCommunityIcons name="alert-circle-outline" size={28} color={colors.error} />
                     <Text style={[styles.emptyStateText, { color: colors.textMuted }]}>
-                      Failed to load videos. Pull to refresh.
+                      Failed to load videos.
                     </Text>
+                    <Pressable
+                      onPress={() => refetchVideos()}
+                      disabled={videosFetching}
+                      style={[
+                        styles.sectionRetryButton,
+                        { backgroundColor: withAlpha(colors.primary, 0.12) },
+                        videosFetching && { opacity: 0.6 },
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Retry loading trending videos"
+                      accessibilityState={{ disabled: videosFetching, busy: videosFetching }}
+                    >
+                      <Text style={[styles.sectionRetryText, { color: colors.primary }]}>Retry</Text>
+                    </Pressable>
                   </View>
+                ) : videosLoading ? (
+                  <VideoListSkeleton />
                 ) : (
                 <FlatList
                   horizontal
@@ -903,13 +949,13 @@ export default function HomePage(): React.ReactElement {
                   renderItem={({ item: video }) => (
                     <MemoizedVideoItem
                       video={video}
-                      onPress={() => router.push("/(tabs)/videos-new")}
+                      onPress={handleWatchVideo}
                     />
                   )}
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.horizontalList}
                   ItemSeparatorComponent={HorizontalSeparator}
-                  removeClippedSubviews
+                  removeClippedSubviews={Platform.OS === "ios"}
                   maxToRenderPerBatch={4}
                   windowSize={5}
                   initialNumToRender={3}
@@ -924,14 +970,28 @@ export default function HomePage(): React.ReactElement {
               <Section
                 title="For You"
                 icon="star"
-                seeAllAction={() => router.push("/instant-reward-questions")}
+                seeAllAction={goToInstantRewards}
               >
                 {questionsError ? (
                   <View style={[styles.emptyState, { backgroundColor: colors.elevated }]}>
                     <MaterialCommunityIcons name="alert-circle-outline" size={28} color={colors.error} />
                     <Text style={[styles.emptyStateText, { color: colors.textMuted }]}>
-                      Failed to load opportunities. Pull to refresh.
+                      Failed to load opportunities.
                     </Text>
+                    <Pressable
+                      onPress={() => refetchQuestions()}
+                      disabled={questionsFetching}
+                      style={[
+                        styles.sectionRetryButton,
+                        { backgroundColor: withAlpha(colors.primary, 0.12) },
+                        questionsFetching && { opacity: 0.6 },
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Retry loading earning opportunities"
+                      accessibilityState={{ disabled: questionsFetching, busy: questionsFetching }}
+                    >
+                      <Text style={[styles.sectionRetryText, { color: colors.primary }]}>Retry</Text>
+                    </Pressable>
                   </View>
                 ) : (<>
                 {earningOpportunities.length > 0 && (
@@ -1017,7 +1077,7 @@ export default function HomePage(): React.ReactElement {
               <Section
                 title="Live Surveys"
                 icon="clipboard-text"
-                seeAllAction={() => router.push("/(tabs)/surveys-new")}
+                seeAllAction={handleTakeSurvey}
               >
                 <View style={styles.surveyStatusHeader}>
                   <View style={[styles.statusDot, { backgroundColor: colors.success }]} />
@@ -1029,7 +1089,28 @@ export default function HomePage(): React.ReactElement {
                     Active now
                   </Text>
                 </View>
-                {runningSurveys && runningSurveys.length > 0 ? (
+                {runningSurveysError ? (
+                  <View style={[styles.emptyState, { backgroundColor: colors.elevated }]}>
+                    <MaterialCommunityIcons name="alert-circle-outline" size={28} color={colors.error} />
+                    <Text style={[styles.emptyStateText, { color: colors.textMuted }]}>
+                      Failed to load live surveys.
+                    </Text>
+                    <Pressable
+                      onPress={() => refetchRunningSurveys()}
+                      disabled={runningSurveysFetching}
+                      style={[
+                        styles.sectionRetryButton,
+                        { backgroundColor: withAlpha(colors.primary, 0.12) },
+                        runningSurveysFetching && { opacity: 0.6 },
+                      ]}
+                      accessibilityRole="button"
+                      accessibilityLabel="Retry loading live surveys"
+                      accessibilityState={{ disabled: runningSurveysFetching, busy: runningSurveysFetching }}
+                    >
+                      <Text style={[styles.sectionRetryText, { color: colors.primary }]}>Retry</Text>
+                    </Pressable>
+                  </View>
+                ) : runningSurveys && runningSurveys.length > 0 ? (
                   <FlatList
                     horizontal
                     data={runningSurveys.slice(0, 4)}
@@ -1043,7 +1124,7 @@ export default function HomePage(): React.ReactElement {
                     showsHorizontalScrollIndicator={false}
                     contentContainerStyle={styles.horizontalList}
                     ItemSeparatorComponent={HorizontalSeparator}
-                    removeClippedSubviews
+                    removeClippedSubviews={Platform.OS === "ios"}
                     maxToRenderPerBatch={3}
                     windowSize={5}
                     initialNumToRender={2}
@@ -1077,7 +1158,7 @@ export default function HomePage(): React.ReactElement {
               <Section
                 title="Coming Soon"
                 icon="clipboard-clock"
-                seeAllAction={() => router.push("/(tabs)/surveys-new")}
+                seeAllAction={handleTakeSurvey}
               >
                 <View style={styles.surveyStatusHeader}>
                   <Clock size={12} color={colors.warning} />
@@ -1103,7 +1184,7 @@ export default function HomePage(): React.ReactElement {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.horizontalList}
                   ItemSeparatorComponent={HorizontalSeparator}
-                  removeClippedSubviews
+                  removeClippedSubviews={Platform.OS === "ios"}
                   maxToRenderPerBatch={3}
                   windowSize={5}
                   initialNumToRender={2}
@@ -1233,6 +1314,10 @@ export default function HomePage(): React.ReactElement {
       handleAnswerQuestion,
       handleWatchVideo,
       handleTakeSurvey,
+      handleStreakPress,
+      goToWithdraw,
+      goToTransactions,
+      goToInstantRewards,
       handleAdClick,
       handleAdImpression,
       handleExplorePress,
@@ -1240,9 +1325,18 @@ export default function HomePage(): React.ReactElement {
       handleOpportunityPress,
       leaderboard,
       leaderboardLoading,
+      videosLoading,
+      videosFetching,
       videosError,
+      refetchVideos,
+      questionsFetching,
       questionsError,
+      refetchQuestions,
+      runningSurveysFetching,
+      runningSurveysError,
+      refetchRunningSurveys,
       upcomingSurveysLoading,
+      reduceMotion,
       layout.isSmallPhone,
       layout.isTablet,
       insets.bottom,
@@ -1272,7 +1366,7 @@ export default function HomePage(): React.ReactElement {
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* Sticky Header — fixed above FlatList for consistent navigation (matches Questions screen) */}
       <Animated.View
-        entering={FadeIn.duration(300)}
+        entering={reduceMotion ? undefined : FadeIn.duration(300)}
         style={[
           styles.stickyHeader,
           {
@@ -1285,18 +1379,17 @@ export default function HomePage(): React.ReactElement {
         <PersonalizedHeader
           userName={user?.firstName || "User"}
           walletBalance={user?.walletBalance || 0}
-          currentStreak={dailyReward?.currentStreak || 0}
+          currentStreak={effectiveDailyReward?.currentStreak || 0}
           streakGoal={30}
           unreadNotifications={unreadCount || 0}
-          onNotificationPress={() => router.push("/notifications" as Href)}
-          onSearchPress={() => setSearchOverlayVisible(true)}
-          onWalletPress={() => router.push("/(tabs)/withdraw")}
-          onStreakPress={() => {
-            triggerHaptic('light');
-          }}
+          onNotificationPress={goToNotifications}
+          onSearchPress={openSearchOverlay}
+          onWalletPress={goToWithdraw}
+          onStreakPress={handleStreakPress}
         />
       </Animated.View>
 
+      <ErrorBoundary screenName="Home Dashboard">
       <AnimatedFlatList
         ref={flatListRef}
         data={sections}
@@ -1323,7 +1416,7 @@ export default function HomePage(): React.ReactElement {
           />
         }
         showsVerticalScrollIndicator={false}
-        removeClippedSubviews={Platform.OS === "android"}
+        removeClippedSubviews={Platform.OS === "ios"}
         maxToRenderPerBatch={5}
         updateCellsBatchingPeriod={150}
         windowSize={5}
@@ -1336,6 +1429,7 @@ export default function HomePage(): React.ReactElement {
         accessibilityLabel="Dashboard"
         accessibilityRole="list"
       />
+      </ErrorBoundary>
 
       {/* Explore Modals */}
       {activeExploreItem && (
@@ -1355,7 +1449,7 @@ export default function HomePage(): React.ReactElement {
       {/* Search Overlay */}
       <SearchOverlay
         visible={searchOverlayVisible}
-        onClose={() => setSearchOverlayVisible(false)}
+        onClose={closeSearchOverlay}
         query={searchQuery}
         onChangeQuery={setSearchQuery}
         onSubmit={handleSearch}
@@ -1370,9 +1464,12 @@ export default function HomePage(): React.ReactElement {
       {/* Scroll-to-top FAB — appears once the user scrolls past the fold */}
       {showScrollTop && (
         <Animated.View
-          entering={FadeIn.duration(200)}
-          exiting={FadeOut.duration(200)}
-          style={[styles.scrollTopButton, { bottom: insets.bottom + SPACING.lg }]}
+          entering={reduceMotion ? undefined : FadeIn.duration(200)}
+          exiting={reduceMotion ? undefined : FadeOut.duration(200)}
+          style={[
+            styles.scrollTopButton,
+            { bottom: layout.isTablet ? insets.bottom + SPACING.lg : SPACING.md + 4 },
+          ]}
         >
           <Pressable
             onPress={handleScrollToTop}
@@ -1559,6 +1656,18 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
     textAlign: "center",
+  },
+  sectionRetryButton: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingHorizontal: SPACING.lg,
+    borderRadius: RADIUS.md,
+    justifyContent: "center",
+    alignItems: "center",
+    marginTop: SPACING.xs,
+  },
+  sectionRetryText: {
+    fontFamily: TYPOGRAPHY.fontFamily.bold,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
 
   // Statistics

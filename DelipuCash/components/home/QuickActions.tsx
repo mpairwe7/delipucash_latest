@@ -48,6 +48,7 @@ import {
   withAlpha,
 } from '@/utils/theme';
 import { triggerHaptic } from '@/utils/quiz-utils';
+import { useReducedMotion } from '@/utils/accessibility';
 import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 
 export interface QuickAction {
@@ -91,10 +92,12 @@ const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const MemoizedQuickActionButton = memo(function QuickActionButton({
   action,
   index,
+  reduceMotion,
   testID,
 }: {
   action: QuickAction;
   index: number;
+  reduceMotion: boolean;
   testID?: string;
 }): React.ReactElement {
   const { colors } = useTheme();
@@ -103,12 +106,14 @@ const MemoizedQuickActionButton = memo(function QuickActionButton({
   const scale = useSharedValue(1);
 
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.92, { damping: 15, stiffness: 300 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.92, { damping: 15, stiffness: 300 });
+    }
+  }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, { damping: 15, stiffness: 300 });
-  }, [scale]);
+    scale.value = reduceMotion ? 1 : withSpring(1, { damping: 15, stiffness: 300 });
+  }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {
     triggerHaptic('medium');
@@ -121,7 +126,7 @@ const MemoizedQuickActionButton = memo(function QuickActionButton({
 
   return (
     <Animated.View
-      entering={FadeInDown.delay(100 + index * 50).duration(400).springify()}
+      entering={reduceMotion ? undefined : FadeInDown.delay(100 + index * 50).duration(400).springify()}
       style={[styles.actionWrapper, { maxWidth: actionSize + 24 }]}
     >
       <AnimatedPressable
@@ -151,7 +156,7 @@ const MemoizedQuickActionButton = memo(function QuickActionButton({
           {/* Badge */}
           {action.badge !== undefined && action.badge !== 0 && (
             <Animated.View
-              entering={ZoomIn.delay(300 + index * 50)}
+              entering={reduceMotion ? undefined : ZoomIn.delay(300 + index * 50)}
               style={[styles.badge, { backgroundColor: colors.error }]}
             >
               <Text
@@ -168,7 +173,7 @@ const MemoizedQuickActionButton = memo(function QuickActionButton({
           {/* Sparkle indicator for highlighted */}
           {action.isHighlighted && (
             <Animated.View
-              entering={ZoomIn.delay(200)}
+              entering={reduceMotion ? undefined : ZoomIn.delay(200)}
               style={styles.sparkle}
             >
               <Sparkles size={14} color="#FFD700" fill="#FFD700" />
@@ -221,6 +226,7 @@ export function QuickActions({
   testID = 'quick-actions',
 }: QuickActionsProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const { isSmallPhone } = useResponsiveLayout();
   const iconSize = isSmallPhone ? 24 : 28;
   const rewardState = dailyRewardStatus ?? (dailyRewardAvailable ? 'available' : 'claimed');
@@ -318,7 +324,7 @@ export function QuickActions({
       accessibilityLabel="Quick actions"
     >
       <Animated.View
-        entering={FadeInDown.delay(50).duration(300)}
+        entering={reduceMotion ? undefined : FadeInDown.delay(50).duration(300)}
         style={styles.header}
       >
         <Text
@@ -337,6 +343,7 @@ export function QuickActions({
             key={action.id}
             action={action}
             index={index}
+            reduceMotion={reduceMotion}
             testID={testID}
           />
         ))}

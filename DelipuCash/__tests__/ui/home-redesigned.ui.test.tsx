@@ -38,7 +38,7 @@ jest.mock('@/services/hooks', () => ({
   useClaimDailyReward: jest.fn(() => ({ mutateAsync: jest.fn(), isPending: false })),
 }));
 jest.mock('@/services/notificationHooks', () => ({
-  __esModule: true,
+  ...jest.requireActual('@/services/notificationHooks'),
   useUnreadNotificationCount: jest.fn(),
 }));
 jest.mock('@/services/useShouldShowAds', () => ({

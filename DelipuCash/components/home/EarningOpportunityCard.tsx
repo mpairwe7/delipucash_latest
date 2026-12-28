@@ -13,8 +13,8 @@ import {
   Text,
   Pressable,
   StyleSheet,
-  Image,
 } from 'react-native';
+import { Image } from 'expo-image';
 import {
   Play,
   ClipboardList,
@@ -43,6 +43,7 @@ import {
   withAlpha,
 } from '@/utils/theme';
 import { triggerHaptic } from '@/utils/quiz-utils';
+import { useReducedMotion } from '@/utils/accessibility';
 
 export type OpportunityType = 'video' | 'survey' | 'question' | 'instant-reward';
 
@@ -119,6 +120,7 @@ export function EarningOpportunityCard({
   testID,
 }: EarningOpportunityCardProps): React.ReactElement {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const scale = useSharedValue(1);
 
   const typeConfig = useMemo(
@@ -127,12 +129,14 @@ export function EarningOpportunityCard({
   );
 
   const handlePressIn = useCallback(() => {
-    scale.value = withSpring(0.97, { damping: 15, stiffness: 300 });
-  }, [scale]);
+    if (!reduceMotion) {
+      scale.value = withSpring(0.97, { damping: 15, stiffness: 300 });
+    }
+  }, [scale, reduceMotion]);
 
   const handlePressOut = useCallback(() => {
-    scale.value = withSpring(1, { damping: 15, stiffness: 300 });
-  }, [scale]);
+    scale.value = reduceMotion ? 1 : withSpring(1, { damping: 15, stiffness: 300 });
+  }, [scale, reduceMotion]);
 
   const handlePress = useCallback(() => {
     triggerHaptic('light');
@@ -148,7 +152,7 @@ export function EarningOpportunityCard({
 
   return (
     <Animated.View
-      entering={FadeInRight.delay(index * 50).duration(300)}
+      entering={reduceMotion ? undefined : FadeInRight.delay(index * 50).duration(300)}
     >
       <AnimatedPressable
         onPress={handlePress}
@@ -172,7 +176,9 @@ export function EarningOpportunityCard({
             <Image
               source={{ uri: opportunity.thumbnailUrl }}
               style={styles.thumbnailImage}
-              resizeMode="cover"
+              contentFit="cover"
+              cachePolicy="memory-disk"
+              transition={200}
             />
           ) : (
             <LinearGradient
@@ -309,7 +315,7 @@ export function EarningOpportunityCard({
 }
 
 /**
- * Horizontal list of earning opportunities
+ * Vertical list of earning opportunities
  */
 export interface EarningOpportunitiesListProps {
   opportunities: EarningOpportunity[];

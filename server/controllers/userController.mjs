@@ -300,7 +300,10 @@ export const getReferralStats = async (req, res) => {
   const [referralCount, totalBonus] = await Promise.all([
     prisma.appUser.count({ where: { referredBy: userId } }),
     prisma.reward.aggregate({
-      where: { userEmail: user.email, description: 'referral_bonus' },
+      where: {
+        userEmail: user.email,
+        description: { in: ['referral_bonus', 'referral_qualified'] },
+      },
       _sum: { points: true },
     }),
   ]);

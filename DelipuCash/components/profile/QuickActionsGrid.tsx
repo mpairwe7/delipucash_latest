@@ -47,6 +47,8 @@ import Animated, {
   interpolate,
 } from 'react-native-reanimated';
 import * as Haptics from '@/utils/haptics';
+import { useReducedMotion } from '@/utils/accessibility';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   useTheme,
   SPACING,
@@ -102,8 +104,8 @@ export interface QuickActionsGridProps {
   onSubscriptionRequired?: () => void;
   /** Container style */
   style?: ViewStyle;
-  /** Number of columns (always 2) */
-  columns?: 2;
+  /** Number of columns (defaults to 3 on tablet, 2 on phone) */
+  columns?: number;
   /** Test ID prefix */
   testID?: string;
 }
@@ -176,6 +178,7 @@ interface QuickActionCardProps {
   onSubscriptionRequired?: () => void;
   cardWidth: number;
   dims: CardDimensions;
+  reduceMotion: boolean;
 }
 
 const SPRING_CONFIG = {
@@ -192,6 +195,7 @@ function QuickActionCard({
   onSubscriptionRequired,
   cardWidth,
   dims,
+  reduceMotion,
 }: QuickActionCardProps): React.ReactElement | null {
   const { colors } = useTheme();
   const scale = useSharedValue(1);
@@ -210,15 +214,20 @@ function QuickActionCard({
   });
 
   const handlePressIn = useCallback(() => {
-    if (item.disabled) return;
+    if (item.disabled || reduceMotion) return;
     scale.value = withSpring(0.95, SPRING_CONFIG);
     pressed.value = withSpring(1, SPRING_CONFIG);
-  }, [item.disabled, scale, pressed]);
+  }, [item.disabled, reduceMotion, scale, pressed]);
 
   const handlePressOut = useCallback(() => {
+    if (reduceMotion) {
+      scale.value = 1;
+      pressed.value = 0;
+      return;
+    }
     scale.value = withSpring(1, SPRING_CONFIG);
     pressed.value = withSpring(0, SPRING_CONFIG);
-  }, [scale, pressed]);
+  }, [reduceMotion, scale, pressed]);
 
   const handlePress = useCallback(() => {
     if (item.disabled) return;
@@ -249,7 +258,7 @@ function QuickActionCard({
 
   return (
     <Animated.View
-      entering={FadeInDown.delay(animationDelay).duration(400).springify().reduceMotion(ReduceMotion.System)}
+      entering={reduceMotion ? undefined : FadeInDown.delay(animationDelay).duration(400).springify().reduceMotion(ReduceMotion.System)}
       style={[styles.cardWrapper, { width: cardWidth }]}
     >
       <AnimatedPressable
@@ -367,12 +376,12 @@ export function QuickActionsGrid({
   hasSubscription = false,
   onSubscriptionRequired,
   style,
-  columns = 2,
+  columns,
   testID,
 }: QuickActionsGridProps): React.ReactElement {
-  // Measure actual container width via onLayout — this accounts for ALL
-  // parent padding (FlatList paddingHorizontal, sectionContainer margins, etc.)
-  // instead of guessing from screen width with phantom GRID_PADDING offsets.
+  const reduceMotion = useReducedMotion();
+  const { isTablet } = useResponsiveLayout();
+  const resolvedColumns = columns ?? (isTablet ? 3 : 2);
   const [containerWidth, setContainerWidth] = useState(0);
 
   const handleLayout = useCallback((e: LayoutChangeEvent) => {
@@ -381,12 +390,12 @@ export function QuickActionsGrid({
     setContainerWidth((prev) => (Math.abs(prev - w) > 1 ? w : prev));
   }, []);
 
-  // Card width from measured container — always a clean 2-column fit
+  // Card width from measured container — clean multi-column fit
   const cardWidth = useMemo(() => {
     if (containerWidth === 0) return 0; // Not measured yet
-    const totalGaps = GRID_GAP * (columns - 1);
-    return Math.floor((containerWidth - totalGaps) / columns);
-  }, [containerWidth, columns]);
+    const totalGaps = GRID_GAP * (resolvedColumns - 1);
+    return Math.floor((containerWidth - totalGaps) / resolvedColumns);
+  }, [containerWidth, resolvedColumns]);
 
   // Responsive dimensions derived from actual card width
   const dims = useMemo(() => getCardDimensions(cardWidth), [cardWidth]);
@@ -415,6 +424,7 @@ export function QuickActionsGrid({
               onSubscriptionRequired={onSubscriptionRequired}
               cardWidth={cardWidth}
               dims={dims}
+              reduceMotion={reduceMotion}
             />
           ))}
         </View>

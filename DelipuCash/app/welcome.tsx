@@ -14,22 +14,28 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AccessibilityActionEvent,
   AccessibilityInfo,
   FlatList,
+  InteractionManager,
   ListRenderItem,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
   ViewToken,
   useWindowDimensions,
 } from "react-native";
-import { router } from "expo-router";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { router, useFocusEffect } from "expo-router";
 import { useStatusBar } from '@/hooks/useStatusBar';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
+  cancelAnimation,
   FadeIn,
   FadeInDown,
   FadeInUp,
@@ -50,6 +56,8 @@ import {
 } from "lucide-react-native";
 import { useQueryClient } from "@tanstack/react-query";
 
+import apis from "@/services/api";
+import { queryKeys, type DailyRewardData } from "@/services/hooks";
 import { useAuth } from "@/utils/auth";
 import { useReducedMotion } from "@/utils/accessibility";
 import { triggerHaptic } from "@/utils/quiz-utils";
@@ -126,6 +134,7 @@ const WelcomeHeader = React.memo(function WelcomeHeader({
 
   useEffect(() => {
     if (reduceMotion) {
+      cancelAnimation(iconScale);
       iconScale.value = 1;
       return;
     }
@@ -133,6 +142,9 @@ const WelcomeHeader = React.memo(function WelcomeHeader({
       200,
       withSpring(1, { damping: 12, stiffness: 140 })
     );
+    return () => {
+      cancelAnimation(iconScale);
+    };
   }, [iconScale, reduceMotion]);
 
   const iconStyle = useAnimatedStyle(() => ({
@@ -251,21 +263,41 @@ const PageIndicator = React.memo(function PageIndicator({
   totalSteps,
   activeIndex,
   colors,
+  onSelectStep,
 }: {
   totalSteps: number;
   activeIndex: number;
   colors: ReturnType<typeof useTheme>["colors"];
+  onSelectStep: (index: number) => void;
 }) {
+  const handleAccessibilityAction = useCallback(
+    (event: AccessibilityActionEvent) => {
+      if (event.nativeEvent.actionName === "increment" && activeIndex < totalSteps - 1) {
+        onSelectStep(activeIndex + 1);
+      } else if (event.nativeEvent.actionName === "decrement" && activeIndex > 0) {
+        onSelectStep(activeIndex - 1);
+      }
+    },
+    [activeIndex, totalSteps, onSelectStep]
+  );
+
   return (
     <View
       style={styles.pageIndicator}
       accessible
       accessibilityLabel={`Step ${activeIndex + 1} of ${totalSteps}`}
       accessibilityRole="adjustable"
+      accessibilityActions={[{ name: "increment" }, { name: "decrement" }]}
+      onAccessibilityAction={handleAccessibilityAction}
     >
       {Array.from({ length: totalSteps }, (_, i) => (
-        <View
+        <Pressable
           key={i}
+          onPress={() => onSelectStep(i)}
+          hitSlop={{ top: 16, bottom: 16, left: 6, right: 6 }}
+          accessibilityRole="button"
+          accessibilityLabel={`Go to step ${i + 1} of ${totalSteps}`}
+          accessibilityState={{ selected: i === activeIndex }}
           style={[
             styles.dot,
             i === activeIndex
@@ -283,33 +315,48 @@ const NotificationCTA = React.memo(function NotificationCTA({
   onEnable,
   colors,
   reduceMotion,
+  isEnabling,
 }: {
   onEnable: () => void;
   colors: ReturnType<typeof useTheme>["colors"];
   reduceMotion: boolean;
+  isEnabling: boolean;
 }) {
   return (
     <Animated.View
       entering={reduceMotion ? undefined : FadeIn.delay(800).duration(400)}
       style={styles.notificationCTA}
-      accessible
-      accessibilityLabel="Enable push notifications to never miss a reward"
-      accessibilityRole="none"
     >
       <View style={styles.notificationIconWrap}>
         <Bell size={16} color={colors.primary} strokeWidth={2} />
       </View>
-      <Text style={styles.notificationText}>
+      <Text
+        style={styles.notificationText}
+        allowFontScaling
+        maxFontSizeMultiplier={1.2}
+      >
         Get notified when you earn rewards
       </Text>
       <Pressable
         onPress={onEnable}
-        style={[styles.enableButton, { backgroundColor: withAlpha(colors.primary, 0.15) }]}
+        disabled={isEnabling}
+        style={[
+          styles.enableButton,
+          { backgroundColor: withAlpha(colors.primary, 0.15) },
+          isEnabling && { opacity: 0.6 },
+        ]}
         accessibilityRole="button"
         accessibilityLabel="Enable notifications"
+        accessibilityState={{ disabled: isEnabling, busy: isEnabling }}
         hitSlop={12}
       >
-        <Text style={[styles.enableButtonText, { color: colors.primary }]}>Turn on</Text>
+        <Text
+          style={[styles.enableButtonText, { color: colors.primary }]}
+          allowFontScaling
+          maxFontSizeMultiplier={1.2}
+        >
+          Turn on
+        </Text>
       </Pressable>
     </Animated.View>
   );
@@ -321,23 +368,29 @@ const NotificationCTA = React.memo(function NotificationCTA({
 
 export default function WelcomeScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
+  const layout = useResponsiveLayout();
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
 
-  // Force light status bar icons — dark gradient background (#1a1a2e)
   useStatusBar({ style: 'light' });
 
-  const { auth, isAuthenticated } = useAuth();
+  const { isReady, isAuthenticated, auth } = useAuth();
   const { requestPermissions, hasPermission } = usePushNotifications();
   const queryClient = useQueryClient();
 
   const [activeStep, setActiveStep] = useState(0);
   const [notificationsHandled, setNotificationsHandled] = useState(false);
-  const flatListRef = useRef<FlatList>(null);
+  const [isRequestingNotifications, setIsRequestingNotifications] = useState(false);
+  const flatListRef = useRef<FlatList<OnboardingStep>>(null);
+  const isNavigatingRef = useRef(false);
+  const ctaScale = useSharedValue(1);
 
   const firstName = auth?.user?.firstName || "there";
 
-  // Fire celebration haptic on mount
+  const ctaAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: ctaScale.value }],
+  }));
+
   useEffect(() => {
     triggerHaptic("success");
     AccessibilityInfo.announceForAccessibility(
@@ -345,50 +398,122 @@ export default function WelcomeScreen(): React.ReactElement {
     );
   }, [firstName]);
 
-  // Prefetch critical home screen data while user reads onboarding
   useEffect(() => {
-    // Prefetch user stats and initial question/video data
-    const prefetch = async () => {
-      try {
-        await Promise.allSettled([
-          queryClient.prefetchQuery({
-            queryKey: ["user", "stats"],
-            staleTime: 1000 * 60 * 5,
-          }),
-          queryClient.prefetchQuery({
-            queryKey: ["user", "profile"],
-            staleTime: 1000 * 60 * 5,
-          }),
-        ]);
-      } catch {
-        // Non-critical — home screen will fetch on mount anyway
-      }
-    };
-    prefetch();
-  }, [queryClient]);
+    if (!isReady || !isAuthenticated) return;
+    const task = InteractionManager.runAfterInteractions(() => {
+      Promise.allSettled([
+        queryClient.prefetchQuery({
+          queryKey: queryKeys.userStats,
+          queryFn: async () => {
+            const response = await apis.user.getStats();
+            if (!response.success) throw new Error(response.error || "Failed to fetch user stats");
+            return response.data;
+          },
+          staleTime: 1000 * 60 * 2,
+        }),
+        queryClient.prefetchQuery({
+          queryKey: queryKeys.dailyReward,
+          queryFn: async (): Promise<DailyRewardData> => {
+            const response = await apis.rewards.getDailyStatus();
+            if (!response.success || !response.data) {
+              throw new Error(response.error || "Failed to load daily reward status");
+            }
+            const d = response.data;
+            const isAvailable = Boolean(d.isAvailable);
+            return {
+              isAvailable,
+              nextRewardIn: d.nextRewardIn ?? (isAvailable ? 0 : 24),
+              currentStreak: d.currentStreak ?? 0,
+              todayReward: d.todayReward ?? 0,
+              streakBonus: d.streakBonus ?? 0,
+            };
+          },
+          staleTime: 1000 * 60 * 5,
+        }),
+        queryClient.prefetchQuery({
+          queryKey: [...queryKeys.trendingVideos, 6],
+          queryFn: async () => {
+            const response = await apis.videos.getTrending(6);
+            if (!response.success) throw new Error(response.error || "Failed to fetch trending videos");
+            return response.data;
+          },
+          staleTime: 1000 * 60 * 2,
+        }),
+      ]).catch(() => {});
+    });
+    return () => task.cancel();
+  }, [queryClient, isReady, isAuthenticated]);
 
-  // Redirect unauthenticated users (safety net)
   useEffect(() => {
-    if (!isAuthenticated) {
+    if (isReady && !isAuthenticated) {
       router.replace("/(auth)/signup");
     }
-  }, [isAuthenticated]);
+  }, [isReady, isAuthenticated]);
+
+  useFocusEffect(
+    useCallback(() => {
+      isNavigatingRef.current = false;
+    }, [])
+  );
 
   const handleEnableNotifications = useCallback(async () => {
+    if (isRequestingNotifications) return;
+    setIsRequestingNotifications(true);
     triggerHaptic("light");
     try {
       await requestPermissions();
-      setNotificationsHandled(true);
     } catch {
-      // Permission denied or unavailable — continue silently
+      // ignore permission errors so onboarding can continue
+    } finally {
+      setIsRequestingNotifications(false);
       setNotificationsHandled(true);
     }
-  }, [requestPermissions]);
+  }, [isRequestingNotifications, requestPermissions]);
 
   const handleStartEarning = useCallback(() => {
+    if (isNavigatingRef.current) return;
+    isNavigatingRef.current = true;
+    AsyncStorage.setItem('hasCompletedOnboarding', 'true').catch(() => {});
     triggerHaptic("medium");
     router.replace("/(tabs)/home-redesigned");
   }, []);
+
+  const handleSelectStep = useCallback(
+    (index: number) => {
+      const clamped = Math.max(0, Math.min(index, ONBOARDING_STEPS.length - 1));
+      setActiveStep(clamped);
+      flatListRef.current?.scrollToIndex({
+        index: clamped,
+        animated: !reduceMotion,
+      });
+      const step = ONBOARDING_STEPS[clamped];
+      if (step) {
+        AccessibilityInfo.announceForAccessibility(
+          `Step ${clamped + 1} of ${ONBOARDING_STEPS.length}: ${step.title}`
+        );
+      }
+    },
+    [reduceMotion]
+  );
+
+  const handleAdvanceStep = useCallback(() => {
+    if (activeStep < ONBOARDING_STEPS.length - 1) {
+      triggerHaptic("light");
+      handleSelectStep(activeStep + 1);
+      return;
+    }
+    handleStartEarning();
+  }, [activeStep, handleSelectStep, handleStartEarning]);
+
+  const handleCtaPressIn = useCallback(() => {
+    if (!reduceMotion) {
+      ctaScale.value = withSpring(0.96, { damping: 15, stiffness: 300 });
+    }
+  }, [ctaScale, reduceMotion]);
+
+  const handleCtaPressOut = useCallback(() => {
+    ctaScale.value = reduceMotion ? 1 : withSpring(1, { damping: 15, stiffness: 300 });
+  }, [ctaScale, reduceMotion]);
 
   const onViewableItemsChanged = useCallback(
     ({ viewableItems }: { viewableItems: ViewToken[] }) => {
@@ -405,7 +530,17 @@ export default function WelcomeScreen(): React.ReactElement {
   );
 
   const { width: screenWidth } = useWindowDimensions();
-  const cardWidth = Math.max(0, screenWidth - SPACING.xl * 2);
+  const cardWidth = Math.max(240, Math.min(screenWidth, layout.contentMaxWidth) - SPACING.xl * 2);
+
+  const handleScrollToIndexFailed = useCallback(
+    (info: { index: number }) => {
+      flatListRef.current?.scrollToOffset({
+        offset: info.index * cardWidth,
+        animated: !reduceMotion,
+      });
+    },
+    [cardWidth, reduceMotion]
+  );
 
   const renderStep: ListRenderItem<OnboardingStep> = useCallback(
     ({ item, index }) => (
@@ -422,6 +557,7 @@ export default function WelcomeScreen(): React.ReactElement {
   );
 
   const keyExtractor = useCallback((item: OnboardingStep) => item.id, []);
+  const isFinalStep = activeStep >= ONBOARDING_STEPS.length - 1;
 
   return (
     <View style={styles.container}>
@@ -434,14 +570,19 @@ export default function WelcomeScreen(): React.ReactElement {
         pointerEvents="none"
       />
 
-      <View
-        style={[
+      <ScrollView
+        contentContainerStyle={[
           styles.content,
           {
             paddingTop: insets.top + SPACING.xl,
             paddingBottom: insets.bottom + SPACING.lg,
+            maxWidth: layout.contentMaxWidth,
+            alignSelf: "center",
+            width: "100%",
           },
         ]}
+        showsVerticalScrollIndicator={false}
+        bounces={false}
       >
         {/* Welcome Header */}
         <WelcomeHeader
@@ -462,9 +603,11 @@ export default function WelcomeScreen(): React.ReactElement {
             showsHorizontalScrollIndicator={false}
             snapToAlignment="center"
             decelerationRate="fast"
+            removeClippedSubviews={Platform.OS === "ios"}
             contentContainerStyle={styles.carouselContent}
             onViewableItemsChanged={onViewableItemsChanged}
             viewabilityConfig={viewabilityConfig}
+            onScrollToIndexFailed={handleScrollToIndexFailed}
             getItemLayout={(_data, index) => ({
               length: cardWidth,
               offset: cardWidth * index,
@@ -475,6 +618,7 @@ export default function WelcomeScreen(): React.ReactElement {
             totalSteps={ONBOARDING_STEPS.length}
             activeIndex={activeStep}
             colors={colors}
+            onSelectStep={handleSelectStep}
           />
         </View>
 
@@ -484,6 +628,7 @@ export default function WelcomeScreen(): React.ReactElement {
             onEnable={handleEnableNotifications}
             colors={colors}
             reduceMotion={reduceMotion}
+            isEnabling={isRequestingNotifications}
           />
         )}
 
@@ -495,40 +640,59 @@ export default function WelcomeScreen(): React.ReactElement {
           entering={reduceMotion ? undefined : FadeInUp.delay(1000).springify().damping(12)}
           style={styles.ctaSection}
         >
-          <Pressable
-            onPress={handleStartEarning}
-            style={[styles.startButton, { backgroundColor: colors.primary }]}
-            accessibilityRole="button"
-            accessibilityLabel="Start Earning"
-            accessibilityHint="Navigate to the home screen and begin earning rewards"
-          >
-            <Text
-              style={styles.startButtonText}
-              allowFontScaling
-              maxFontSizeMultiplier={1.2}
+          <Animated.View style={[styles.startButtonWrapper, ctaAnimatedStyle]}>
+            <Pressable
+              onPress={handleAdvanceStep}
+              onPressIn={handleCtaPressIn}
+              onPressOut={handleCtaPressOut}
+              style={[styles.startButton, { backgroundColor: colors.primary }]}
+              accessibilityRole="button"
+              accessibilityLabel={isFinalStep ? "Start Earning" : "Next step"}
+              accessibilityHint={
+                isFinalStep
+                  ? "Navigate to the home screen and begin earning rewards"
+                  : `Advance to step ${activeStep + 2} of ${ONBOARDING_STEPS.length}`
+              }
             >
-              Start Earning
-            </Text>
-            <ArrowRight size={20} color="#FFFFFF" strokeWidth={2.5} style={{ marginLeft: 8 }} />
-          </Pressable>
+              <Text
+                style={styles.startButtonText}
+                allowFontScaling
+                maxFontSizeMultiplier={1.2}
+              >
+                {isFinalStep ? "Start Earning" : "Next"}
+              </Text>
+              <ArrowRight size={20} color="#FFFFFF" strokeWidth={2.5} style={{ marginLeft: 8 }} />
+            </Pressable>
+          </Animated.View>
 
-          {/* Skip for returning users */}
           <Pressable
             onPress={handleStartEarning}
             style={styles.skipButton}
             accessibilityRole="button"
             accessibilityLabel="Skip onboarding"
           >
-            <Text style={styles.skipText}>I&apos;ll explore on my own</Text>
+            <Text
+              style={styles.skipText}
+              allowFontScaling
+              maxFontSizeMultiplier={1.2}
+            >
+              Skip — I&apos;ll explore on my own
+            </Text>
           </Pressable>
 
           {/* Trust footer */}
           <View style={styles.trustFooter}>
             <Shield size={12} color="rgba(255,255,255,0.35)" strokeWidth={2} />
-            <Text style={styles.trustText}>Your data is secure and never shared</Text>
+            <Text
+              style={styles.trustText}
+              allowFontScaling
+              maxFontSizeMultiplier={1.2}
+            >
+              Your data is secure and never shared
+            </Text>
           </View>
         </Animated.View>
-      </View>
+      </ScrollView>
     </View>
   );
 }
@@ -542,7 +706,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    flex: 1,
+    flexGrow: 1,
     paddingHorizontal: SPACING.xl,
   },
   // Welcome Header
@@ -638,7 +802,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     marginTop: SPACING.lg,
-    gap: SPACING.sm,
+    gap: SPACING.md,
   },
   dot: {
     width: 8,
@@ -660,7 +824,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: SPACING.base,
     paddingVertical: SPACING.md,
     marginTop: SPACING.lg,
-    gap: SPACING.sm,
+    gap: SPACING.md,
   },
   notificationIconWrap: {
     width: 32,
@@ -680,6 +844,9 @@ const styles = StyleSheet.create({
     borderRadius: RADIUS.lg,
     paddingHorizontal: SPACING.md,
     paddingVertical: SPACING.xs + 2,
+    minHeight: 44,
+    justifyContent: "center",
+    alignItems: "center",
   },
   enableButtonText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
@@ -693,6 +860,9 @@ const styles = StyleSheet.create({
   ctaSection: {
     alignItems: "center",
     marginTop: SPACING.lg,
+  },
+  startButtonWrapper: {
+    width: "100%",
   },
   startButton: {
     flexDirection: "row",

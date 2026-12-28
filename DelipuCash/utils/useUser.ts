@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
-import { useQuery, UseQueryResult } from "@tanstack/react-query";
+import { useQuery, useQueryClient, UseQueryResult } from "@tanstack/react-query";
 import { useAuthStore } from "@/utils/auth/store";
 import { userApi } from "@/services/api";
 import { queryKeys } from "@/services/hooks";
@@ -53,16 +53,15 @@ function transformUserProfile(user: AppUser, stats?: UserStats): UserProfile {
     telephone: user.phone, // Alias for compatibility
     points: user.points,
     avatar: user.avatar,
-    role: user.role, // Include role for admin checks
+    role: user.role,
     subscriptionStatus: user.subscriptionStatus,
     surveysubscriptionStatus: user.surveysubscriptionStatus,
-    // Use real backend values — avoid synthetic calculations that diverge from truth
-    // walletBalance: user.points (available balance), distinct from lifetime totalEarnings
     walletBalance: user.points ?? 0,
     totalEarnings: stats?.totalEarnings ?? 0,
     totalRewards: stats?.totalRewards ?? 0,
-    twoFactorEnabled: user.twoFactorEnabled ?? false,
-    emailVerified: user.emailVerified ?? false,
+    twoFactorEnabled: user.twoFactorEnabled,
+    emailVerified: user.emailVerified,
+    referralCode: user.referralCode ?? null,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };
@@ -73,13 +72,11 @@ function transformUserProfile(user: AppUser, stats?: UserStats): UserProfile {
  * This ensures that on next app launch (before API fetches complete),
  * the user sees up-to-date personal info from the persisted auth state.
  */
-function syncAuthStoreUser(freshProfile: AppUser): void {
+function syncAuthStoreUser(freshProfile: Partial<AppUser> & { id?: string }): void {
   const currentAuth = useAuthStore.getState().auth;
   if (!currentAuth) return;
-
-  // Guard: skip sync if the fresh profile looks empty (e.g. API returned
-  // a malformed response). An email is the minimum identity field.
   if (!freshProfile.email) return;
+  if (freshProfile.id && currentAuth.user.id !== freshProfile.id) return;
 
   // Merge fresh profile fields into the persisted user object.
   // Only overwrite with defined values to prevent corrupting persisted data.
@@ -93,11 +90,12 @@ function syncAuthStoreUser(freshProfile: AppUser): void {
     avatar: freshProfile.avatar !== undefined ? freshProfile.avatar : cur.avatar,
     points: freshProfile.points ?? cur.points,
     role: freshProfile.role ?? cur.role,
-    twoFactorEnabled: freshProfile.twoFactorEnabled ?? cur.twoFactorEnabled,
-    emailVerified: freshProfile.emailVerified ?? cur.emailVerified,
+    twoFactorEnabled: freshProfile.twoFactorEnabled !== undefined ? freshProfile.twoFactorEnabled : cur.twoFactorEnabled,
+    emailVerified: freshProfile.emailVerified !== undefined ? freshProfile.emailVerified : cur.emailVerified,
     subscriptionStatus: freshProfile.subscriptionStatus ?? cur.subscriptionStatus,
     surveysubscriptionStatus: freshProfile.surveysubscriptionStatus ?? cur.surveysubscriptionStatus,
-    updatedAt: freshProfile.updatedAt ?? cur.updatedAt,
+    referralCode: freshProfile.referralCode !== undefined ? freshProfile.referralCode : cur.referralCode,
+    updatedAt: freshProfile.updatedAt !== undefined ? freshProfile.updatedAt : cur.updatedAt,
   };
 
   // Only persist if something actually changed
@@ -108,7 +106,13 @@ function syncAuthStoreUser(freshProfile: AppUser): void {
     cur.email !== updatedUser.email ||
     cur.avatar !== updatedUser.avatar ||
     cur.points !== updatedUser.points ||
-    cur.role !== updatedUser.role;
+    cur.role !== updatedUser.role ||
+    cur.twoFactorEnabled !== updatedUser.twoFactorEnabled ||
+    cur.emailVerified !== updatedUser.emailVerified ||
+    cur.subscriptionStatus !== updatedUser.subscriptionStatus ||
+    cur.surveysubscriptionStatus !== updatedUser.surveysubscriptionStatus ||
+    cur.referralCode !== updatedUser.referralCode ||
+    cur.updatedAt !== updatedUser.updatedAt;
 
   if (hasChanged) {
     useAuthStore.getState().setAuth({
@@ -138,14 +142,15 @@ export default function useUser(): UseUserResult {
   // Read directly from Zustand — avoids the heavyweight useAuth() hook which
   // internally creates useLoginMutation()/useSignupMutation() hooks that are
   // never needed here. Direct selectors are faster and avoid extra re-renders.
+  const queryClient = useQueryClient();
   const isReady = useAuthStore(s => s.isReady);
   const auth = useAuthStore(s => s.auth);
   const shouldFetchUser = isReady && Boolean(auth?.token) && Boolean(auth?.user?.id);
 
   const { data, isLoading, error, refetch, dataUpdatedAt } = useQuery<UserProfile | null, Error>({
-    // Use canonical queryKeys.user so cache is shared with useUpdateProfile
     queryKey: queryKeys.user,
     queryFn: async (): Promise<UserProfile | null> => {
+      const initiatingUserId = useAuthStore.getState().auth?.user?.id ?? null;
       const [profileResponse, statsResponse] = await Promise.all([
         userApi.getProfile(),
         userApi.getStats(),
@@ -156,34 +161,40 @@ export default function useUser(): UseUserResult {
       }
 
       const stats = statsResponse.success ? statsResponse.data : undefined;
+      if (
+        stats &&
+        initiatingUserId &&
+        useAuthStore.getState().auth?.user?.id === initiatingUserId
+      ) {
+        queryClient.setQueryData(queryKeys.userStats, stats);
+      }
       return transformUserProfile(profileResponse.data, stats);
     },
     enabled: shouldFetchUser,
-    staleTime: 1000 * 60 * 5, // 5 minutes
-    // Refetch when app comes back to foreground for fresh data
+    staleTime: 1000 * 60 * 5,
     refetchOnWindowFocus: true,
   });
 
-  // Sync fresh profile data to SecureStore OUTSIDE queryFn (pure side-effect).
-  // Runs only when dataUpdatedAt changes (fresh fetch completed), not on cache restores.
   const lastSyncedAt = useRef(0);
   useEffect(() => {
     if (data && dataUpdatedAt > 0 && dataUpdatedAt !== lastSyncedAt.current) {
       lastSyncedAt.current = dataUpdatedAt;
       syncAuthStoreUser({
-        firstName: data.firstName ?? '',
-        lastName: data.lastName ?? '',
-        phone: data.phone ?? '',
+        id: data.id,
+        firstName: data.firstName,
+        lastName: data.lastName,
+        phone: data.phone,
         email: data.email,
-        avatar: data.avatar ?? null,
-        points: data.points ?? 0,
-        role: data.role!,
-        twoFactorEnabled: data.twoFactorEnabled ?? false,
-        emailVerified: data.emailVerified ?? false,
-        subscriptionStatus: data.subscriptionStatus!,
-        surveysubscriptionStatus: data.surveysubscriptionStatus!,
-        updatedAt: data.updatedAt ?? '',
-      } as AppUser);
+        avatar: data.avatar,
+        points: data.points,
+        role: data.role,
+        twoFactorEnabled: data.twoFactorEnabled,
+        emailVerified: data.emailVerified,
+        subscriptionStatus: data.subscriptionStatus,
+        surveysubscriptionStatus: data.surveysubscriptionStatus,
+        referralCode: data.referralCode,
+        updatedAt: data.updatedAt,
+      });
     }
   }, [data, dataUpdatedAt]);
 
@@ -205,11 +216,12 @@ export default function useUser(): UseUserResult {
       role: authUser.role,
       subscriptionStatus: authUser.subscriptionStatus,
       surveysubscriptionStatus: authUser.surveysubscriptionStatus,
-      walletBalance: 0,
+      walletBalance: authUser.points ?? 0,
       totalEarnings: 0,
       totalRewards: 0,
       twoFactorEnabled: authUser.twoFactorEnabled ?? false,
       emailVerified: authUser.emailVerified ?? false,
+      referralCode: authUser.referralCode ?? null,
       createdAt: authUser.createdAt,
       updatedAt: authUser.updatedAt,
     };

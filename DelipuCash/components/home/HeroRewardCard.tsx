@@ -115,6 +115,12 @@ function ConfettiParticle({
     );
     opacity.value = withDelay(delay, withTiming(0, { duration: 1000 }));
     rotation.value = withDelay(delay, withTiming(deterministicRotation, { duration: 1000 }));
+    return () => {
+      cancelAnimation(translateY);
+      cancelAnimation(translateX);
+      cancelAnimation(opacity);
+      cancelAnimation(rotation);
+    };
   }, [delay, translateY, translateX, opacity, rotation, seed, seed2]);
 
   const animatedStyle = useAnimatedStyle(() => ({
@@ -280,18 +286,20 @@ export function HeroRewardCard({
     if (!isAvailable || isLoading) return;
     
     triggerHaptic('success');
-    setShowConfetti(true);
+    if (!reduceMotion) {
+      setShowConfetti(true);
 
-    if (confettiTimerRef.current) {
-      clearTimeout(confettiTimerRef.current);
+      if (confettiTimerRef.current) {
+        clearTimeout(confettiTimerRef.current);
+      }
+      confettiTimerRef.current = setTimeout(() => {
+        confettiTimerRef.current = null;
+        setShowConfetti(false);
+      }, 1500);
     }
-    confettiTimerRef.current = setTimeout(() => {
-      confettiTimerRef.current = null;
-      setShowConfetti(false);
-    }, 1500);
     
     onClaim?.();
-  }, [isAvailable, isLoading, onClaim]);
+  }, [isAvailable, isLoading, reduceMotion, onClaim]);
 
   const handleStreakInfo = useCallback(() => {
     triggerHaptic('light');
@@ -305,7 +313,7 @@ export function HeroRewardCard({
 
   return (
     <Animated.View
-      entering={FadeInDown.duration(500).springify()}
+      entering={reduceMotion ? undefined : FadeInDown.duration(500).springify()}
       style={styles.container}
       testID={testID}
     >
@@ -319,7 +327,7 @@ export function HeroRewardCard({
         ]}
       >
         {/* Confetti overlay */}
-        {showConfetti && (
+        {showConfetti && !reduceMotion && (
           <View style={styles.confettiContainer}>
             {['#FFD700', '#FF6B6B', '#4ECDC4', '#667eea', '#f093fb', '#44A08D'].map(
               (color, index) => (
@@ -359,7 +367,7 @@ export function HeroRewardCard({
                 Daily Reward
               </Text>
               {isAvailable && (
-                <Animated.View entering={ZoomIn.delay(200)}>
+                <Animated.View entering={reduceMotion ? undefined : ZoomIn.delay(200)}>
                   <Sparkles size={18} color="#FFD700" fill="#FFD700" />
                 </Animated.View>
               )}
@@ -442,7 +450,7 @@ export function HeroRewardCard({
                   accessibilityRole="button"
                   accessibilityLabel="Claim daily reward"
                   accessibilityHint="Tap to claim your daily reward points"
-                  accessibilityState={{ disabled: isLoading }}
+                  accessibilityState={{ disabled: isLoading, busy: isLoading }}
                 >
                   {/* Glow effect */}
                   <Animated.View style={[styles.buttonGlow, glowStyle]} />

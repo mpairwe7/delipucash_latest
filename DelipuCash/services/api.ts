@@ -384,7 +384,11 @@ export const userApi = {
     const response = await fetchJson<{ referralCount: number; totalBonusEarned: number }>(API_ROUTES.user.referralStats, {
       headers: getAuthHeaders(),
     });
-    return { success: true, data: response.data as any, error: response.error };
+    return {
+      success: response.success,
+      data: (response.data as any)?.data ?? (response.data as any),
+      error: response.error,
+    };
   },
 
   /**

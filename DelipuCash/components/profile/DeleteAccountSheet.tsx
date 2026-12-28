@@ -12,6 +12,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
@@ -28,7 +29,7 @@ import {
   useSend2FACodeMutation,
 } from '@/services/authHooks';
 import { useToast } from '@/components/ui/Toast';
-import { router } from 'expo-router';
+import { useResponsiveLayout } from '@/hooks/useResponsiveLayout';
 import {
   RADIUS,
   SPACING,
@@ -52,6 +53,7 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
   const { colors } = useTheme();
   const reduceMotion = useReducedMotion();
   const insets = useSafeAreaInsets();
+  const { sheetMaxWidth } = useResponsiveLayout();
   const { showToast } = useToast();
 
   const [step, setStep] = useState<'warn' | 'confirm'>('warn');
@@ -61,16 +63,7 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
 
   const deleteMutation = useDeleteAccountMutation();
   const sendOtpMutation = useSend2FACodeMutation();
-  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (navTimerRef.current) {
-        clearTimeout(navTimerRef.current);
-        navTimerRef.current = null;
-      }
-    };
-  }, []);
+  const isDeletingRef = useRef(false);
 
   // Reset state whenever the sheet is closed so a re-open starts fresh.
   useEffect(() => {
@@ -79,6 +72,7 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
       setPassword('');
       setCode('');
       setReason('');
+      isDeletingRef.current = false;
     }
   }, [visible]);
 
@@ -90,6 +84,7 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
   }, [twoFactorEnabled, userEmail, sendOtpMutation]);
 
   const handleConfirm = useCallback(() => {
+    if (isDeletingRef.current || deleteMutation.isPending) return;
     if (!password) {
       showToast({ message: 'Enter your password to continue', type: 'error' });
       return;
@@ -98,6 +93,7 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
       showToast({ message: 'Enter the 6-digit code from your email', type: 'error' });
       return;
     }
+    isDeletingRef.current = true;
     deleteMutation.mutate(
       { password, code: twoFactorEnabled ? code : undefined, reason: reason || undefined },
       {
@@ -106,15 +102,11 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
             message: data.message || 'Account scheduled for deletion',
             type: 'success',
           });
+          isDeletingRef.current = false;
           onClose();
-          // Auth has been cleared by the mutation; route back to the welcome screen.
-          if (navTimerRef.current) clearTimeout(navTimerRef.current);
-          navTimerRef.current = setTimeout(() => {
-            navTimerRef.current = null;
-            router.replace('/');
-          }, 200);
         },
         onError: (err) => {
+          isDeletingRef.current = false;
           showToast({ message: err.message || 'Could not delete account', type: 'error' });
         },
       },
@@ -130,28 +122,44 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
       animationType={reduceMotion ? 'none' : 'slide'}
       onRequestClose={onClose}
       statusBarTranslucent
+      navigationBarTranslucent
+      accessibilityViewIsModal
     >
+      <KeyboardAvoidingView
+        behavior="padding"
+        keyboardVerticalOffset={0}
+        style={styles.keyboardView}
+      >
       <Pressable
+        accessible={false}
         style={[styles.backdrop, { backgroundColor: 'rgba(0,0,0,0.6)' }]}
         onPress={isPending ? undefined : onClose}
-        accessibilityLabel="Close"
       >
         <Pressable
+          accessible={false}
           style={[
             styles.sheet,
             {
               backgroundColor: colors.background,
               paddingBottom: insets.bottom + SPACING.lg,
+              maxWidth: sheetMaxWidth,
+              alignSelf: 'center',
+              width: '100%',
             },
           ]}
           onPress={(e) => e.stopPropagation()}
-          accessibilityViewIsModal
         >
           <View style={styles.header}>
             <View style={[styles.iconBadge, { backgroundColor: withAlpha(colors.error, 0.12) }]}>
               <ShieldAlert size={22} color={colors.error} />
             </View>
-            <Text style={[styles.title, { color: colors.text }]}>Delete account</Text>
+            <Text
+              style={[styles.title, { color: colors.text }]}
+              allowFontScaling
+              maxFontSizeMultiplier={1.3}
+            >
+              Delete account
+            </Text>
             <Pressable onPress={onClose} disabled={isPending} accessibilityLabel="Close" hitSlop={12}>
               <X size={22} color={colors.textMuted} />
             </Pressable>
@@ -159,6 +167,7 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
 
           <ScrollView
             keyboardShouldPersistTaps="handled"
+            automaticallyAdjustKeyboardInsets
             contentContainerStyle={styles.body}
             showsVerticalScrollIndicator={false}
           >
@@ -214,6 +223,8 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
                     autoComplete="current-password"
                     textContentType="password"
                     editable={!isPending}
+                    allowFontScaling
+                    maxFontSizeMultiplier={1.3}
                     accessibilityLabel="Password"
                   />
                 </View>
@@ -232,6 +243,8 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
                       autoComplete="one-time-code"
                       textContentType="oneTimeCode"
                       editable={!isPending}
+                      allowFontScaling
+                      maxFontSizeMultiplier={1.3}
                       accessibilityLabel="Six digit verification code"
                     />
                   </View>
@@ -246,6 +259,8 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
                   multiline
                   numberOfLines={3}
                   editable={!isPending}
+                  allowFontScaling
+                  maxFontSizeMultiplier={1.3}
                   accessibilityLabel="Reason for leaving"
                 />
 
@@ -271,11 +286,15 @@ export function DeleteAccountSheet({ visible, onClose, userEmail, twoFactorEnabl
           </ScrollView>
         </Pressable>
       </Pressable>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
+  keyboardView: {
+    flex: 1,
+  },
   backdrop: {
     flex: 1,
     justifyContent: 'flex-end',

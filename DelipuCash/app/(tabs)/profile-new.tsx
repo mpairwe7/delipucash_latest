@@ -34,6 +34,7 @@ import {
   Linking,
   Platform,
   FlatList,
+  KeyboardAvoidingView,
   ListRenderItemInfo,
   Modal,
   RefreshControl,
@@ -50,6 +51,8 @@ import Animated, { FadeIn, ReduceMotion } from 'react-native-reanimated';
 import {
   Award,
   Coins,
+  Eye,
+  EyeOff,
   Gift,
   HelpCircle,
   Mail,
@@ -81,6 +84,7 @@ import {
 
 // Components
 import { NotificationBell, SectionHeader } from '@/components';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { useReducedMotion } from '@/utils/accessibility';
 import {
   ProfileUserCard,
@@ -161,45 +165,6 @@ interface SectionItem {
 }
 
 // ============================================================================
-// ESTIMATED SECTION HEIGHTS (for getItemLayout)
-// These don't need to be exact — rough estimates prevent layout thrashing
-// and eliminate the VirtualizedList slow-update warning
-// ============================================================================
-const SECTION_HEIGHTS: Record<SectionType, number> = {
-  header: 340,
-  transactions: 420,
-  quickActions: 340,
-  referral: 260,
-  rewards: 320,
-  achievements: 0,    // not currently rendered
-  recentActivity: 0,  // not currently rendered
-  settings: 500,
-  support: 160,
-  signOut: 120,
-};
-
-const SECTION_SEPARATOR = 0; // FlatList has no separator between sections
-
-/**
- * Pre-compute cumulative offsets for getItemLayout.
- * This is called once per render of the sections array (which is stable).
- */
-function buildGetItemLayout(sections: SectionItem[]) {
-  // Pre-build cumulative offsets
-  const offsets: number[] = [];
-  let cumulative = 0;
-  for (const section of sections) {
-    offsets.push(cumulative);
-    cumulative += SECTION_HEIGHTS[section.type] + SECTION_SEPARATOR;
-  }
-  return (_data: ArrayLike<SectionItem> | null | undefined, index: number) => ({
-    length: SECTION_HEIGHTS[sections[index]?.type ?? 'header'],
-    offset: offsets[index] ?? 0,
-    index,
-  });
-}
-
-// ============================================================================
 // MEMOIZED SECTION RENDERERS
 // Extracted from renderItem to avoid re-creating heavy JSX trees.
 // Each is wrapped in React.memo so it only re-renders when its own props change.
@@ -220,9 +185,18 @@ interface HeaderSectionProps {
     activeSessions: number;
   };
   onEditPress: () => void;
+  onEarningsPress: () => void;
+  onWalletPress: () => void;
+  onStreakPress: () => void;
 }
 
-const HeaderSection = memo(function HeaderSection({ profile, onEditPress }: HeaderSectionProps) {
+const HeaderSection = memo(function HeaderSection({
+  profile,
+  onEditPress,
+  onEarningsPress,
+  onWalletPress,
+  onStreakPress,
+}: HeaderSectionProps) {
   return (
     <View style={styles.sectionContainer}>
       <ProfileUserCard
@@ -238,9 +212,9 @@ const HeaderSection = memo(function HeaderSection({ profile, onEditPress }: Head
         maxStreak={30}
         onEditPress={onEditPress}
         onAvatarPress={onEditPress}
-        onEarningsPress={() => router.push('/(tabs)/transactions')}
-        onWalletPress={() => router.push('/(tabs)/withdraw' as Href)}
-        onStreakPress={() => Alert.alert('Streak Bonus', `Keep your ${profile.streakDays}-day streak going to earn bonus rewards!`)}
+        onEarningsPress={onEarningsPress}
+        onWalletPress={onWalletPress}
+        onStreakPress={onStreakPress}
       />
     </View>
   );
@@ -249,9 +223,16 @@ const HeaderSection = memo(function HeaderSection({ profile, onEditPress }: Head
 interface TransactionsSectionProps {
   profile: { totalEarnings: number; streakDays: number };
   recentTransactions: RecentTransaction[];
+  onPress: () => void;
+  onStreakPress: () => void;
 }
 
-const TransactionsSection = memo(function TransactionsSection({ profile, recentTransactions }: TransactionsSectionProps) {
+const TransactionsSection = memo(function TransactionsSection({
+  profile,
+  recentTransactions,
+  onPress,
+  onStreakPress,
+}: TransactionsSectionProps) {
   return (
     <View style={styles.sectionContainer}>
       <TransactionsCard
@@ -259,8 +240,8 @@ const TransactionsSection = memo(function TransactionsSection({ profile, recentT
         currentStreak={profile.streakDays}
         maxStreak={30}
         recentTransactions={recentTransactions}
-        onPress={() => router.push('/(tabs)/transactions')}
-        onStreakPress={() => Alert.alert('Streak Bonus', `Keep your ${profile.streakDays}-day streak going to earn bonus rewards!`)}
+        onPress={onPress}
+        onStreakPress={onStreakPress}
       />
     </View>
   );
@@ -644,13 +625,14 @@ export default function ProfileScreen(): React.ReactElement {
   const { showToast } = useToast();
   
   // Data fetching
-  const { data: user, loading: userLoading, refetch: refetchUser } = useUser();
+  const { data: user, loading: userLoading, error: userError, refetch: refetchUser } = useUser();
   const { data: unreadCount, refetch: refetchUnread } = useUnreadNotificationCount();
-  const { data: userStats, isLoading: statsLoading, refetch: refetchStats } = useUserStats();
-  const { data: referralStats } = useReferralStats();
+  const { data: userStats, isLoading: statsLoading } = useUserStats();
+  const { data: referralStats, refetch: refetchReferralStats } = useReferralStats();
   const { data: sessions = [], refetch: refetchSessions } = useUserSessions();
   const { canCreateSurvey, refetch: refetchSubscription } = useSurveyCreatorAccess();
-  const { data: transactions = [] } = useTransactions();
+  const { data: transactions = [], refetch: refetchTransactions } = useTransactions();
+  const { data: rewardConfig, refetch: refetchRewardConfig } = useRewardConfig();
   
   // Mutations
   const updateProfileMutation = useUpdateProfile();
@@ -666,6 +648,7 @@ export default function ProfileScreen(): React.ReactElement {
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
   const [showDisable2FAPrompt, setShowDisable2FAPrompt] = useState(false);
   const [disable2FAPassword, setDisable2FAPassword] = useState('');
+  const [showDisable2FAPassword, setShowDisable2FAPassword] = useState(false);
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [maskedEmail, setMaskedEmail] = useState('');
   const [otpExpiresAt, setOtpExpiresAt] = useState<number | null>(null);
@@ -859,16 +842,41 @@ export default function ProfileScreen(): React.ReactElement {
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
-    await Promise.all([
-      refetchUser(),
-      refetchSessions(),
-      refetchStats(),
-      refetchUnread(),
-      refetchSubscription(),
-    ]);
-    setIsRefreshing(false);
-    AccessibilityInfo.announceForAccessibility('Profile refreshed');
-  }, [refetchUser, refetchSessions, refetchStats, refetchUnread, refetchSubscription]);
+    try {
+      await Promise.allSettled([
+        refetchUser(),
+        refetchSessions(),
+        refetchUnread(),
+        refetchSubscription(),
+        refetchTransactions(),
+        refetchReferralStats(),
+        refetchRewardConfig(),
+      ]);
+      AccessibilityInfo.announceForAccessibility('Profile refreshed');
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [
+    refetchUser,
+    refetchSessions,
+    refetchUnread,
+    refetchSubscription,
+    refetchTransactions,
+    refetchReferralStats,
+    refetchRewardConfig,
+  ]);
+
+  const goToTransactions = useCallback(() => {
+    router.push('/(tabs)/transactions');
+  }, []);
+
+  const goToWithdraw = useCallback(() => {
+    router.push('/(tabs)/withdraw' as Href);
+  }, []);
+
+  const handleStreakInfo = useCallback(() => {
+    Alert.alert('Streak Bonus', `Keep your ${profile.streakDays}-day streak going to earn bonus rewards!`);
+  }, [profile.streakDays]);
 
   const handleSignOut = useCallback(() => {
     Alert.alert('Sign Out', 'Are you sure you want to sign out?', [
@@ -949,12 +957,11 @@ export default function ProfileScreen(): React.ReactElement {
   }, [updateProfileMutation, refetchUser]);
 
   const handleToggle2FA = useCallback(() => {
-    // Guard against double-tap / concurrent invocations
     if (updateTwoFactorMutation.isPending) return;
 
     if (twoFactorEnabled) {
-      // Disable flow — prompt for password (backend requires it)
       setDisable2FAPassword('');
+      setShowDisable2FAPassword(false);
       setShowDisable2FAPrompt(true);
     } else {
       // Enable flow - request verification code
@@ -1094,8 +1101,19 @@ export default function ProfileScreen(): React.ReactElement {
     });
   }, [resend2FAMutation]);
 
-  // FlatList ref for programmatic scrolling (e.g. "All Settings" in QuickSettingsSheet)
   const flatListRef = useRef<FlatList<SectionItem>>(null);
+  const scrollToIndexTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollRetryCountRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (scrollToIndexTimerRef.current) {
+        clearTimeout(scrollToIndexTimerRef.current);
+        scrollToIndexTimerRef.current = null;
+      }
+      scrollRetryCountRef.current = 0;
+    };
+  }, []);
 
   // Tracks whether password change succeeded so the toast fires AFTER
   // the modal's success animation and auto-close (not during the save callback).
@@ -1116,6 +1134,7 @@ export default function ProfileScreen(): React.ReactElement {
   }, [changePasswordMutation]);
 
   const handleManageSessions = useCallback(() => {
+    if (revokeSessionMutation.isPending) return;
     const activeSessions = sessions.filter(s => s.isActive);
     if (activeSessions.length <= 1) {
       Alert.alert('Sessions', 'Only your current session is active.');
@@ -1132,9 +1151,16 @@ export default function ProfileScreen(): React.ReactElement {
           onPress: async () => {
             try {
               const others = activeSessions.slice(1);
-              await Promise.all(others.map(s => revokeSessionMutation.mutateAsync(s.id)));
+              const results = await Promise.allSettled(
+                others.map(s => revokeSessionMutation.mutateAsync(s.id)),
+              );
+              const failedCount = results.filter(r => r.status === 'rejected').length;
               await refetchSessions();
-              Alert.alert('Success', 'Other sessions revoked.');
+              if (failedCount > 0) {
+                Alert.alert('Partial Success', `Revoked ${others.length - failedCount} of ${others.length} sessions. Please retry.`);
+              } else {
+                Alert.alert('Success', 'Other sessions revoked.');
+              }
             } catch (e: any) {
               Alert.alert('Error', e?.message || 'Failed to revoke sessions.');
             }
@@ -1149,14 +1175,6 @@ export default function ProfileScreen(): React.ReactElement {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setShowQuickSettings(true);
   }, []);
-
-  // handleScrollToSettings — moved below `sections` to avoid TDZ reference
-
-  // ============================================================================
-  // REWARD CONFIG (reactive to admin changes)
-  // ============================================================================
-
-  const { data: rewardConfig } = useRewardConfig();
 
   const rewardSettings: SettingItem[] = useMemo(() => {
     if (!rewardConfig) return [];
@@ -1279,7 +1297,7 @@ export default function ProfileScreen(): React.ReactElement {
       type: 'navigation',
       id: 'referrals',
       label: 'Refer & earn',
-      subtitle: 'Invite friends, both get 500 points',
+      subtitle: `Invite friends, both get ${rewardConfig?.referralBonusPoints ?? 60} points`,
       icon: <Users size={ICON_SIZE.base} color={colors.success} />,
       onPress: () => router.push('/referrals' as Href),
       accessibilityHint: 'Share your referral code and track invites',
@@ -1313,6 +1331,7 @@ export default function ProfileScreen(): React.ReactElement {
     exportDataMutation.isPending,
     colors,
     profile.activeSessions,
+    rewardConfig?.referralBonusPoints,
     updateTwoFactorMutation.isPending,
   ]);
 
@@ -1377,24 +1396,57 @@ export default function ProfileScreen(): React.ReactElement {
     return items;
   }, [hasReferralCode]);
 
-  // Pre-compute getItemLayout for the stable sections array
-  const getItemLayout = useMemo(() => buildGetItemLayout(sections), [sections]);
-
   const handleScrollToSettings = useCallback(() => {
+    scrollRetryCountRef.current = 0;
     const settingsIndex = sections.findIndex(s => s.type === 'settings');
     if (settingsIndex >= 0) {
-      flatListRef.current?.scrollToIndex({ index: settingsIndex, animated: true });
+      flatListRef.current?.scrollToIndex({ index: settingsIndex, animated: !reduceMotion });
     }
-  }, [sections]);
+  }, [sections, reduceMotion]);
 
-  // renderItem delegates to memoized section components so each section
-  // only re-renders when its own props change — fixes the "large list slow to update" warning
+  const handleScrollToIndexFailed = useCallback(
+    (info: { index: number; averageItemLength: number }) => {
+      if (scrollRetryCountRef.current >= 2) return;
+      scrollRetryCountRef.current += 1;
+      flatListRef.current?.scrollToOffset({
+        offset: info.averageItemLength * info.index,
+        animated: !reduceMotion,
+      });
+      if (scrollToIndexTimerRef.current) {
+        clearTimeout(scrollToIndexTimerRef.current);
+      }
+      scrollToIndexTimerRef.current = setTimeout(() => {
+        scrollToIndexTimerRef.current = null;
+        const targetIndex = sections.findIndex(s => s.type === 'settings');
+        if (targetIndex >= 0) {
+          flatListRef.current?.scrollToIndex({ index: targetIndex, animated: !reduceMotion });
+        }
+      }, 150);
+    },
+    [sections, reduceMotion],
+  );
+
   const renderItem = useCallback(({ item }: ListRenderItemInfo<SectionItem>) => {
     switch (item.type) {
       case 'header':
-        return <HeaderSection profile={profile} onEditPress={handleEditProfile} />;
+        return (
+          <HeaderSection
+            profile={profile}
+            onEditPress={handleEditProfile}
+            onEarningsPress={goToTransactions}
+            onWalletPress={goToWithdraw}
+            onStreakPress={handleStreakInfo}
+          />
+        );
       case 'transactions':
-        return <TransactionsSection profile={profile} recentTransactions={recentTransactions} />;
+        return (
+          <TransactionsSection
+            profile={profile}
+            recentTransactions={recentTransactions}
+            onPress={goToTransactions}
+            onStreakPress={handleStreakInfo}
+          />
+        );
       case 'quickActions':
         return (
           <QuickActionsSection
@@ -1451,6 +1503,9 @@ export default function ProfileScreen(): React.ReactElement {
     securitySettings,
     appearanceSettings,
     handleEditProfile,
+    goToTransactions,
+    goToWithdraw,
+    handleStreakInfo,
     handleSubscriptionRequired,
     handleSignOut,
   ]);
@@ -1490,6 +1545,35 @@ export default function ProfileScreen(): React.ReactElement {
     );
   }
 
+  if (!isLoading && !user && userError) {
+    return (
+      <View
+        style={[
+          styles.container,
+          styles.errorContainer,
+          { backgroundColor: colors.background, paddingTop: insets.top + SPACING.xl, paddingHorizontal: responsivePadding },
+        ]}
+      >
+        <AccessibleText variant="h2" center style={{ marginBottom: SPACING.xs }}>
+          Couldn&apos;t load profile
+        </AccessibleText>
+        <AccessibleText variant="body" color="textMuted" center style={{ marginBottom: SPACING.lg }}>
+          {userError.message || 'Check your connection and try again.'}
+        </AccessibleText>
+        <Pressable
+          onPress={() => refetchUser()}
+          style={[styles.retryButton, { backgroundColor: colors.primary }]}
+          accessibilityRole="button"
+          accessibilityLabel="Retry loading profile"
+        >
+          <AccessibleText variant="button" customColor={colors.primaryText}>
+            Retry
+          </AccessibleText>
+        </Pressable>
+      </View>
+    );
+  }
+
   // ============================================================================
   // RENDER
   // ============================================================================
@@ -1498,7 +1582,7 @@ export default function ProfileScreen(): React.ReactElement {
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* Top Header Bar — Settings (left) + Notification Bell (right) */}
       <Animated.View
-        entering={FadeIn.reduceMotion(ReduceMotion.System)}
+        entering={reduceMotion ? undefined : FadeIn.reduceMotion(ReduceMotion.System)}
         style={[
           styles.notificationHeader,
           {
@@ -1527,12 +1611,13 @@ export default function ProfileScreen(): React.ReactElement {
       </Animated.View>
 
       {/* Main Content */}
+      <ErrorBoundary screenName="Profile">
       <FlatList
         ref={flatListRef}
         data={sections}
         renderItem={renderItem}
         keyExtractor={keyExtractor}
-        getItemLayout={getItemLayout}
+        onScrollToIndexFailed={handleScrollToIndexFailed}
         accessibilityRole="list"
         accessibilityLabel="Profile sections"
         contentContainerStyle={[
@@ -1555,13 +1640,13 @@ export default function ProfileScreen(): React.ReactElement {
             colors={[colors.primary]}
           />
         }
-        // Performance optimizations — addresses VirtualizedList slow-update warning
-        removeClippedSubviews={Platform.OS === 'android'}
+        removeClippedSubviews={Platform.OS === 'ios'}
         maxToRenderPerBatch={4}
         updateCellsBatchingPeriod={100}
         windowSize={5}
         initialNumToRender={5}
       />
+      </ErrorBoundary>
 
       {/* 2FA Verification Modal */}
       <OTPVerificationModal
@@ -1596,66 +1681,105 @@ export default function ProfileScreen(): React.ReactElement {
           if (!updateTwoFactorMutation.isPending) {
             setShowDisable2FAPrompt(false);
             setDisable2FAPassword('');
+            setShowDisable2FAPassword(false);
           }
         }}
         statusBarTranslucent
         navigationBarTranslucent
         accessibilityViewIsModal
       >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, { backgroundColor: colors.card }]}>
-            <AccessibleText variant="h3" style={{ marginBottom: SPACING.sm }}>
-              Disable 2FA
-            </AccessibleText>
-            <AccessibleText variant="body" color="textMuted" style={{ marginBottom: SPACING.md }}>
-              Enter your password to confirm disabling two-factor authentication.
-            </AccessibleText>
-            <TextInput
-              value={disable2FAPassword}
-              onChangeText={setDisable2FAPassword}
-              placeholder="Enter your password"
-              placeholderTextColor={colors.textMuted}
-              secureTextEntry
-              autoFocus
-              editable={!updateTwoFactorMutation.isPending}
-              returnKeyType="done"
-              onSubmitEditing={handleConfirmDisable2FA}
+        <KeyboardAvoidingView
+          behavior="padding"
+          keyboardVerticalOffset={0}
+          style={styles.modalKeyboardView}
+        >
+          <Pressable
+            accessible={false}
+            style={styles.modalOverlay}
+            onPress={() => {
+              if (!updateTwoFactorMutation.isPending) {
+                setShowDisable2FAPrompt(false);
+                setDisable2FAPassword('');
+                setShowDisable2FAPassword(false);
+              }
+            }}
+          >
+            <Pressable
+              accessible={false}
               style={[
-                styles.passwordInput,
-                {
-                  color: colors.text,
-                  borderColor: colors.border,
-                  backgroundColor: colors.background,
-                },
+                styles.modalContent,
+                { backgroundColor: colors.card, maxWidth: layout.sheetMaxWidth },
               ]}
-              accessibilityLabel="Password to disable two-factor authentication"
-              accessibilityHint="Enter your account password to proceed"
-            />
-            <View style={styles.modalButtons}>
-              <AnimatedCard
-                variant="outlined"
-                disabled={updateTwoFactorMutation.isPending}
-                onPress={() => {
-                  setShowDisable2FAPrompt(false);
-                  setDisable2FAPassword('');
-                }}
-                style={{ flex: 1, marginRight: SPACING.sm, opacity: updateTwoFactorMutation.isPending ? 0.5 : 1 }}
+              onPress={(e) => e.stopPropagation()}
+            >
+              <AccessibleText variant="h3" style={{ marginBottom: SPACING.sm }}>
+                Disable 2FA
+              </AccessibleText>
+              <AccessibleText variant="body" color="textMuted" style={{ marginBottom: SPACING.md }}>
+                Enter your password to confirm disabling two-factor authentication.
+              </AccessibleText>
+              <View
+                style={[
+                  styles.passwordInputRow,
+                  { borderColor: colors.border, backgroundColor: colors.background },
+                ]}
               >
-                <AccessibleText variant="body" style={{ textAlign: 'center' }}>Cancel</AccessibleText>
-              </AnimatedCard>
-              <AnimatedCard
-                variant="filled"
-                disabled={updateTwoFactorMutation.isPending}
-                onPress={handleConfirmDisable2FA}
-                style={{ flex: 1, opacity: updateTwoFactorMutation.isPending ? 0.7 : 1 }}
-              >
-                <AccessibleText variant="body" medium customColor="#FFFFFF" style={{ textAlign: 'center' }}>
-                  {updateTwoFactorMutation.isPending ? 'Verifying...' : 'Disable'}
-                </AccessibleText>
-              </AnimatedCard>
-            </View>
-          </View>
-        </View>
+                <TextInput
+                  value={disable2FAPassword}
+                  onChangeText={setDisable2FAPassword}
+                  placeholder="Enter your password"
+                  placeholderTextColor={colors.textMuted}
+                  secureTextEntry={!showDisable2FAPassword}
+                  autoFocus
+                  editable={!updateTwoFactorMutation.isPending}
+                  returnKeyType="done"
+                  onSubmitEditing={handleConfirmDisable2FA}
+                  style={[styles.passwordInput, { color: colors.text }]}
+                  accessibilityLabel="Password to disable two-factor authentication"
+                  accessibilityHint="Enter your account password to proceed"
+                />
+                <Pressable
+                  onPress={() => setShowDisable2FAPassword((v) => !v)}
+                  style={styles.passwordToggleButton}
+                  accessibilityRole="button"
+                  accessibilityLabel={showDisable2FAPassword ? 'Hide password' : 'Show password'}
+                  hitSlop={6}
+                >
+                  {showDisable2FAPassword
+                    ? <EyeOff size={ICON_SIZE.base} color={colors.textMuted} />
+                    : <Eye size={ICON_SIZE.base} color={colors.textMuted} />}
+                </Pressable>
+              </View>
+              <View style={styles.modalButtons}>
+                <AnimatedCard
+                  variant="outlined"
+                  disabled={updateTwoFactorMutation.isPending}
+                  onPress={() => {
+                    setShowDisable2FAPrompt(false);
+                    setDisable2FAPassword('');
+                    setShowDisable2FAPassword(false);
+                  }}
+                  accessibilityLabel="Cancel disabling two-factor authentication"
+                  style={{ flex: 1, marginRight: SPACING.sm, opacity: updateTwoFactorMutation.isPending ? 0.5 : 1 }}
+                >
+                  <AccessibleText variant="body" style={{ textAlign: 'center' }}>Cancel</AccessibleText>
+                </AnimatedCard>
+                <AnimatedCard
+                  variant="filled"
+                  disabled={updateTwoFactorMutation.isPending}
+                  onPress={handleConfirmDisable2FA}
+                  accessibilityLabel="Confirm disabling two-factor authentication"
+                  accessibilityState={{ disabled: updateTwoFactorMutation.isPending, busy: updateTwoFactorMutation.isPending }}
+                  style={{ flex: 1, opacity: updateTwoFactorMutation.isPending ? 0.7 : 1 }}
+                >
+                  <AccessibleText variant="body" medium customColor="#FFFFFF" style={{ textAlign: 'center' }}>
+                    {updateTwoFactorMutation.isPending ? 'Verifying...' : 'Disable'}
+                  </AccessibleText>
+                </AnimatedCard>
+              </View>
+            </Pressable>
+          </Pressable>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* 2FA Disable OTP Verification Modal */}
@@ -1798,6 +1922,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  errorContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  retryButton: {
+    minHeight: 48,
+    minWidth: 120,
+    paddingHorizontal: SPACING.xl,
+    borderRadius: RADIUS.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalKeyboardView: {
+    flex: 1,
+  },
   modalOverlay: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.5)',
@@ -1810,13 +1949,25 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: SPACING.xl,
   },
-  passwordInput: {
+  passwordInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     height: 48,
     borderWidth: 1,
     borderRadius: 12,
-    paddingHorizontal: SPACING.md,
-    fontSize: 16,
+    paddingLeft: SPACING.md,
     marginBottom: SPACING.lg,
+  },
+  passwordInput: {
+    flex: 1,
+    height: '100%',
+    fontSize: 16,
+  },
+  passwordToggleButton: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   modalButtons: {
     flexDirection: 'row' as const,
