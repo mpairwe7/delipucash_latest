@@ -1,7 +1,7 @@
 /**
  * RewardSettingsSheet — Admin bottom sheet for configuring reward rates
  *
- * Allows admin/moderator users to update:
+ * Allows ADMIN users to update:
  * - Points awarded per completed survey
  * - Points-to-cash conversion rate (UGX per N points)
  * - Minimum withdrawal threshold (points)
@@ -10,7 +10,7 @@
  * backdrop, SlideInDown animation, and WCAG 2.2 AA accessibility.
  */
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -18,11 +18,11 @@ import {
   Modal,
   TextInput,
   KeyboardAvoidingView,
-  Platform,
   ScrollView,
   AccessibilityInfo,
   Pressable,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   FadeIn,
   FadeOut,
@@ -63,6 +63,8 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import {
   useRewardConfig,
   useUpdateRewardConfig,
+  REWARD_CONFIG_BOUNDS,
+  MAX_UGX_PER_POINT_RATIO,
 } from '@/services/configHooks';
 
 // ============================================================================
@@ -81,10 +83,15 @@ export interface RewardSettingsSheetProps {
 // ============================================================================
 
 export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetProps) {
+  const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const { colors, isDark } = useTheme();
   const { isTablet, sheetMaxWidth } = useResponsiveLayout();
-  const { data: config, isLoading } = useRewardConfig();
+  const { data: config, isLoading, isPlaceholderData } = useRewardConfig();
   const updateConfig = useUpdateRewardConfig();
+  const isSavingRef = useRef(false);
+  const syncedRef = useRef(false);
+  const wasVisibleRef = useRef(false);
 
   // Local form state
   const [pointsPerSurvey, setPointsPerSurvey] = useState('');
@@ -97,9 +104,37 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<RewardTab>('points');
 
-  // Sync form from server config when sheet opens
+  const hasChanges = useMemo(() => {
+    if (!config) return false;
+    return (
+      pointsPerSurvey.trim() !== String(config.surveyCompletionPoints) ||
+      cashNumerator.trim() !== String(config.pointsToCashNumerator) ||
+      cashDenominator.trim() !== String(config.pointsToCashDenominator) ||
+      minWithdrawal.trim() !== String(config.minWithdrawalPoints) ||
+      defaultRegularReward.trim() !== String(config.defaultRegularRewardAmount) ||
+      defaultInstantReward.trim() !== String(config.defaultInstantRewardAmount) ||
+      referralBonus.trim() !== String(config.referralBonusPoints)
+    );
+  }, [
+    config,
+    pointsPerSurvey,
+    cashNumerator,
+    cashDenominator,
+    minWithdrawal,
+    defaultRegularReward,
+    defaultInstantReward,
+    referralBonus,
+  ]);
+
   useEffect(() => {
-    if (visible && config) {
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!visible) {
+      syncedRef.current = false;
+      return;
+    }
+    if (!config) return;
+    if (justOpened || (!syncedRef.current && !isPlaceholderData && !hasChanges)) {
       setPointsPerSurvey(String(config.surveyCompletionPoints));
       setCashNumerator(String(config.pointsToCashNumerator));
       setCashDenominator(String(config.pointsToCashDenominator));
@@ -108,8 +143,9 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
       setDefaultInstantReward(String(config.defaultInstantRewardAmount));
       setReferralBonus(String(config.referralBonusPoints));
       setError(null);
+      syncedRef.current = !isPlaceholderData;
     }
-  }, [visible, config]);
+  }, [visible, config, isPlaceholderData, hasChanges]);
 
   // Live preview of the rate
   const previewText = useMemo(() => {
@@ -165,70 +201,67 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
   }, []);
 
   const validate = useCallback((): boolean => {
-    const pps = Number(pointsPerSurvey);
-    const cn = Number(cashNumerator);
-    const cd = Number(cashDenominator);
-    const mw = Number(minWithdrawal);
-    const drr = Number(defaultRegularReward);
-    const dir = Number(defaultInstantReward);
-    const rb = Number(referralBonus);
+    const checkIntBound = (
+      raw: string,
+      bounds: readonly [number, number],
+      tab: RewardTab,
+      label: string,
+    ): number | null => {
+      const trimmed = raw.trim();
+      if (!/^\d+$/.test(trimmed)) {
+        setActiveTab(tab);
+        setError(`${label} must be a whole number between ${bounds[0].toLocaleString()} and ${bounds[1].toLocaleString()}.`);
+        return null;
+      }
+      const value = Number(trimmed);
+      if (!Number.isSafeInteger(value) || value < bounds[0] || value > bounds[1]) {
+        setActiveTab(tab);
+        setError(`${label} must be between ${bounds[0].toLocaleString()} and ${bounds[1].toLocaleString()}.`);
+        return null;
+      }
+      return value;
+    };
 
-    // Points & Rates tab validations
-    if (!Number.isInteger(pps) || pps < 1) {
+    const pps = checkIntBound(pointsPerSurvey, REWARD_CONFIG_BOUNDS.surveyCompletionPoints, 'points', 'Points per survey');
+    if (pps === null) return false;
+    const cn = checkIntBound(cashNumerator, REWARD_CONFIG_BOUNDS.pointsToCashNumerator, 'points', 'Cash amount (UGX)');
+    if (cn === null) return false;
+    const cd = checkIntBound(cashDenominator, REWARD_CONFIG_BOUNDS.pointsToCashDenominator, 'points', 'Points count');
+    if (cd === null) return false;
+    if (cn / cd > MAX_UGX_PER_POINT_RATIO) {
       setActiveTab('points');
-      setError('Points per survey must be a positive whole number.');
+      setError(`Exchange rate cannot exceed ${MAX_UGX_PER_POINT_RATIO.toLocaleString()} UGX per point.`);
       return false;
     }
-    if (!Number.isInteger(cn) || cn < 1) {
-      setActiveTab('points');
-      setError('Cash amount (UGX) must be a positive whole number.');
-      return false;
-    }
-    if (!Number.isInteger(cd) || cd < 1) {
-      setActiveTab('points');
-      setError('Points count must be a positive whole number.');
-      return false;
-    }
-    if (!Number.isInteger(mw) || mw < 1) {
-      setActiveTab('points');
-      setError('Minimum withdrawal must be a positive whole number.');
-      return false;
-    }
+    const mw = checkIntBound(minWithdrawal, REWARD_CONFIG_BOUNDS.minWithdrawalPoints, 'points', 'Minimum withdrawal');
+    if (mw === null) return false;
+    const drr = checkIntBound(defaultRegularReward, REWARD_CONFIG_BOUNDS.defaultRegularRewardAmount, 'rewards', 'Default regular reward (UGX)');
+    if (drr === null) return false;
+    const dir = checkIntBound(defaultInstantReward, REWARD_CONFIG_BOUNDS.defaultInstantRewardAmount, 'rewards', 'Default instant reward (UGX)');
+    if (dir === null) return false;
+    const rb = checkIntBound(referralBonus, REWARD_CONFIG_BOUNDS.referralBonusPoints, 'rewards', 'Referral bonus (points)');
+    if (rb === null) return false;
 
-    // Rewards & Referrals tab validations
-    if (!Number.isInteger(drr) || drr < 1 || drr > 1000000) {
-      setActiveTab('rewards');
-      setError('Default regular reward must be between 1 and 1,000,000 UGX.');
-      return false;
-    }
-    if (!Number.isInteger(dir) || dir < 1 || dir > 1000000) {
-      setActiveTab('rewards');
-      setError('Default instant reward must be between 1 and 1,000,000 UGX.');
-      return false;
-    }
-    if (!Number.isInteger(rb) || rb < 1 || rb > 10000) {
-      setActiveTab('rewards');
-      setError('Referral bonus must be between 1 and 10,000 points.');
-      return false;
-    }
     setError(null);
     return true;
   }, [pointsPerSurvey, cashNumerator, cashDenominator, minWithdrawal, defaultRegularReward, defaultInstantReward, referralBonus]);
 
   const handleSave = useCallback(async () => {
+    if (isSavingRef.current || updateConfig.isPending || !hasChanges) return;
     if (!validate()) return;
 
+    isSavingRef.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
       await updateConfig.mutateAsync({
-        surveyCompletionPoints: Number(pointsPerSurvey),
-        pointsToCashNumerator: Number(cashNumerator),
-        pointsToCashDenominator: Number(cashDenominator),
-        minWithdrawalPoints: Number(minWithdrawal),
-        defaultRegularRewardAmount: Number(defaultRegularReward),
-        defaultInstantRewardAmount: Number(defaultInstantReward),
-        referralBonusPoints: Number(referralBonus),
+        surveyCompletionPoints: Number(pointsPerSurvey.trim()),
+        pointsToCashNumerator: Number(cashNumerator.trim()),
+        pointsToCashDenominator: Number(cashDenominator.trim()),
+        minWithdrawalPoints: Number(minWithdrawal.trim()),
+        defaultRegularRewardAmount: Number(defaultRegularReward.trim()),
+        defaultInstantRewardAmount: Number(defaultInstantReward.trim()),
+        referralBonusPoints: Number(referralBonus.trim()),
       });
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -237,15 +270,19 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
     } catch (err: any) {
       setError(err.message || 'Failed to save settings.');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      isSavingRef.current = false;
     }
-  }, [validate, pointsPerSurvey, cashNumerator, cashDenominator, minWithdrawal, defaultRegularReward, defaultInstantReward, referralBonus, updateConfig, onClose]);
+  }, [hasChanges, validate, pointsPerSurvey, cashNumerator, cashDenominator, minWithdrawal, defaultRegularReward, defaultInstantReward, referralBonus, updateConfig, onClose]);
 
   const handleClose = useCallback(() => {
-    if (!updateConfig.isPending) {
+    if (!updateConfig.isPending && !isSavingRef.current) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       onClose();
     }
   }, [updateConfig.isPending, onClose]);
+
+  const isSaveDisabled = !hasChanges || updateConfig.isPending || isLoading || isPlaceholderData;
 
   return (
     <Modal
@@ -259,19 +296,24 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
     >
       <KeyboardAvoidingView
         style={styles.root}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
+        keyboardVerticalOffset={0}
       >
         {/* Backdrop */}
-        <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={StyleSheet.absoluteFill}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={handleClose}>
+        <Animated.View
+          entering={reduceMotion ? undefined : FadeIn.duration(200)}
+          exiting={reduceMotion ? undefined : FadeOut.duration(150)}
+          style={StyleSheet.absoluteFill}
+        >
+          <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={handleClose}>
             <BlurView intensity={isDark ? 40 : 25} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
           </Pressable>
         </Animated.View>
 
         {/* Sheet */}
         <Animated.View
-          entering={SlideInDown.springify().damping(20).stiffness(200)}
-          exiting={SlideOutDown.duration(200)}
+          entering={reduceMotion ? undefined : SlideInDown.springify().damping(20).stiffness(200)}
+          exiting={reduceMotion ? undefined : SlideOutDown.duration(200)}
           style={[
             styles.sheet,
             isTablet && { maxWidth: sheetMaxWidth, alignSelf: 'center', width: '100%' },
@@ -325,6 +367,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   hint="How many points a user earns for each survey"
                   value={pointsPerSurvey}
                   onChangeText={setPointsPerSurvey}
+                  editable={!updateConfig.isPending}
                   colors={colors}
                 />
 
@@ -350,6 +393,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                         }]}
                         value={cashNumerator}
                         onChangeText={setCashNumerator}
+                        editable={!updateConfig.isPending}
                         keyboardType="number-pad"
                         accessibilityLabel="UGX amount"
                         accessibilityHint="Cash amount users receive"
@@ -366,6 +410,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                         }]}
                         value={cashDenominator}
                         onChangeText={setCashDenominator}
+                        editable={!updateConfig.isPending}
                         keyboardType="number-pad"
                         accessibilityLabel="Points count"
                         accessibilityHint="Number of points for the cash amount"
@@ -373,7 +418,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                     </View>
                   </View>
                   {previewText && (
-                    <Animated.View entering={FadeIn.duration(200)}>
+                    <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(200)}>
                       <Text style={[styles.previewText, { color: colors.success }]}>
                         {previewText}
                       </Text>
@@ -388,6 +433,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   hint="Users must reach this many points before withdrawing"
                   value={minWithdrawal}
                   onChangeText={setMinWithdrawal}
+                  editable={!updateConfig.isPending}
                   colors={colors}
                 />
 
@@ -408,10 +454,11 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   hint="Auto-filled when creating regular reward questions"
                   value={defaultRegularReward}
                   onChangeText={setDefaultRegularReward}
+                  editable={!updateConfig.isPending}
                   colors={colors}
                 />
                 {regularRewardPreview && (
-                  <Animated.View entering={FadeIn.duration(200)} style={{ marginTop: -SPACING.sm }}>
+                  <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(200)} style={{ marginTop: -SPACING.sm }}>
                     <Text style={[styles.previewText, { color: colors.success }]}>
                       {regularRewardPreview}
                     </Text>
@@ -425,10 +472,11 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   hint="Auto-filled when creating instant reward questions"
                   value={defaultInstantReward}
                   onChangeText={setDefaultInstantReward}
+                  editable={!updateConfig.isPending}
                   colors={colors}
                 />
                 {instantRewardPreview && (
-                  <Animated.View entering={FadeIn.duration(200)} style={{ marginTop: -SPACING.sm }}>
+                  <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(200)} style={{ marginTop: -SPACING.sm }}>
                     <Text style={[styles.previewText, { color: colors.success }]}>
                       {instantRewardPreview}
                     </Text>
@@ -442,10 +490,11 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   hint="Points awarded to both referrer and new user on signup"
                   value={referralBonus}
                   onChangeText={setReferralBonus}
+                  editable={!updateConfig.isPending}
                   colors={colors}
                 />
                 {referralBonusPreview && (
-                  <Animated.View entering={FadeIn.duration(200)} style={{ marginTop: -SPACING.sm }}>
+                  <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(200)} style={{ marginTop: -SPACING.sm }}>
                     <Text style={[styles.previewText, { color: colors.success }]}>
                       {referralBonusPreview}
                     </Text>
@@ -457,7 +506,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
             {/* Error */}
             {error && (
               <Animated.View
-                entering={FadeIn.duration(200)}
+                entering={reduceMotion ? undefined : FadeIn.duration(200)}
                 style={[styles.errorBanner, { backgroundColor: withAlpha(colors.error, 0.08) }]}
                 accessibilityRole="alert"
                 accessibilityLiveRegion="assertive"
@@ -469,12 +518,21 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
           </ScrollView>
 
           {/* Footer */}
-          <View style={[styles.footer, { borderTopColor: withAlpha(colors.border, 0.3) }]}>
+          <View
+            style={[
+              styles.footer,
+              {
+                borderTopColor: withAlpha(colors.border, 0.3),
+                paddingBottom: Math.max(SPACING.lg, insets.bottom + SPACING.sm),
+              },
+            ]}
+          >
             <PrimaryButton
               title={updateConfig.isPending ? 'Saving...' : 'Save Changes'}
               onPress={handleSave}
-              disabled={updateConfig.isPending || isLoading}
+              disabled={isSaveDisabled}
               loading={updateConfig.isPending}
+              accessibilityState={{ disabled: isSaveDisabled, busy: updateConfig.isPending }}
               style={styles.saveButton}
             />
           </View>
@@ -642,10 +700,11 @@ interface SettingFieldProps {
   hint: string;
   value: string;
   onChangeText: (text: string) => void;
+  editable?: boolean;
   colors: ReturnType<typeof useTheme>['colors'];
 }
 
-function SettingField({ icon, label, hint, value, onChangeText, colors }: SettingFieldProps) {
+function SettingField({ icon, label, hint, value, onChangeText, editable = true, colors }: SettingFieldProps) {
   return (
     <View style={styles.fieldGroup}>
       <View style={styles.fieldHeader}>
@@ -661,9 +720,11 @@ function SettingField({ icon, label, hint, value, onChangeText, colors }: Settin
         }]}
         value={value}
         onChangeText={onChangeText}
+        editable={editable}
         keyboardType="number-pad"
         accessibilityLabel={label}
         accessibilityHint={hint}
+        accessibilityState={{ disabled: !editable }}
       />
     </View>
   );
@@ -712,8 +773,8 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   closeBtn: {
-    width: 32,
-    height: 32,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.full,
     alignItems: 'center',
     justifyContent: 'center',

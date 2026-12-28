@@ -1,11 +1,11 @@
 /**
  * SubscriptionSettingsSheet — Admin bottom sheet for configuring subscription plan prices
  *
- * Allows admin/moderator users to update UGX prices for all 15 subscription
+ * Allows ADMIN users to update UGX prices for all 15 subscription
  * plans (8 survey + 7 video). Follows the RewardSettingsSheet pattern.
  */
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -13,11 +13,11 @@ import {
   Modal,
   TextInput,
   KeyboardAvoidingView,
-  Platform,
   ScrollView,
   AccessibilityInfo,
   Pressable,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, {
   FadeIn,
   FadeOut,
@@ -54,6 +54,7 @@ import { PrimaryButton } from '@/components/PrimaryButton';
 import {
   useSubscriptionPriceConfig,
   useUpdateSubscriptionPriceConfig,
+  SUBSCRIPTION_PRICE_BOUNDS,
   type SubscriptionPriceConfig,
 } from '@/services/configHooks';
 
@@ -105,54 +106,85 @@ const ALL_FIELDS = [...SURVEY_FIELDS, ...VIDEO_FIELDS];
 // ============================================================================
 
 export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSettingsSheetProps) {
+  const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
   const { colors, isDark } = useTheme();
   const { isTablet, sheetMaxWidth } = useResponsiveLayout();
-  const { data: config, isLoading } = useSubscriptionPriceConfig();
+  const { data: config, isLoading, isPlaceholderData } = useSubscriptionPriceConfig();
   const updateConfig = useUpdateSubscriptionPriceConfig();
+  const isSavingRef = useRef(false);
+  const syncedRef = useRef(false);
+  const wasVisibleRef = useRef(false);
 
   // Local form state — keyed by field name
   const [values, setValues] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<PricingTab>('survey');
 
-  // Sync form from server config when sheet opens
+  const updateField = useCallback((key: string, text: string) => {
+    setValues(prev => ({ ...prev, [key]: text }));
+  }, []);
+
+  const changedFields = useMemo(() => {
+    const diff: Partial<SubscriptionPriceConfig> = {};
+    if (!config) return diff;
+    for (const { key } of ALL_FIELDS) {
+      const raw = (values[key] ?? '').trim();
+      if (raw !== String(config[key])) {
+        diff[key] = raw === '' ? Number.NaN : Number(raw);
+      }
+    }
+    return diff;
+  }, [config, values]);
+
+  const hasChanges = Object.keys(changedFields).length > 0;
+
   useEffect(() => {
-    if (!visible) return;
-    setError(null);
-    if (config) {
+    const justOpened = visible && !wasVisibleRef.current;
+    wasVisibleRef.current = visible;
+    if (!visible) {
+      syncedRef.current = false;
+      return;
+    }
+    if (!config) return;
+    if (justOpened || (!syncedRef.current && !isPlaceholderData && !hasChanges)) {
       const initial: Record<string, string> = {};
       for (const { key } of ALL_FIELDS) {
         initial[key] = String(config[key]);
       }
       setValues(initial);
+      setError(null);
+      syncedRef.current = !isPlaceholderData;
     }
-  }, [visible, config]);
+  }, [visible, config, isPlaceholderData, hasChanges]);
 
-  const updateField = useCallback((key: string, text: string) => {
-    setValues(prev => ({ ...prev, [key]: text }));
-  }, []);
+  const validateChangedFields = useCallback((): boolean => {
+    const validateGroup = (fields: PriceField[], tab: PricingTab): boolean => {
+      for (const { key, label } of fields) {
+        if (!(key in changedFields)) continue;
+        const raw = (values[key] ?? '').trim();
+        const v = Number(raw);
+        if (
+          !/^\d+$/.test(raw) ||
+          !Number.isSafeInteger(v) ||
+          v < SUBSCRIPTION_PRICE_BOUNDS.min ||
+          v > SUBSCRIPTION_PRICE_BOUNDS.max
+        ) {
+          setActiveTab(tab);
+          setError(
+            `${label} must be an integer between ${SUBSCRIPTION_PRICE_BOUNDS.min.toLocaleString()} and ${SUBSCRIPTION_PRICE_BOUNDS.max.toLocaleString()} UGX.`
+          );
+          return false;
+        }
+      }
+      return true;
+    };
 
-  const validate = useCallback((): boolean => {
-    // Check survey fields first, then video — auto-switch to the tab with the error
-    for (const { key, label } of SURVEY_FIELDS) {
-      const v = Number(values[key]);
-      if (!Number.isInteger(v) || v < 100 || v > 10_000_000) {
-        setActiveTab('survey');
-        setError(`${label} must be an integer between 100 and 10,000,000 UGX.`);
-        return false;
-      }
-    }
-    for (const { key, label } of VIDEO_FIELDS) {
-      const v = Number(values[key]);
-      if (!Number.isInteger(v) || v < 100 || v > 10_000_000) {
-        setActiveTab('video');
-        setError(`${label} must be an integer between 100 and 10,000,000 UGX.`);
-        return false;
-      }
-    }
+    if (!validateGroup(SURVEY_FIELDS, 'survey')) return false;
+    if (!validateGroup(VIDEO_FIELDS, 'video')) return false;
     setError(null);
     return true;
-  }, [values]);
+  }, [changedFields, values]);
 
   const handleTabChange = useCallback((tab: PricingTab) => {
     setActiveTab(tab);
@@ -160,16 +192,14 @@ export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSett
   }, []);
 
   const handleSave = useCallback(async () => {
-    if (!validate()) return;
+    if (isSavingRef.current || updateConfig.isPending || !hasChanges) return;
+    if (!validateChangedFields()) return;
 
+    isSavingRef.current = true;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
-      const payload: Partial<SubscriptionPriceConfig> = {};
-      for (const { key } of ALL_FIELDS) {
-        (payload as any)[key] = Number(values[key]);
-      }
-      await updateConfig.mutateAsync(payload);
+      await updateConfig.mutateAsync(changedFields);
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       AccessibilityInfo.announceForAccessibility('Subscription pricing saved successfully');
@@ -177,15 +207,19 @@ export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSett
     } catch (err: any) {
       setError(err.message || 'Failed to save settings.');
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      isSavingRef.current = false;
     }
-  }, [validate, values, updateConfig, onClose]);
+  }, [hasChanges, validateChangedFields, changedFields, updateConfig, onClose]);
 
   const handleClose = useCallback(() => {
-    if (!updateConfig.isPending) {
+    if (!updateConfig.isPending && !isSavingRef.current) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
       onClose();
     }
   }, [updateConfig.isPending, onClose]);
+
+  const isSaveDisabled = !hasChanges || updateConfig.isPending || isLoading || isPlaceholderData;
 
   return (
     <Modal
@@ -199,19 +233,24 @@ export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSett
     >
       <KeyboardAvoidingView
         style={styles.root}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior="padding"
+        keyboardVerticalOffset={0}
       >
         {/* Backdrop */}
-        <Animated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={StyleSheet.absoluteFill}>
-          <Pressable style={StyleSheet.absoluteFill} onPress={handleClose}>
+        <Animated.View
+          entering={reduceMotion ? undefined : FadeIn.duration(200)}
+          exiting={reduceMotion ? undefined : FadeOut.duration(150)}
+          style={StyleSheet.absoluteFill}
+        >
+          <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={handleClose}>
             <BlurView intensity={isDark ? 40 : 25} tint={isDark ? 'dark' : 'light'} style={StyleSheet.absoluteFill} />
           </Pressable>
         </Animated.View>
 
         {/* Sheet */}
         <Animated.View
-          entering={SlideInDown.springify().damping(20).stiffness(200)}
-          exiting={SlideOutDown.duration(200)}
+          entering={reduceMotion ? undefined : SlideInDown.springify().damping(20).stiffness(200)}
+          exiting={reduceMotion ? undefined : SlideOutDown.duration(200)}
           style={[
             styles.sheet,
             isTablet && { maxWidth: sheetMaxWidth, alignSelf: 'center', width: '100%' },
@@ -263,6 +302,7 @@ export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSett
                 label={label}
                 value={values[key] || ''}
                 onChangeText={updateField}
+                editable={!updateConfig.isPending}
                 colors={colors}
               />
             ))}
@@ -270,7 +310,7 @@ export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSett
             {/* Error */}
             {error && (
               <Animated.View
-                entering={FadeIn.duration(200)}
+                entering={reduceMotion ? undefined : FadeIn.duration(200)}
                 style={[styles.errorBanner, { backgroundColor: withAlpha(colors.error, 0.08) }]}
                 accessibilityRole="alert"
                 accessibilityLiveRegion="assertive"
@@ -282,12 +322,21 @@ export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSett
           </ScrollView>
 
           {/* Footer */}
-          <View style={[styles.footer, { borderTopColor: withAlpha(colors.border, 0.3) }]}>
+          <View
+            style={[
+              styles.footer,
+              {
+                borderTopColor: withAlpha(colors.border, 0.3),
+                paddingBottom: Math.max(SPACING.lg, insets.bottom + SPACING.sm),
+              },
+            ]}
+          >
             <PrimaryButton
               title={updateConfig.isPending ? 'Saving...' : 'Save Changes'}
               onPress={handleSave}
-              disabled={updateConfig.isPending || isLoading}
+              disabled={isSaveDisabled}
               loading={updateConfig.isPending}
+              accessibilityState={{ disabled: isSaveDisabled, busy: updateConfig.isPending }}
               style={styles.saveButton}
             />
           </View>
@@ -454,6 +503,7 @@ interface PriceFieldRowProps {
   label: string;
   value: string;
   onChangeText: (key: string, text: string) => void;
+  editable?: boolean;
   colors: ReturnType<typeof useTheme>['colors'];
 }
 
@@ -462,6 +512,7 @@ const PriceFieldRow = React.memo(function PriceFieldRow({
   label,
   value,
   onChangeText,
+  editable = true,
   colors,
 }: PriceFieldRowProps) {
   const numValue = Number(value);
@@ -485,9 +536,11 @@ const PriceFieldRow = React.memo(function PriceFieldRow({
           }]}
           value={value}
           onChangeText={handleChange}
+          editable={editable}
           keyboardType="number-pad"
           accessibilityLabel={`${label} price`}
           accessibilityHint="Enter price in UGX"
+          accessibilityState={{ disabled: !editable }}
         />
         {preview && (
           <Text style={[styles.previewText, { color: colors.success }]}>{preview}</Text>
@@ -540,8 +593,8 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   closeBtn: {
-    width: 32,
-    height: 32,
+    width: COMPONENT_SIZE.touchTarget,
+    height: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.full,
     alignItems: 'center',
     justifyContent: 'center',

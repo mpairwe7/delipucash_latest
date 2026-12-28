@@ -586,58 +586,83 @@ export const uploadQuestions = async (req, res) => {
     return res.status(400).json({ message: 'questions must be a non-empty array of up to 200 items' });
   }
 
-  // Check if the user exists
   const userExists = await prisma.appUser.findUnique({
     where: { id: userId },
+    select: { id: true },
   });
 
   if (!userExists) {
-    console.error('User not found:', userId);
     return res.status(404).json({ message: 'User not found' });
   }
 
   try {
-    // Format questions with userId
-    const formattedQuestions = questions.map((q) => ({
-      ...q,
-      userId,
-      options: q.options || [],
-      correctAnswers: q.correctAnswers || [],
-      placeholder: q.placeholder || '',
-      minValue: q.minValue || null,
-      maxValue: q.maxValue || null,
-    }));
+    const formattedQuestions = [];
+    for (const q of questions) {
+      if (!q || typeof q !== 'object') continue;
+      const text = typeof q.text === 'string' ? q.text.trim() : '';
+      if (!text || text.length > 2000) continue;
 
-    // Log formatted questions
-    console.log('Formatted Questions:', JSON.stringify(formattedQuestions, null, 2));
+      const type = typeof q.type === 'string' && q.type.trim()
+        ? q.type.trim().slice(0, 64)
+        : 'single_choice';
 
-    // Use createMany for bulk insert (without skipDuplicates)
-    const createdQuestions = await prisma.uploadQuestion.createMany({
+      const options = (Array.isArray(q.options)
+        ? q.options.map((o) => String(o ?? '').trim()).filter(Boolean)
+        : q.options && typeof q.options === 'object'
+          ? Object.values(q.options).map((o) => String(o ?? '').trim()).filter(Boolean)
+          : []
+      ).slice(0, 20);
+
+      const rawAnswers = q.correctAnswers !== undefined ? q.correctAnswers : q.correctAnswer;
+      const correctAnswers = Array.isArray(rawAnswers)
+        ? rawAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
+        : typeof rawAnswers === 'string' && rawAnswers.trim()
+          ? [rawAnswers.trim()]
+          : [];
+
+      const placeholder = typeof q.placeholder === 'string'
+        ? q.placeholder.trim().slice(0, 300)
+        : '';
+
+      const parseOptionalInt = (val) => {
+        if (val === undefined || val === null || val === '') return null;
+        if (typeof val === 'boolean' || Array.isArray(val)) return null;
+        const n = Number(val);
+        return Number.isSafeInteger(n) ? n : null;
+      };
+
+      const minValue = parseOptionalInt(q.minValue);
+      const maxValue = parseOptionalInt(q.maxValue);
+      if (minValue !== null && maxValue !== null && minValue > maxValue) continue;
+
+      formattedQuestions.push({
+        text,
+        type,
+        options,
+        correctAnswers,
+        placeholder,
+        minValue,
+        maxValue,
+        userId,
+      });
+    }
+
+    if (formattedQuestions.length === 0) {
+      return res.status(400).json({ message: 'No valid questions provided' });
+    }
+
+    const uploadedQuestions = await prisma.uploadQuestion.createManyAndReturn({
       data: formattedQuestions,
     });
 
-    // Fetch the newly created questions to return them in the response
-    const uploadedQuestions = await prisma.uploadQuestion.findMany({
-      where: {
-        userId,
-        text: { in: formattedQuestions.map((q) => q.text) },
-      },
-    });
-
-    // Log successful upload
-    console.log('Questions uploaded successfully. Count:', createdQuestions.count);
-
-    // Return the array of uploaded questions
-    res.status(201).json({
+    return res.status(201).json({
       message: 'Questions uploaded successfully.',
-      count: createdQuestions.count,
-      questions: uploadedQuestions, // Include the array of uploaded questions
+      count: uploadedQuestions.length,
+      questions: uploadedQuestions,
     });
   } catch (error) {
-    // Log the error
     console.error('Error uploading questions:', error);
-
-    res.status(500).json({ message: 'Error uploading questions' });
+    return res.status(500).json({ message: 'Error uploading questions' });
   }
 };
 

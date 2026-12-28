@@ -13,6 +13,7 @@ import { useInstantRewardStore, REWARD_CONSTANTS } from "@/store";
 import { useRewardConfig, pointsToUgx } from "@/services/configHooks";
 import { useShallow } from "zustand/react/shallow";
 import { useAuth } from "@/utils/auth/useAuth";
+import { canManageRewards } from "@/utils/permissions";
 import { triggerHaptic } from "@/utils/quiz-utils";
 import { useToast } from "@/components/ui/Toast";
 import { RewardSessionSummary, RedemptionModal, SessionClosedModal } from "@/components/quiz";
@@ -383,11 +384,7 @@ export default function InstantRewardQuestionsScreen(): React.ReactElement {
     return map;
   }, [serverAttempts]);
 
-  /**
-   * Role-based access control: Check user's role field from backend
-   * instead of inferring from email address (which is insecure)
-   */
-  const isAdmin = user?.role === "ADMIN" || user?.role === "MODERATOR";
+  const isAdmin = canManageRewards(user?.role);
 
   const activeQuestions = useMemo<RewardListItem[]>(() => {
     const now = new Date();

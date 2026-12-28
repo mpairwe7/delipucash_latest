@@ -27,10 +27,12 @@ import {
 } from "@/components/reward";
 import type { WizardStep } from "@/components/reward";
 import { useCreateRewardQuestion } from "@/services/hooks";
-import { UserRole } from "@/types";
+import { canManageRewards } from "@/utils/permissions";
 import type { RewardQuestionType, AnswerMatchMode } from "@/types";
 import { triggerHaptic } from "@/utils/quiz-utils";
 import { useToast } from "@/components/ui/Toast";
+import { useReducedMotion } from "@/utils/accessibility";
+import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import {
   BORDER_WIDTH,
   COMPONENT_SIZE,
@@ -55,7 +57,6 @@ import React, { useState, useCallback, useRef, useEffect, useMemo } from "react"
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -66,10 +67,10 @@ import {
 import Animated, { SlideInRight, SlideOutLeft } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  pointsToCash,
-  cashToPoints,
-} from "@/store/InstantRewardStore";
-import { useRewardConfig } from "@/services/configHooks";
+  useRewardConfig,
+  pointsToUgx,
+  ugxToPoints,
+} from "@/services/configHooks";
 
 // ============================================================================
 // CONSTANTS
@@ -90,20 +91,20 @@ const MIN_QUESTION_LENGTH = 10;
 
 export default function RegularRewardUploadScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
+  const { isTablet, contentMaxWidth } = useResponsiveLayout();
   const { colors, statusBarStyle } = useTheme();
   const { data: user, loading: userLoading } = useUser();
   const createQuestion = useCreateRewardQuestion();
   const { showToast } = useToast();
   const { data: rewardConfig, isLoading: configLoading } = useRewardConfig();
   const submitDebounceRef = useRef(false);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navigateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
   // Cleanup timers on unmount
   useEffect(() => {
     return () => {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       if (navigateTimerRef.current) clearTimeout(navigateTimerRef.current);
     };
   }, []);
@@ -128,24 +129,38 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
   const [expiryDays, setExpiryDays] = useState("");
   const [maxWinners, setMaxWinners] = useState("");
 
-  // Bidirectional sync: UGX ↔ Points
+  // Bidirectional sync: UGX ↔ Points using config-driven rate
+  const effectiveConfig = useMemo(
+    () =>
+      rewardConfig ?? {
+        surveyCompletionPoints: 10,
+        pointsToCashNumerator: 2000,
+        pointsToCashDenominator: 50,
+        minWithdrawalPoints: 50,
+        defaultRegularRewardAmount: 200,
+        defaultInstantRewardAmount: 500,
+        referralBonusPoints: 60,
+      },
+    [rewardConfig],
+  );
+
   const handleRewardAmountChange = useCallback((text: string) => {
     setRewardAmount(text);
     if (isSyncingRef.current) return;
     isSyncingRef.current = true;
     const ugx = parseFloat(text);
-    setRewardPoints(isNaN(ugx) || ugx <= 0 ? "" : String(cashToPoints(ugx)));
+    setRewardPoints(Number.isNaN(ugx) || ugx <= 0 ? "" : String(ugxToPoints(ugx, effectiveConfig)));
     isSyncingRef.current = false;
-  }, []);
+  }, [effectiveConfig]);
 
   const handleRewardPointsChange = useCallback((text: string) => {
     setRewardPoints(text);
     if (isSyncingRef.current) return;
     isSyncingRef.current = true;
     const pts = parseFloat(text);
-    setRewardAmount(isNaN(pts) || pts <= 0 ? "" : String(pointsToCash(pts)));
+    setRewardAmount(Number.isNaN(pts) || pts <= 0 ? "" : String(pointsToUgx(pts, effectiveConfig)));
     isSyncingRef.current = false;
-  }, []);
+  }, [effectiveConfig]);
 
   const handleOptionChange = useCallback((index: number, value: string) => {
     setOptions((prev) => {
@@ -174,14 +189,11 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
 
   // ── Default reward toggle ──────────────────────────────────────────────
 
-  const defaultRegularAmount = rewardConfig?.defaultRegularRewardAmount ?? 500;
-  const defaultRegularPoints = useMemo(() => {
-    if (!rewardConfig) return Math.ceil(defaultRegularAmount / 125) || 1;
-    return Math.ceil(
-      (defaultRegularAmount * rewardConfig.pointsToCashDenominator) /
-        rewardConfig.pointsToCashNumerator,
-    );
-  }, [rewardConfig, defaultRegularAmount]);
+  const defaultRegularAmount = effectiveConfig.defaultRegularRewardAmount;
+  const defaultRegularPoints = useMemo(
+    () => ugxToPoints(defaultRegularAmount, effectiveConfig),
+    [effectiveConfig, defaultRegularAmount],
+  );
 
   const handleDefaultToggle = useCallback(
     (useDefault: boolean) => {
@@ -260,33 +272,36 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
       }
       case 1: {
         if (!useDefaultReward) {
-          const parsedReward = parseFloat(rewardAmount);
-          if (!rewardAmount.trim() || isNaN(parsedReward) || parsedReward < 1 || parsedReward > 1_000_000) {
+          const rewardRaw = rewardAmount.trim();
+          const parsedReward = Number(rewardRaw);
+          if (!/^\d+$/.test(rewardRaw) || !Number.isSafeInteger(parsedReward) || parsedReward < 1 || parsedReward > 1_000_000) {
             triggerHaptic("warning");
             showToast({
-              message: "Reward amount must be between 1 and 1,000,000 UGX",
+              message: "Reward amount must be a whole number between 1 and 1,000,000 UGX",
               type: "warning",
             });
             return false;
           }
         }
         if (expiryDays.trim()) {
-          const parsed = parseInt(expiryDays);
-          if (isNaN(parsed) || parsed < 1 || parsed > 365) {
+          const expiryRaw = expiryDays.trim();
+          const parsed = Number(expiryRaw);
+          if (!/^\d+$/.test(expiryRaw) || parsed < 1 || parsed > 365) {
             triggerHaptic("warning");
             showToast({
-              message: "Expiry must be between 1 and 365 days",
+              message: "Expiry must be a whole number between 1 and 365 days",
               type: "warning",
             });
             return false;
           }
         }
         if (maxWinners.trim()) {
-          const parsed = parseInt(maxWinners);
-          if (isNaN(parsed) || parsed < 1 || parsed > 100) {
+          const winnersRaw = maxWinners.trim();
+          const parsed = Number(winnersRaw);
+          if (!/^\d+$/.test(winnersRaw) || parsed < 1 || parsed > 10) {
             triggerHaptic("warning");
             showToast({
-              message: "Max winners must be between 1 and 100",
+              message: "Max winners must be a whole number between 1 and 10",
               type: "warning",
             });
             return false;
@@ -322,14 +337,9 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
   // ── Submit ──────────────────────────────────────────────────────────────
 
   const handleSubmit = useCallback(async () => {
-    // Validate ALL steps before submitting (guards against step-indicator bypass)
     if (!validateStep(0) || !validateStep(1)) return;
-
-    if (submitDebounceRef.current) return;
+    if (submitDebounceRef.current || createQuestion.isPending) return;
     submitDebounceRef.current = true;
-    debounceTimerRef.current = setTimeout(() => {
-      submitDebounceRef.current = false;
-    }, 1000);
 
     if (!user) {
       triggerHaptic("error");
@@ -341,16 +351,13 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
       return;
     }
 
-    const parsedReward = useDefaultReward ? 0 : parseFloat(rewardAmount);
-
-    // Build optional fields
-    const parsedExpiryDays = expiryDays.trim() ? parseInt(expiryDays) : undefined;
+    const parsedReward = useDefaultReward ? 0 : Number(rewardAmount.trim());
+    const parsedExpiryDays = expiryDays.trim() ? Number(expiryDays.trim()) : undefined;
     const expiryTime = parsedExpiryDays
       ? new Date(Date.now() + parsedExpiryDays * 24 * 60 * 60 * 1000).toISOString()
       : undefined;
-    const parsedMaxWinners = maxWinners.trim() ? parseInt(maxWinners) : undefined;
+    const parsedMaxWinners = maxWinners.trim() ? Number(maxWinners.trim()) : undefined;
 
-    // Branch payload on questionType
     const isTextInput = questionType === "text_input";
     const optionsPayload = isTextInput
       ? buildTextInputOptionsPayload(textPlaceholder, textHint, textMaxLength)
@@ -381,13 +388,14 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
       resetForm();
       navigateTimerRef.current = setTimeout(() => router.back(), 2000);
     } catch (error) {
-      submitDebounceRef.current = false;
       triggerHaptic("error");
       showToast({
         message:
           error instanceof Error ? error.message : "Failed to create question",
         type: "error",
       });
+    } finally {
+      submitDebounceRef.current = false;
     }
   }, [user, questionType, questionText, options, correctAnswerIndex, acceptedAnswers, matchMode, textPlaceholder, textHint, textMaxLength, useDefaultReward, rewardAmount, expiryDays, maxWinners, createQuestion, showToast, resetForm, validateStep]);
 
@@ -427,14 +435,9 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
 
   // ── Derived values ──────────────────────────────────────────────────────
 
-  const conversionHint = rewardConfig
-    ? `${rewardConfig.pointsToCashDenominator} points = ${rewardConfig.pointsToCashNumerator} UGX`
-    : "1 point = 100 UGX";
+  const conversionHint = `${effectiveConfig.pointsToCashDenominator} points = ${effectiveConfig.pointsToCashNumerator.toLocaleString()} UGX`;
 
-  // ── Admin access check (after all hooks) ──────────────────────────────
-
-  const isAdmin =
-    user?.role === UserRole.ADMIN || user?.role === UserRole.MODERATOR;
+  const isAdmin = canManageRewards(user?.role);
 
   if (userLoading) {
     return (
@@ -451,7 +454,7 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
         <StatusBar style={statusBarStyle} />
         <Text style={[styles.accessDeniedTitle, { color: colors.text }]}>Access Denied</Text>
         <Text style={[styles.accessDeniedSubtitle, { color: colors.textMuted }]}>
-          Only administrators can create reward questions.
+          Only administrators and moderators can create reward questions.
         </Text>
         <PrimaryButton title="Go Back" onPress={() => router.back()} style={{ marginTop: SPACING.lg }} />
       </View>
@@ -474,7 +477,11 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
   };
 
   const renderQuestionStep = () => (
-    <Animated.View entering={SlideInRight} exiting={SlideOutLeft} key="step-0">
+    <Animated.View
+      entering={reduceMotion ? undefined : SlideInRight}
+      exiting={reduceMotion ? undefined : SlideOutLeft}
+      key="step-0"
+    >
       <SectionHeader
         title="Question & Answers"
         subtitle="Create a reward question"
@@ -566,7 +573,11 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
   );
 
   const renderRewardsStep = () => (
-    <Animated.View entering={SlideInRight} exiting={SlideOutLeft} key="step-1">
+    <Animated.View
+      entering={reduceMotion ? undefined : SlideInRight}
+      exiting={reduceMotion ? undefined : SlideOutLeft}
+      key="step-1"
+    >
       <SectionHeader
         title="Reward Settings"
         subtitle="Configure reward amount and optional limits"
@@ -607,7 +618,7 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
           />
         </View>
         <View style={[styles.formGroup, { flex: 1, marginLeft: SPACING.xs }]}>
-          <Text style={[styles.label, { color: colors.text }]}>Max Winners</Text>
+          <Text style={[styles.label, { color: colors.text }]}>Max Winners (1-10)</Text>
           <TextInput
             style={[
               styles.uploadInput,
@@ -617,12 +628,12 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
                 backgroundColor: colors.card,
               },
             ]}
-            placeholder="Unlimited"
+            placeholder="Default (2)"
             placeholderTextColor={colors.textMuted}
             value={maxWinners}
             onChangeText={setMaxWinners}
             keyboardType="numeric"
-            accessibilityLabel="Maximum number of winners (optional)"
+            accessibilityLabel="Maximum number of winners (1 to 10, defaults to 2)"
           />
         </View>
       </View>
@@ -639,7 +650,11 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
       : [];
 
     return (
-      <Animated.View entering={SlideInRight} exiting={SlideOutLeft} key="step-2">
+      <Animated.View
+        entering={reduceMotion ? undefined : SlideInRight}
+        exiting={reduceMotion ? undefined : SlideOutLeft}
+        key="step-2"
+      >
         <SectionHeader
           title="Review"
           subtitle="Confirm all details before submitting"
@@ -749,9 +764,7 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
             value={
               useDefaultReward
                 ? `${defaultRegularPoints} points`
-                : rewardConfig
-                  ? `${Math.ceil((parsedReward * rewardConfig.pointsToCashDenominator) / rewardConfig.pointsToCashNumerator)} points`
-                  : `${Math.ceil(parsedReward / 125) || 1} points`
+                : `${ugxToPoints(parsedReward, effectiveConfig)} points`
             }
           />
           <ReviewRow
@@ -760,7 +773,7 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
           />
           <ReviewRow
             label="Max Winners"
-            value={maxWinners.trim() ? maxWinners : "Unlimited"}
+            value={maxWinners.trim() ? maxWinners : "Default (2)"}
           />
         </View>
       </Animated.View>
@@ -774,8 +787,8 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
       <StatusBar style={statusBarStyle} />
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 24 : 0}
+        behavior="padding"
+        keyboardVerticalOffset={0}
       >
         <ScrollView
           ref={scrollRef}
@@ -786,6 +799,7 @@ export default function RegularRewardUploadScreen(): React.ReactElement {
               paddingTop: insets.top + SPACING.lg,
               paddingBottom: SPACING["2xl"],
             },
+            isTablet && { maxWidth: contentMaxWidth, width: "100%", alignSelf: "center" },
           ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"

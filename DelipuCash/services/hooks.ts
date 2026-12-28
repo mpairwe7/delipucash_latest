@@ -1718,7 +1718,7 @@ export function useCreateRewardQuestion(): UseMutationResult<RewardQuestion, Err
  * Supports all question types: single_choice, multiple_choice, boolean, text
  */
 export function useBulkCreateQuestions(): UseMutationResult<
-  { created: number; failed: number; questions: RewardQuestion[] },
+  { created: number; failed: number; errors?: string[]; questions: RewardQuestion[] },
   Error,
   {
     questions: {
@@ -1748,8 +1748,8 @@ export function useBulkCreateQuestions(): UseMutationResult<
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.rewardQuestions });
-      queryClient.invalidateQueries({ queryKey: queryKeys.questions });
-      queryClient.invalidateQueries({ queryKey: queryKeys.instantQuestions });
+      queryClient.invalidateQueries({ queryKey: queryKeys.regularRewardQuestions });
+      queryClient.invalidateQueries({ queryKey: ['quiz'] });
     },
   });
 }

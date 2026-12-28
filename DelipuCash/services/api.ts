@@ -125,24 +125,23 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<ApiRespon
       }
     }
 
-    // 403 Forbidden = tampered / permanently invalid token (not just expired).
-    // The server distinguishes 401 (expired, refreshable) from 403 (invalid, not
-    // refreshable). Clear auth state so the user is redirected to login instead
-    // of seeing cryptic "Request failed" errors on every screen.
-    if (response.status === 403) {
-      useAuthStore.getState().setAuth(null);
-    }
-
     // Guard against Vercel/Netlify HTML error pages leaking into JSON.parse
     const contentType = response.headers.get('content-type') ?? '';
     const looksJson = contentType.includes('application/json');
     const json = looksJson ? await response.json() : { message: await response.text() };
 
-    if (!response.ok) {
-      const errorMessage =
-        (typeof json?.message === 'string' && json.message) ||
+    const errorMessage = !response.ok
+      ? (typeof json?.message === 'string' && json.message) ||
         (typeof json?.error === 'string' && json.error) ||
-        "Request failed";
+        "Request failed"
+      : undefined;
+
+    // Clear auth only when verifyToken explicitly rejects a tampered/invalid token.
+    if (response.status === 403 && json?.code === 'INVALID_TOKEN') {
+      useAuthStore.getState().setAuth(null);
+    }
+
+    if (!response.ok) {
       return { success: false, data: json as T, error: errorMessage };
     }
 
@@ -1306,8 +1305,8 @@ export const rewardsApi = {
     explanation?: string;
     timeLimit?: number;
     pointValue?: number;
-  }[], userId: string): Promise<ApiResponse<{ created: number; failed: number; questions: RewardQuestion[] }>> {
-    return fetchJson<{ created: number; failed: number; questions: RewardQuestion[] }>('/api/reward-questions/bulk', {
+  }[], userId: string): Promise<ApiResponse<{ created: number; failed: number; errors?: string[]; questions: RewardQuestion[] }>> {
+    return fetchJson<{ created: number; failed: number; errors?: string[]; questions: RewardQuestion[] }>('/api/reward-questions/bulk', {
       method: 'POST',
       body: JSON.stringify({ questions, userId }),
     });
@@ -1327,8 +1326,8 @@ export const rewardsApi = {
     explanation?: string;
     timeLimit?: number;
     pointValue?: number;
-  }[], userId: string): Promise<ApiResponse<{ created: number; failed: number; questions: RewardQuestion[] }>> {
-    return fetchJson<{ created: number; failed: number; questions: RewardQuestion[] }>('/api/reward-questions/bulk', {
+  }[], userId: string): Promise<ApiResponse<{ created: number; failed: number; errors?: string[]; questions: RewardQuestion[] }>> {
+    return fetchJson<{ created: number; failed: number; errors?: string[]; questions: RewardQuestion[] }>('/api/reward-questions/bulk', {
       method: 'POST',
       body: JSON.stringify({ questions, userId }),
     });

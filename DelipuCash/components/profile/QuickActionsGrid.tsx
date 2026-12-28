@@ -83,8 +83,10 @@ export interface ProfileQuickAction {
   onPress?: () => void;
   /** Notification badge count */
   badge?: number;
-  /** Only visible to admin users */
+  /** Only visible to staff users (admin or moderator) */
   adminOnly?: boolean;
+  /** Only visible to strict ADMIN users */
+  strictAdminOnly?: boolean;
   /** Requires subscription for non-admin users */
   requiresSubscription?: boolean;
   /** Custom accessibility hint */
@@ -96,8 +98,10 @@ export interface ProfileQuickAction {
 export interface QuickActionsGridProps {
   /** Array of quick action items */
   items: ProfileQuickAction[];
-  /** Whether current user is admin */
+  /** Whether current user is staff (admin or moderator) */
   isAdmin?: boolean;
+  /** Whether current user is strict ADMIN */
+  isStrictAdmin?: boolean;
   /** Whether user has active subscription */
   hasSubscription?: boolean;
   /** Handler when subscription is required */
@@ -174,6 +178,7 @@ interface QuickActionCardProps {
   item: ProfileQuickAction;
   index: number;
   isAdmin: boolean;
+  isStrictAdmin: boolean;
   hasSubscription: boolean;
   onSubscriptionRequired?: () => void;
   cardWidth: number;
@@ -191,6 +196,7 @@ function QuickActionCard({
   item,
   index,
   isAdmin,
+  isStrictAdmin,
   hasSubscription,
   onSubscriptionRequired,
   cardWidth,
@@ -203,7 +209,6 @@ function QuickActionCard({
 
   const Icon = item.icon;
   const isLocked = item.requiresSubscription && !isAdmin && !hasSubscription;
-  const isHidden = item.adminOnly && !isAdmin;
 
   const animatedStyle = useAnimatedStyle(() => {
     const shadowOpacity = interpolate(pressed.value, [0, 1], [0.08, 0.03]);
@@ -247,9 +252,6 @@ function QuickActionCard({
       router.push(item.route as Href);
     }
   }, [item, isLocked, onSubscriptionRequired]);
-
-  // Skip rendering if admin only and not admin
-  if (isHidden) return null;
 
   const { iconBoxSize, iconSize, cardPadding, minHeight, titleFontSize, showDescription } = dims;
 
@@ -373,6 +375,7 @@ function QuickActionCard({
 export function QuickActionsGrid({
   items,
   isAdmin = false,
+  isStrictAdmin = false,
   hasSubscription = false,
   onSubscriptionRequired,
   style,
@@ -402,8 +405,10 @@ export function QuickActionsGrid({
 
   // Filter visible items for rendering
   const visibleItems = useMemo(() => {
-    return items.filter(item => !item.adminOnly || isAdmin);
-  }, [items, isAdmin]);
+    return items.filter(
+      item => (!item.adminOnly || isAdmin) && (!item.strictAdminOnly || isStrictAdmin)
+    );
+  }, [items, isAdmin, isStrictAdmin]);
 
   return (
     <View
@@ -420,6 +425,7 @@ export function QuickActionsGrid({
               item={item}
               index={index}
               isAdmin={isAdmin}
+              isStrictAdmin={isStrictAdmin}
               hasSubscription={hasSubscription}
               onSubscriptionRequired={onSubscriptionRequired}
               cardWidth={cardWidth}

@@ -106,6 +106,7 @@ export interface CreateAdPayload {
   type: AdType;
   placement: AdPlacement;
   sponsored?: boolean;
+  isActive?: boolean;
   targetUrl?: string;
   callToAction: CTAType;
   
@@ -167,6 +168,18 @@ export interface AdsListResponse {
     bannerAd: Ad | null;
     all: Ad[];
   };
+  pagination?: {
+    total: number;
+    limit: number;
+    offset: number;
+    hasMore: boolean;
+  };
+  message?: string;
+}
+
+export interface PendingAdsResponse {
+  success: boolean;
+  data: Ad[];
   pagination?: {
     total: number;
     limit: number;
@@ -468,7 +481,7 @@ export const createAd = async (payload: CreateAdPayload): Promise<AdResponse> =>
     return response.data;
   } catch (error: any) {
     console.error('Error creating ad:', error);
-    throw new Error(error.response?.data?.message || 'Failed to create ad');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to create ad');
   }
 };
 
@@ -481,7 +494,7 @@ export const updateAd = async (adId: string, payload: UpdateAdPayload): Promise<
     return response.data;
   } catch (error: any) {
     console.error('Error updating ad:', error);
-    throw new Error(error.response?.data?.message || 'Failed to update ad');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to update ad');
   }
 };
 
@@ -494,7 +507,7 @@ export const deleteAd = async (adId: string): Promise<{ success: boolean; messag
     return response.data;
   } catch (error: any) {
     console.error('Error deleting ad:', error);
-    throw new Error(error.response?.data?.message || 'Failed to delete ad');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to delete ad');
   }
 };
 
@@ -546,7 +559,7 @@ export const fetchAdAnalytics = async (adId: string): Promise<AdAnalyticsRespons
     return response.data;
   } catch (error: any) {
     console.error('Error fetching ad analytics:', error);
-    throw new Error(error.response?.data?.message || 'Failed to fetch ad analytics');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to fetch ad analytics');
   }
 };
 
@@ -567,7 +580,7 @@ export const fetchUserAds = async (userId: string, filters?: AdFilters): Promise
     return response.data;
   } catch (error: any) {
     console.error('Error fetching user ads:', error);
-    throw new Error(error.response?.data?.message || 'Failed to fetch user ads');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to fetch user ads');
   }
 };
 
@@ -584,7 +597,7 @@ export const pauseAd = async (adId: string): Promise<AdResponse> => {
     return response.data;
   } catch (error: any) {
     console.error('Error pausing ad:', error);
-    throw new Error(error.response?.data?.message || 'Failed to pause ad');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to pause ad');
   }
 };
 
@@ -597,7 +610,7 @@ export const resumeAd = async (adId: string): Promise<AdResponse> => {
     return response.data;
   } catch (error: any) {
     console.error('Error resuming ad:', error);
-    throw new Error(error.response?.data?.message || 'Failed to resume ad');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to resume ad');
   }
 };
 
@@ -608,7 +621,7 @@ export const resumeAd = async (adId: string): Promise<AdResponse> => {
 /**
  * Fetch pending ads for admin review
  */
-export const fetchPendingAds = async (limit?: number, offset?: number): Promise<AdsListResponse> => {
+export const fetchPendingAds = async (limit?: number, offset?: number): Promise<PendingAdsResponse> => {
   try {
     const params = new URLSearchParams();
     if (limit) params.append('limit', String(limit));
@@ -621,33 +634,27 @@ export const fetchPendingAds = async (limit?: number, offset?: number): Promise<
     return response.data;
   } catch (error: any) {
     console.error('Error fetching pending ads:', error);
-    throw new Error(error.response?.data?.message || 'Failed to fetch pending ads');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to fetch pending ads');
   }
 };
 
-/**
- * Approve an ad (Admin only)
- */
-export const approveAd = async (adId: string, adminUserId: string): Promise<AdResponse> => {
+export const approveAd = async (adId: string): Promise<AdResponse> => {
   try {
-    const response = await api.put(AD_ENDPOINTS.approve(adId), { adminUserId });
+    const response = await api.put(AD_ENDPOINTS.approve(adId), {});
     return response.data;
   } catch (error: any) {
     console.error('Error approving ad:', error);
-    throw new Error(error.response?.data?.message || 'Failed to approve ad');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to approve ad');
   }
 };
 
-/**
- * Reject an ad (Admin only)
- */
-export const rejectAd = async (adId: string, reason: string, adminUserId?: string): Promise<AdResponse> => {
+export const rejectAd = async (adId: string, reason: string): Promise<AdResponse> => {
   try {
-    const response = await api.put(AD_ENDPOINTS.reject(adId), { reason, adminUserId });
+    const response = await api.put(AD_ENDPOINTS.reject(adId), { reason });
     return response.data;
   } catch (error: any) {
     console.error('Error rejecting ad:', error);
-    throw new Error(error.response?.data?.message || 'Failed to reject ad');
+    throw new Error(error?.message || error?.response?.data?.message || 'Failed to reject ad');
   }
 };
 

@@ -29,6 +29,7 @@ import {
   Zap,
 } from "lucide-react-native";
 import { PrimaryButton } from "@/components/PrimaryButton";
+import { useReducedMotion } from "@/utils/accessibility";
 import { triggerHaptic } from "@/utils/quiz-utils";
 import {
   BORDER_WIDTH,
@@ -98,7 +99,7 @@ export const WizardStepIndicator = memo(function WizardStepIndicator({
   const { colors } = useTheme();
 
   return (
-    <View style={styles.stepIndicator}>
+    <View style={styles.stepIndicator} accessibilityRole="tablist" accessibilityLabel="Reward wizard steps">
       {steps.map((step, index) => {
         const isActive = index === currentStep;
         const isCompleted = index < currentStep;
@@ -233,13 +234,16 @@ export const WizardFooter = memo(function WizardFooter({
     <View style={[styles.footer, { borderTopColor: colors.border }]}>
       {!isFirstStep ? (
         <Pressable
-          style={[styles.backButton, { borderColor: colors.border }]}
+          style={[styles.backButton, { borderColor: colors.border, opacity: isSubmitting ? 0.5 : 1 }]}
           onPress={() => {
+            if (isSubmitting) return;
             triggerHaptic("light");
             onBack();
           }}
+          disabled={isSubmitting}
           accessibilityRole="button"
           accessibilityLabel="Go to previous step"
+          accessibilityState={{ disabled: Boolean(isSubmitting) }}
         >
           <ChevronLeft size={16} color={colors.text} />
           <Text style={[styles.backButtonText, { color: colors.text }]}>Back</Text>
@@ -252,15 +256,17 @@ export const WizardFooter = memo(function WizardFooter({
         title={isLastStep ? submitLabel : "Continue"}
         onPress={onNext}
         loading={isSubmitting}
+        disabled={isSubmitting}
         rightIcon={
           isLastStep ? (
-            <Send size={16} color="#fff" strokeWidth={2} />
+            <Send size={16} color={colors.primaryText} strokeWidth={2} />
           ) : (
-            <ChevronRight size={16} color="#fff" strokeWidth={2} />
+            <ChevronRight size={16} color={colors.primaryText} strokeWidth={2} />
           )
         }
         style={styles.nextButton}
         accessibilityLabel={isLastStep ? submitLabel : "Continue to next step"}
+        accessibilityState={{ disabled: Boolean(isSubmitting), busy: Boolean(isSubmitting) }}
       />
     </View>
   );
@@ -380,7 +386,7 @@ export const CorrectAnswerSelector = memo(function CorrectAnswerSelector({
   }
 
   return (
-    <View style={styles.correctAnswerGroup}>
+    <View style={styles.correctAnswerGroup} accessibilityRole="radiogroup" accessibilityLabel="Correct answer options">
       {filledOptions.map((opt) => {
         const isSelected = opt.index === selectedIndex;
         return (
@@ -538,6 +544,7 @@ export const RewardAmountWithDefault = memo(function RewardAmountWithDefault({
   isLoading,
 }: RewardAmountWithDefaultProps) {
   const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
 
   return (
     <View style={defaultStyles.container}>
@@ -568,13 +575,13 @@ export const RewardAmountWithDefault = memo(function RewardAmountWithDefault({
         >
           <Zap
             size={14}
-            color={useDefault ? "#fff" : colors.textMuted}
+            color={useDefault ? colors.primaryText : colors.textMuted}
             strokeWidth={1.5}
           />
           <Text
             style={[
               defaultStyles.segmentText,
-              { color: useDefault ? "#fff" : colors.textMuted },
+              { color: useDefault ? colors.primaryText : colors.textMuted },
             ]}
           >
             Use Default
@@ -598,13 +605,13 @@ export const RewardAmountWithDefault = memo(function RewardAmountWithDefault({
         >
           <Edit3
             size={14}
-            color={!useDefault ? "#fff" : colors.textMuted}
+            color={!useDefault ? colors.primaryText : colors.textMuted}
             strokeWidth={1.5}
           />
           <Text
             style={[
               defaultStyles.segmentText,
-              { color: !useDefault ? "#fff" : colors.textMuted },
+              { color: !useDefault ? colors.primaryText : colors.textMuted },
             ]}
           >
             Custom
@@ -615,7 +622,7 @@ export const RewardAmountWithDefault = memo(function RewardAmountWithDefault({
       {/* Content: default preview or custom input */}
       {useDefault ? (
         <Animated.View
-          entering={FadeIn.duration(200)}
+          entering={reduceMotion ? undefined : FadeIn.duration(200)}
           style={[
             defaultStyles.previewCard,
             {
@@ -657,7 +664,7 @@ export const RewardAmountWithDefault = memo(function RewardAmountWithDefault({
           )}
         </Animated.View>
       ) : (
-        <Animated.View entering={FadeIn.duration(200)}>
+        <Animated.View entering={reduceMotion ? undefined : FadeIn.duration(200)}>
           <RewardAmountInput
             rewardAmount={rewardAmount}
             rewardPoints={rewardPoints}
@@ -693,6 +700,7 @@ const defaultStyles = StyleSheet.create({
     justifyContent: "center",
     gap: SPACING.xs,
     paddingVertical: SPACING.sm + 2,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.md - 2,
   },
   segmentText: {
@@ -747,6 +755,7 @@ const styles = StyleSheet.create({
   stepItem: {
     flexDirection: "row",
     alignItems: "center",
+    minHeight: COMPONENT_SIZE.touchTarget,
   },
   stepCircle: {
     width: 28,
@@ -854,6 +863,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     padding: SPACING.md,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.md,
     borderWidth: BORDER_WIDTH.thin,
     gap: SPACING.sm,
@@ -943,13 +953,13 @@ export const QuestionTypePicker = memo(function QuestionTypePicker({
           >
             <Icon
               size={ICON_SIZE.sm}
-              color={isActive ? "#fff" : colors.textMuted}
+              color={isActive ? colors.primaryText : colors.textMuted}
               strokeWidth={1.5}
             />
             <Text
               style={[
                 typePickerStyles.pillText,
-                { color: isActive ? "#fff" : colors.textMuted },
+                { color: isActive ? colors.primaryText : colors.textMuted },
               ]}
             >
               {label}
@@ -975,6 +985,7 @@ const typePickerStyles = StyleSheet.create({
     gap: SPACING.xs,
     paddingVertical: SPACING.sm,
     paddingHorizontal: SPACING.md,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.full,
     borderWidth: BORDER_WIDTH.thin,
   },
@@ -1051,7 +1062,7 @@ export const AcceptedAnswersInput = memo(function AcceptedAnswersInput({
 
       {/* Match mode toggle */}
       <Text style={[styles.label, { color: colors.text, marginTop: SPACING.md }]}>Match Mode</Text>
-      <View style={acceptedStyles.matchModeRow}>
+      <View style={acceptedStyles.matchModeRow} accessibilityRole="radiogroup" accessibilityLabel="Answer match mode">
         {([
           { mode: "case_insensitive" as const, label: "Ignore Case" },
           { mode: "exact" as const, label: "Exact Match" },
@@ -1078,7 +1089,7 @@ export const AcceptedAnswersInput = memo(function AcceptedAnswersInput({
               <Text
                 style={[
                   acceptedStyles.matchPillText,
-                  { color: isActive ? "#fff" : colors.textMuted },
+                  { color: isActive ? colors.primaryText : colors.textMuted },
                 ]}
               >
                 {label}
@@ -1125,7 +1136,9 @@ const acceptedStyles = StyleSheet.create({
   matchPill: {
     flex: 1,
     alignItems: "center",
+    justifyContent: "center",
     paddingVertical: SPACING.sm,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.full,
     borderWidth: BORDER_WIDTH.thin,
   },

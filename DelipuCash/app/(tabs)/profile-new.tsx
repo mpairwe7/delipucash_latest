@@ -63,6 +63,7 @@ import {
   Upload,
   PlusCircle,
   Shield,
+  ShieldCheck,
   Bell,
   KeyRound,
   Smartphone,
@@ -125,7 +126,10 @@ import { useExportDataMutation } from '@/services/authHooks';
 import { useAuth } from '@/utils/auth/useAuth';
 
 import useUser from '@/utils/useUser';
-import { UserRole } from '@/types';
+import {
+  canManagePlatformConfig,
+  isStaffRole,
+} from '@/utils/permissions';
 import { RewardSettingsSheet } from '@/components/profile/RewardSettingsSheet';
 import { SubscriptionSettingsSheet } from '@/components/profile/SubscriptionSettingsSheet';
 import { useRewardConfig, pointsToUgx, ugxToPoints } from '@/services/configHooks';
@@ -250,6 +254,7 @@ const TransactionsSection = memo(function TransactionsSection({
 interface QuickActionsSectionProps {
   quickAccessItems: ProfileQuickAction[];
   isAdmin: boolean;
+  isStrictAdmin?: boolean;
   hasSurveySubscription: boolean;
   onSubscriptionRequired: () => void;
   colors: ReturnType<typeof useTheme>['colors'];
@@ -258,6 +263,7 @@ interface QuickActionsSectionProps {
 const QuickActionsSection = memo(function QuickActionsSection({
   quickAccessItems,
   isAdmin,
+  isStrictAdmin = false,
   hasSurveySubscription,
   onSubscriptionRequired,
   colors,
@@ -272,6 +278,7 @@ const QuickActionsSection = memo(function QuickActionsSection({
       <QuickActionsGrid
         items={quickAccessItems}
         isAdmin={isAdmin}
+        isStrictAdmin={isStrictAdmin}
         hasSubscription={hasSurveySubscription}
         onSubscriptionRequired={onSubscriptionRequired}
       />
@@ -668,10 +675,11 @@ export default function ProfileScreen(): React.ReactElement {
   // Subscription status (via RevenueCat entitlements)
   const hasSurveySubscription = canCreateSurvey;
 
-  // Admin check
-  const isAdmin = useMemo(() => {
-    return user?.role === UserRole.ADMIN || user?.role === UserRole.MODERATOR;
-  }, [user?.role]);
+  const isStaff = useMemo(() => isStaffRole(user?.role), [user?.role]);
+  const isStrictAdmin = useMemo(
+    () => canManagePlatformConfig(user?.role),
+    [user?.role]
+  );
 
   // Update local state when user data loads
   useEffect(() => {
@@ -760,6 +768,16 @@ export default function ProfileScreen(): React.ReactElement {
       accessibilityHint: 'Create a new advertisement',
     },
     {
+      id: 'review-pending-ads',
+      title: 'Review Ads',
+      icon: ShieldCheck,
+      iconColor: '#6366F1',
+      iconBgColor: 'rgba(99, 102, 241, 0.1)',
+      route: '/admin-ad-review',
+      adminOnly: true,
+      accessibilityHint: 'Review and moderate pending advertisements',
+    },
+    {
       id: 'create-instant-reward',
       title: 'Create Instant Reward',
       icon: Sparkles,
@@ -786,7 +804,7 @@ export default function ProfileScreen(): React.ReactElement {
       iconColor: '#FF9800',
       iconBgColor: 'rgba(255, 152, 0, 0.1)',
       onPress: () => setShowRewardSettings(true),
-      adminOnly: true,
+      strictAdminOnly: true,
       accessibilityHint: 'Configure survey reward rates and withdrawal limits',
     },
     {
@@ -796,7 +814,7 @@ export default function ProfileScreen(): React.ReactElement {
       iconColor: '#2196F3',
       iconBgColor: 'rgba(33, 150, 243, 0.1)',
       onPress: () => setShowSubscriptionSettings(true),
-      adminOnly: true,
+      strictAdminOnly: true,
       accessibilityHint: 'Configure subscription plan prices',
     },
     {
@@ -1225,7 +1243,7 @@ export default function ProfileScreen(): React.ReactElement {
       },
     ];
 
-    if (isAdmin) {
+    if (isStrictAdmin) {
       items.push({
         type: 'navigation',
         id: 'configure-rewards',
@@ -1238,7 +1256,7 @@ export default function ProfileScreen(): React.ReactElement {
     }
 
     return items;
-  }, [rewardConfig, isAdmin, colors]);
+  }, [rewardConfig, isStrictAdmin, colors]);
 
   // ============================================================================
   // SETTINGS ITEMS
@@ -1451,7 +1469,8 @@ export default function ProfileScreen(): React.ReactElement {
         return (
           <QuickActionsSection
             quickAccessItems={quickAccessItems}
-            isAdmin={isAdmin}
+            isAdmin={isStaff}
+            isStrictAdmin={isStrictAdmin}
             hasSurveySubscription={hasSurveySubscription}
             onSubscriptionRequired={handleSubscriptionRequired}
             colors={colors}
@@ -1496,7 +1515,8 @@ export default function ProfileScreen(): React.ReactElement {
     rewardConfig,
     colors,
     quickAccessItems,
-    isAdmin,
+    isStaff,
+    isStrictAdmin,
     hasSurveySubscription,
     recentTransactions,
     rewardSettings,
@@ -1829,15 +1849,19 @@ export default function ProfileScreen(): React.ReactElement {
         isSaving={updateProfileMutation.isPending}
       />
 
-      <RewardSettingsSheet
-        visible={showRewardSettings}
-        onClose={() => setShowRewardSettings(false)}
-      />
+      {isStrictAdmin && (
+        <>
+          <RewardSettingsSheet
+            visible={showRewardSettings}
+            onClose={() => setShowRewardSettings(false)}
+          />
 
-      <SubscriptionSettingsSheet
-        visible={showSubscriptionSettings}
-        onClose={() => setShowSubscriptionSettings(false)}
-      />
+          <SubscriptionSettingsSheet
+            visible={showSubscriptionSettings}
+            onClose={() => setShowSubscriptionSettings(false)}
+          />
+        </>
+      )}
 
       {/* Quick Settings Bottom Sheet */}
       <QuickSettingsSheet

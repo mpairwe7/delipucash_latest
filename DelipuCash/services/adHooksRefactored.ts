@@ -63,6 +63,7 @@ export const adQueryKeys = {
   random: (type?: string, seed?: number) => [...adQueryKeys.all, 'random', type, seed] as const,
   userAdsList: () => [...adQueryKeys.all, 'user'] as const,
   userAds: (userId: string, filters?: AdFilters) => [...adQueryKeys.all, 'user', userId, filters] as const,
+  pending: () => [...adQueryKeys.all, 'pending'] as const,
   analytics: (id: string) => [...adQueryKeys.all, 'analytics', id] as const,
 };
 
@@ -356,6 +357,47 @@ export function useDeleteAd() {
       queryClient.removeQueries({ queryKey: adQueryKeys.detail(adId) });
       queryClient.invalidateQueries({ queryKey: adQueryKeys.lists() });
       queryClient.invalidateQueries({ queryKey: adQueryKeys.userAdsList() });
+    },
+  });
+}
+
+// ============================================================================
+// ADMIN MODERATION HOOKS
+// ============================================================================
+
+export function usePendingAds(enabled = true) {
+  return useQuery({
+    queryKey: adQueryKeys.pending(),
+    queryFn: () => adApi.fetchPendingAds(50, 0),
+    enabled,
+    staleTime: 60 * 1000,
+    gcTime: 5 * 60 * 1000,
+  });
+}
+
+export function useApproveAd() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationKey: ['ads', 'approve'],
+    mutationFn: (adId: string) => adApi.approveAd(adId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: adQueryKeys.pending() });
+      queryClient.invalidateQueries({ queryKey: adQueryKeys.lists() });
+    },
+  });
+}
+
+export function useRejectAd() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationKey: ['ads', 'reject'],
+    mutationFn: ({ adId, reason }: { adId: string; reason: string }) =>
+      adApi.rejectAd(adId, reason),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: adQueryKeys.pending() });
+      queryClient.invalidateQueries({ queryKey: adQueryKeys.lists() });
     },
   });
 }

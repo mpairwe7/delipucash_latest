@@ -119,6 +119,7 @@ export function createApp() {
   app.use(telemetryMiddleware);
   app.use(cors(corsOptions));
 
+  app.use('/api/reward-questions/bulk', express.json({ limit: '512kb' }));
   app.use(
     express.json({
       limit: '100kb',

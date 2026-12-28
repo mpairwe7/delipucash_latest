@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import prisma from '../lib/prisma.mjs';
-import { getSignedDownloadUrl, URL_EXPIRY } from '../lib/r2.mjs';
+import { getSignedDownloadUrl, isSafeR2Key, STORAGE_PATHS, URL_EXPIRY } from '../lib/r2.mjs';
 import { getStore, mediaCacheMaxMs } from '../lib/memoryCache.mjs';
 import { serializeJsonSafe } from '../lib/jsonSafe.ts';
 import { isSafeHttpUrl, isValidUuid } from '../lib/validation.ts';
@@ -38,6 +38,40 @@ const serializeBigInt = serializeJsonSafe;
 // ============================================================================
 // CONSTANTS - Industry Standard Ad Configuration
 // ============================================================================
+
+function isOwnedAdStorageKey(key, userId) {
+  if (!isSafeR2Key(key)) return false;
+  return (
+    key.startsWith(`${STORAGE_PATHS.VIDEOS}/${userId}/`) ||
+    key.startsWith(`${STORAGE_PATHS.THUMBNAILS}/${userId}/`) ||
+    key.startsWith(`${STORAGE_PATHS.AVATARS}/${userId}/`) ||
+    key.startsWith(`${STORAGE_PATHS.LIVESTREAMS}/${userId}/`)
+  );
+}
+
+function parseStrictNumber(value, { allowNull = false, fallback } = {}) {
+  if (value === undefined || value === null || (typeof value === 'string' && !value.trim())) {
+    if (fallback !== undefined) return { ok: true, value: fallback };
+    if (allowNull) return { ok: true, value: null };
+    return { ok: false };
+  }
+  if (typeof value === 'boolean' || Array.isArray(value)) return { ok: false };
+  const n = Number(value);
+  if (!Number.isFinite(n)) return { ok: false };
+  return { ok: true, value: n };
+}
+
+function parseStrictNonNegInt(value, { allowNull = true } = {}) {
+  const parsed = parseStrictNumber(value, { allowNull });
+  if (!parsed.ok) return parsed;
+  if (parsed.value === null) return parsed;
+  if (!Number.isSafeInteger(parsed.value) || parsed.value < 0) return { ok: false };
+  return parsed;
+}
+
+function isValidStringArray(arr) {
+  return Array.isArray(arr) && arr.length <= 50 && arr.every((v) => typeof v === 'string' && v.length <= 100);
+}
 
 const VALID_AD_TYPES = ['regular', 'featured', 'banner', 'compact'];
 const VALID_PLACEMENTS = ['home', 'feed', 'survey', 'video', 'question', 'profile', 'explore', 'interstitial', 'native', 'rewarded', 'story'];
@@ -268,10 +302,12 @@ export const createAd = async (req, res) => {
         storageProvider = 'r2',
       } = req.body || {};
 
-      if (!title || !description) {
+      const trimmedTitle = typeof title === 'string' ? title.trim() : '';
+      const trimmedDescription = typeof description === 'string' ? description.trim() : '';
+      if (trimmedTitle.length < 3 || trimmedTitle.length > 200 || trimmedDescription.length < 10 || trimmedDescription.length > 2000) {
         return res.status(400).json({
           success: false,
-          message: 'Title and description are required',
+          message: 'Title (3-200 chars) and description (10-2000 chars) are required',
         });
       }
       for (const [label, url] of [['imageUrl', imageUrl], ['videoUrl', videoUrl], ['thumbnailUrl', thumbnailUrl], ['targetUrl', targetUrl]]) {
@@ -328,35 +364,101 @@ export const createAd = async (req, res) => {
         });
       }
 
-      // Age ranges validation
-      if (targetAgeRanges && Array.isArray(targetAgeRanges)) {
-        const invalidAges = targetAgeRanges.filter(age => !VALID_AGE_RANGES.includes(age));
-        if (invalidAges.length > 0) {
-          return res.status(400).json({ 
-            success: false,
-            message: `Invalid age ranges: ${invalidAges.join(', ')}. Valid options: ${VALID_AGE_RANGES.join(', ')}` 
-          });
+      // Validate R2 storage keys (prevent arbitrary private object signing)
+      for (const [label, key] of [
+        ['r2ImageKey', r2ImageKey],
+        ['r2VideoKey', r2VideoKey],
+        ['r2ThumbnailKey', r2ThumbnailKey],
+      ]) {
+        if (key !== undefined && key !== null && key !== '') {
+          if (typeof key !== 'string' || !isSafeR2Key(key)) {
+            return res.status(400).json({ success: false, message: `Invalid ${label}` });
+          }
+          if (!isOwnedAdStorageKey(key, userId) && req.user?.role !== 'ADMIN') {
+            return res.status(403).json({ success: false, code: 'FORBIDDEN', message: `You do not own ${label}` });
+          }
         }
       }
 
-      // Budget validation
-      if (totalBudget < 0 || bidAmount < 0) {
+      // Targeting array validation
+      if (targetAgeRanges !== undefined && targetAgeRanges !== null) {
+        if (!Array.isArray(targetAgeRanges)) {
+          return res.status(400).json({ success: false, message: 'targetAgeRanges must be an array' });
+        }
+        const invalidAges = targetAgeRanges.filter(age => !VALID_AGE_RANGES.includes(age));
+        if (invalidAges.length > 0) {
+          return res.status(400).json({
+            success: false,
+            message: `Invalid age ranges: ${invalidAges.join(', ')}. Valid options: ${VALID_AGE_RANGES.join(', ')}`,
+          });
+        }
+      }
+      if (targetLocations !== undefined && targetLocations !== null && !isValidStringArray(targetLocations)) {
+        return res.status(400).json({ success: false, message: 'targetLocations must be an array of up to 50 strings' });
+      }
+      if (targetInterests !== undefined && targetInterests !== null && !isValidStringArray(targetInterests)) {
+        return res.status(400).json({ success: false, message: 'targetInterests must be an array of up to 50 strings' });
+      }
+
+      // Budget, priority, frequency, size & schedule validation
+      const parsedTotalBudget = parseStrictNumber(totalBudget, { fallback: 0 });
+      const parsedBidAmount = parseStrictNumber(bidAmount, { fallback: 0 });
+      const parsedDailyLimit = parseStrictNumber(dailyBudgetLimit, { allowNull: true });
+      if (
+        !parsedTotalBudget.ok ||
+        parsedTotalBudget.value < 0 ||
+        !parsedBidAmount.ok ||
+        parsedBidAmount.value < 0 ||
+        !parsedDailyLimit.ok ||
+        (parsedDailyLimit.value !== null && parsedDailyLimit.value < 0)
+      ) {
         return res.status(400).json({
           success: false,
-          message: "Budget and bid amount cannot be negative"
+          message: 'Budget, bid amount, and daily budget limit must be finite non-negative numbers',
         });
       }
 
-      // Priority validation (1-10)
-      const validPriority = Math.min(10, Math.max(1, priority || 5));
-  
-      // ========== CREATE AD ==========
-      
+      const parsedPriority = parseStrictNumber(priority, { fallback: 5 });
+      if (!parsedPriority.ok || !Number.isInteger(parsedPriority.value) || parsedPriority.value < 1 || parsedPriority.value > 10) {
+        return res.status(400).json({
+          success: false,
+          message: 'priority must be an integer between 1 and 10',
+        });
+      }
+
+      const parsedFrequency = parseStrictNonNegInt(frequency);
+      const parsedImageSize = parseStrictNonNegInt(imageSizeBytes);
+      const parsedVideoSize = parseStrictNonNegInt(videoSizeBytes);
+      const parsedThumbnailSize = parseStrictNonNegInt(thumbnailSizeBytes);
+      if (!parsedFrequency.ok || !parsedImageSize.ok || !parsedVideoSize.ok || !parsedThumbnailSize.ok) {
+        return res.status(400).json({
+          success: false,
+          message: 'frequency and media size fields must be non-negative integers',
+        });
+      }
+
+      const parsedStartDate = startDate ? new Date(startDate) : null;
+      const parsedEndDate = endDate ? new Date(endDate) : null;
+      if (
+        (parsedStartDate && Number.isNaN(parsedStartDate.getTime())) ||
+        (parsedEndDate && Number.isNaN(parsedEndDate.getTime()))
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: 'Start date and end date must be valid dates',
+        });
+      }
+      if (parsedStartDate && parsedEndDate && parsedStartDate > parsedEndDate) {
+        return res.status(400).json({
+          success: false,
+          message: 'End date must be after start date',
+        });
+      }
+
       const ad = await prisma.ad.create({
         data: {
-          // Basic Info
-          title,
-          description,
+          title: trimmedTitle,
+          description: trimmedDescription,
           headline,
           imageUrl,
           videoUrl,
@@ -364,34 +466,24 @@ export const createAd = async (req, res) => {
           targetUrl,
           type,
           placement,
-          sponsored,
-          isActive,
-          startDate: startDate ? new Date(startDate) : null,
-          endDate: endDate ? new Date(endDate) : null,
+          sponsored: Boolean(sponsored),
+          isActive: Boolean(isActive),
+          startDate: parsedStartDate,
+          endDate: parsedEndDate,
           userId,
-          
-          // Call-to-Action
           callToAction,
-          
-          // Budget & Bidding
           pricingModel,
-          totalBudget: parseFloat(totalBudget) || 0,
-          bidAmount: parseFloat(bidAmount) || 0,
-          dailyBudgetLimit: dailyBudgetLimit ? parseFloat(dailyBudgetLimit) : null,
+          totalBudget: parsedTotalBudget.value,
+          bidAmount: parsedBidAmount.value,
+          dailyBudgetLimit: parsedDailyLimit.value,
           amountSpent: 0,
-          
-          // Targeting (stored as JSON)
           targetAgeRanges: targetAgeRanges || [],
           targetGender,
           targetLocations: targetLocations || [],
           targetInterests: targetInterests || [],
-          enableRetargeting,
-          
-          // Advanced
-          priority: validPriority,
-          frequency: frequency ? parseInt(frequency) : null,
-          
-          // R2 Storage Metadata (Cloudflare R2 / S3-compatible)
+          enableRetargeting: Boolean(enableRetargeting),
+          priority: parsedPriority.value,
+          frequency: parsedFrequency.value,
           r2ImageKey: r2ImageKey || null,
           r2VideoKey: r2VideoKey || null,
           r2ThumbnailKey: r2ThumbnailKey || null,
@@ -401,20 +493,15 @@ export const createAd = async (req, res) => {
           imageMimeType: imageMimeType || null,
           videoMimeType: videoMimeType || null,
           thumbnailMimeType: thumbnailMimeType || null,
-          imageSizeBytes: imageSizeBytes ? BigInt(imageSizeBytes) : null,
-          videoSizeBytes: videoSizeBytes ? BigInt(videoSizeBytes) : null,
-          thumbnailSizeBytes: thumbnailSizeBytes ? parseInt(thumbnailSizeBytes) : null,
+          imageSizeBytes: parsedImageSize.value !== null ? BigInt(parsedImageSize.value) : null,
+          videoSizeBytes: parsedVideoSize.value !== null ? BigInt(parsedVideoSize.value) : null,
+          thumbnailSizeBytes: parsedThumbnailSize.value,
           storageProvider: storageProvider || 'r2',
-          
-          // Initial stats
           views: 0,
           clicks: 0,
           impressions: 0,
           conversions: 0,
-          
-          // Status
-          status: 'pending', // New ads go to pending for review
-          
+          status: 'pending',
           createdAt: new Date(),
           updatedAt: new Date()
         }
@@ -629,7 +716,7 @@ export const getAdsByUser = async (req, res) => {
     }
     const isPrivileged = req.user?.role === 'ADMIN' || req.user?.role === 'MODERATOR';
     if (userId !== req.user?.id && !isPrivileged) {
-      return res.status(403).json({ success: false, message: 'Forbidden' });
+      return res.status(403).json({ success: false, code: 'FORBIDDEN', message: 'Forbidden' });
     }
     const { status, limit = 20, offset = 0 } = req.query;
     const safeLimit = Math.min(Math.max(1, Math.trunc(Number(limit) || 20)), 100);
@@ -750,38 +837,87 @@ export const updateAd = async (req, res) => {
 export const approveAd = async (req, res) => {
   try {
     const { adId } = req.params;
-    const ad = await prisma.ad.update({
+    if (!isValidUuid(adId)) {
+      return res.status(400).json({ success: false, message: 'Invalid ad ID' });
+    }
+    const existing = await prisma.ad.findUnique({
       where: { id: adId },
+      select: { id: true, status: true, isActive: true },
+    });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Ad not found' });
+    }
+    if (existing.status !== 'pending') {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot approve ad with status "${existing.status}"`,
+      });
+    }
+    const transition = await prisma.ad.updateMany({
+      where: { id: adId, status: 'pending' },
       data: {
         status: 'approved',
+        isActive: existing.isActive,
         approvedAt: new Date(),
         approvedBy: req.user.id,
         rejectionReason: null,
-        updatedAt: new Date()
-      }
+        updatedAt: new Date(),
+      },
     });
+    if (transition.count !== 1) {
+      return res.status(409).json({ success: false, message: 'Ad status changed concurrently' });
+    }
+    const ad = await prisma.ad.findUnique({ where: { id: adId } });
     adsCache.clear();
-    res.json({ success: true, message: "Ad approved successfully", data: serializeBigInt(ad) });
+    return res.json({ success: true, message: "Ad approved successfully", data: serializeBigInt(ad) });
   } catch (error) {
     console.error("Error approving ad:", error);
-    res.status(500).json({ success: false, message: "Something went wrong" });
+    return res.status(500).json({ success: false, message: "Something went wrong" });
   }
 };
 
 export const rejectAd = async (req, res) => {
   try {
     const { adId } = req.params;
-    const { reason } = req.body;
-    if (!reason) return res.status(400).json({ success: false, message: "Rejection reason is required" });
-    const ad = await prisma.ad.update({
+    if (!isValidUuid(adId)) {
+      return res.status(400).json({ success: false, message: 'Invalid ad ID' });
+    }
+    const trimmedReason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (trimmedReason.length < 3 || trimmedReason.length > 500) {
+      return res.status(400).json({ success: false, message: 'Rejection reason must be between 3 and 500 characters' });
+    }
+    const existing = await prisma.ad.findUnique({
       where: { id: adId },
-      data: { status: 'rejected', rejectionReason: reason, isActive: false, updatedAt: new Date() }
+      select: { id: true, status: true },
     });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Ad not found' });
+    }
+    if (existing.status !== 'pending') {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot reject ad with status "${existing.status}"`,
+      });
+    }
+    const transition = await prisma.ad.updateMany({
+      where: { id: adId, status: 'pending' },
+      data: {
+        status: 'rejected',
+        rejectionReason: trimmedReason,
+        isActive: false,
+        approvedBy: req.user.id,
+        updatedAt: new Date(),
+      },
+    });
+    if (transition.count !== 1) {
+      return res.status(409).json({ success: false, message: 'Ad status changed concurrently' });
+    }
+    const ad = await prisma.ad.findUnique({ where: { id: adId } });
     adsCache.clear();
-    res.json({ success: true, message: "Ad rejected", data: serializeBigInt(ad) });
+    return res.json({ success: true, message: "Ad rejected", data: serializeBigInt(ad) });
   } catch (error) {
     console.error("Error rejecting ad:", error);
-    res.status(500).json({ success: false, message: "Something went wrong" });
+    return res.status(500).json({ success: false, message: "Something went wrong" });
   }
 };
 
@@ -789,15 +925,25 @@ export const pauseAd = async (req, res) => {
   try {
     const owned = await loadOwnedAd(req, res);
     if (!owned) return;
-    const ad = await prisma.ad.update({
-      where: { id: owned.id },
-      data: { status: 'paused', isActive: false, updatedAt: new Date() }
+    if (owned.status !== 'approved') {
+      return res.status(400).json({
+        success: false,
+        message: 'Only approved ads can be paused.',
+      });
+    }
+    const transition = await prisma.ad.updateMany({
+      where: { id: owned.id, status: 'approved' },
+      data: { status: 'paused', isActive: false, updatedAt: new Date() },
     });
+    if (transition.count !== 1) {
+      return res.status(409).json({ success: false, message: 'Ad status changed concurrently' });
+    }
+    const ad = await prisma.ad.findUnique({ where: { id: owned.id } });
     adsCache.clear();
-    res.json({ success: true, message: "Ad campaign paused", data: serializeBigInt(ad) });
+    return res.json({ success: true, message: "Ad campaign paused", data: serializeBigInt(ad) });
   } catch (error) {
     console.error("Error pausing ad:", error);
-    res.status(500).json({ success: false, message: "Something went wrong" });
+    return res.status(500).json({ success: false, message: "Something went wrong" });
   }
 };
 
@@ -805,55 +951,67 @@ export const resumeAd = async (req, res) => {
   try {
     const ad = await loadOwnedAd(req, res);
     if (!ad) return;
-    if (ad.status !== 'paused') {
+    if (ad.status !== 'paused' || !ad.approvedAt) {
       return res.status(400).json({
         success: false,
-        message: "Only paused ads can be resumed."
+        message: 'Only previously approved paused ads can be resumed.',
       });
     }
-    const updatedAd = await prisma.ad.update({
-      where: { id: ad.id },
-      data: { status: 'approved', isActive: true, updatedAt: new Date() }
+    const transition = await prisma.ad.updateMany({
+      where: { id: ad.id, status: 'paused', approvedAt: { not: null } },
+      data: { status: 'approved', isActive: true, updatedAt: new Date() },
     });
+    if (transition.count !== 1) {
+      return res.status(409).json({ success: false, message: 'Ad status changed concurrently' });
+    }
+    const updatedAd = await prisma.ad.findUnique({ where: { id: ad.id } });
     adsCache.clear();
-    res.json({ success: true, message: "Ad campaign resumed", data: serializeBigInt(updatedAd) });
+    return res.json({ success: true, message: "Ad campaign resumed", data: serializeBigInt(updatedAd) });
   } catch (error) {
     console.error("Error resuming ad:", error);
-    res.status(500).json({ success: false, message: "Something went wrong" });
+    return res.status(500).json({ success: false, message: "Something went wrong" });
   }
 };
 
 export const getPendingAds = async (req, res) => {
   try {
-    const { limit = 20, offset = 0 } = req.query;
+    const rawLimit = Number(req.query.limit ?? 20);
+    const rawOffset = Number(req.query.offset ?? 0);
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.trunc(rawLimit))) : 20;
+    const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0;
 
-    const ads = await prisma.ad.findMany({
-      where: { status: 'pending' },
-      orderBy: { createdAt: 'asc' }, // Oldest first
-      take: parseInt(limit),
-      skip: parseInt(offset),
-      include: { 
-        user: { 
-          select: { firstName: true, lastName: true, email: true } 
-        } 
-      },
-    });
+    const [ads, total] = await Promise.all([
+      prisma.ad.findMany({
+        where: { status: 'pending' },
+        orderBy: { createdAt: 'asc' },
+        take: limit,
+        skip: offset,
+        include: {
+          user: {
+            select: { firstName: true, lastName: true, email: true }
+          }
+        },
+      }),
+      prisma.ad.count({ where: { status: 'pending' } }),
+    ]);
 
-    const total = await prisma.ad.count({ where: { status: 'pending' } });
+    const signedAds = await Promise.all(
+      ads.map(async (ad) => ({ ...ad, ...(await signAdUrls(ad)) }))
+    );
 
-    res.json({
+    return res.json({
       success: true,
-      data: serializeBigInt(ads),
+      data: serializeBigInt(signedAds),
       pagination: {
         total,
-        limit: parseInt(limit),
-        offset: parseInt(offset),
-        hasMore: parseInt(offset) + parseInt(limit) < total,
+        limit,
+        offset,
+        hasMore: offset + limit < total,
       }
     });
   } catch (error) {
     console.error("Error fetching pending ads:", error);
-    res.status(500).json({ success: false, message: "Something went wrong" });
+    return res.status(500).json({ success: false, message: "Something went wrong" });
   }
 };
 

@@ -28,10 +28,12 @@ import {
 } from "@/components/reward";
 import type { WizardStep } from "@/components/reward";
 import { useCreateRewardQuestion } from "@/services/hooks";
-import { UserRole } from "@/types";
+import { canManageRewards } from "@/utils/permissions";
 import type { RewardQuestionType, AnswerMatchMode } from "@/types";
 import { triggerHaptic } from "@/utils/quiz-utils";
 import { useToast } from "@/components/ui/Toast";
+import { useReducedMotion } from "@/utils/accessibility";
+import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import {
   BORDER_WIDTH,
   COMPONENT_SIZE,
@@ -59,7 +61,6 @@ import React, { useState, useCallback, useRef, useMemo, useEffect } from "react"
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -70,10 +71,10 @@ import {
 import Animated, { SlideInRight, SlideOutLeft } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  pointsToCash,
-  cashToPoints,
-} from "@/store/InstantRewardStore";
-import { useRewardConfig } from "@/services/configHooks";
+  useRewardConfig,
+  pointsToUgx,
+  ugxToPoints,
+} from "@/services/configHooks";
 
 // ============================================================================
 // CONSTANTS
@@ -88,6 +89,7 @@ const STEPS: WizardStep[] = [
 
 const MAX_QUESTION_LENGTH = 2000;
 const MIN_QUESTION_LENGTH = 10;
+const UG_PHONE_REGEX = /^(\+?256|0)(7[05678]|39)\d{7}$/;
 
 // ============================================================================
 // SCREEN
@@ -95,20 +97,20 @@ const MIN_QUESTION_LENGTH = 10;
 
 export default function InstantRewardUploadScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
+  const { isTablet, contentMaxWidth } = useResponsiveLayout();
   const { colors, statusBarStyle } = useTheme();
   const { data: user, loading: userLoading } = useUser();
   const createQuestion = useCreateRewardQuestion();
   const { showToast } = useToast();
   const { data: rewardConfig, isLoading: configLoading } = useRewardConfig();
   const submitDebounceRef = useRef(false);
-  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const navigateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<ScrollView>(null);
 
   // Cleanup timers on unmount
   useEffect(() => {
     return () => {
-      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       if (navigateTimerRef.current) clearTimeout(navigateTimerRef.current);
     };
   }, []);
@@ -135,24 +137,38 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   const [paymentProvider, setPaymentProvider] = useState("MTN");
   const [phoneNumber, setPhoneNumber] = useState("");
 
-  // Bidirectional sync: UGX ↔ Points
+  // Bidirectional sync: UGX ↔ Points using config-driven rate
+  const effectiveConfig = useMemo(
+    () =>
+      rewardConfig ?? {
+        surveyCompletionPoints: 10,
+        pointsToCashNumerator: 2000,
+        pointsToCashDenominator: 50,
+        minWithdrawalPoints: 50,
+        defaultRegularRewardAmount: 200,
+        defaultInstantRewardAmount: 500,
+        referralBonusPoints: 60,
+      },
+    [rewardConfig],
+  );
+
   const handleRewardAmountChange = useCallback((text: string) => {
     setRewardAmount(text);
     if (isSyncingRef.current) return;
     isSyncingRef.current = true;
     const ugx = parseFloat(text);
-    setRewardPoints(isNaN(ugx) || ugx <= 0 ? "" : String(cashToPoints(ugx)));
+    setRewardPoints(Number.isNaN(ugx) || ugx <= 0 ? "" : String(ugxToPoints(ugx, effectiveConfig)));
     isSyncingRef.current = false;
-  }, []);
+  }, [effectiveConfig]);
 
   const handleRewardPointsChange = useCallback((text: string) => {
     setRewardPoints(text);
     if (isSyncingRef.current) return;
     isSyncingRef.current = true;
     const pts = parseFloat(text);
-    setRewardAmount(isNaN(pts) || pts <= 0 ? "" : String(pointsToCash(pts)));
+    setRewardAmount(Number.isNaN(pts) || pts <= 0 ? "" : String(pointsToUgx(pts, effectiveConfig)));
     isSyncingRef.current = false;
-  }, []);
+  }, [effectiveConfig]);
 
   const handleOptionChange = useCallback((index: number, value: string) => {
     setOptions((prev) => {
@@ -181,14 +197,11 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
 
   // ── Default reward toggle ──────────────────────────────────────────────
 
-  const defaultInstantAmount = rewardConfig?.defaultInstantRewardAmount ?? 500;
-  const defaultInstantPoints = useMemo(() => {
-    if (!rewardConfig) return Math.ceil(defaultInstantAmount / 125) || 1;
-    return Math.ceil(
-      (defaultInstantAmount * rewardConfig.pointsToCashDenominator) /
-        rewardConfig.pointsToCashNumerator,
-    );
-  }, [rewardConfig, defaultInstantAmount]);
+  const defaultInstantAmount = effectiveConfig.defaultInstantRewardAmount;
+  const defaultInstantPoints = useMemo(
+    () => ugxToPoints(defaultInstantAmount, effectiveConfig),
+    [effectiveConfig, defaultInstantAmount],
+  );
 
   const handleDefaultToggle = useCallback(
     (useDefault: boolean) => {
@@ -269,38 +282,42 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
       }
       case 2: {
         if (!useDefaultReward) {
-          const parsedReward = parseFloat(rewardAmount);
-          if (!rewardAmount.trim() || isNaN(parsedReward) || parsedReward < 1 || parsedReward > 1_000_000) {
+          const rewardRaw = rewardAmount.trim();
+          const parsedReward = Number(rewardRaw);
+          if (!/^\d+$/.test(rewardRaw) || !Number.isSafeInteger(parsedReward) || parsedReward < 1 || parsedReward > 1_000_000) {
             triggerHaptic("warning");
             showToast({
-              message: "Reward amount must be between 1 and 1,000,000 UGX",
+              message: "Reward amount must be a whole number between 1 and 1,000,000 UGX",
               type: "warning",
             });
             return false;
           }
         }
-        const parsedMaxWinners = parseInt(maxWinners);
-        if (isNaN(parsedMaxWinners) || parsedMaxWinners < 1 || parsedMaxWinners > 10) {
+        const maxWinnersRaw = maxWinners.trim();
+        const parsedMaxWinners = Number(maxWinnersRaw);
+        if (!/^\d+$/.test(maxWinnersRaw) || parsedMaxWinners < 1 || parsedMaxWinners > 10) {
           triggerHaptic("warning");
           showToast({
-            message: "Max winners must be between 1 and 10",
+            message: "Max winners must be a whole number between 1 and 10",
             type: "warning",
           });
           return false;
         }
-        const parsedExpiry = parseInt(expiryHours);
-        if (isNaN(parsedExpiry) || parsedExpiry < 1 || parsedExpiry > 168) {
+        const expiryRaw = expiryHours.trim();
+        const parsedExpiry = Number(expiryRaw);
+        if (!/^\d+$/.test(expiryRaw) || parsedExpiry < 1 || parsedExpiry > 168) {
           triggerHaptic("warning");
           showToast({
-            message: "Expiry must be between 1 and 168 hours",
+            message: "Expiry must be a whole number between 1 and 168 hours",
             type: "warning",
           });
           return false;
         }
-        if (!phoneNumber.trim()) {
+        const cleanedPhone = phoneNumber.replace(/[\s-]/g, "");
+        if (!UG_PHONE_REGEX.test(cleanedPhone)) {
           triggerHaptic("warning");
           showToast({
-            message: "Phone number is required for payouts",
+            message: "Enter a valid Uganda phone number (e.g. 0770000000)",
             type: "warning",
           });
           return false;
@@ -345,13 +362,12 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   // ── Submit ──────────────────────────────────────────────────────────────
 
   const handleSubmit = useCallback(async () => {
-    if (submitDebounceRef.current) return;
+    if (!validateStep(0) || !validateStep(1) || !validateStep(2)) return;
+    if (submitDebounceRef.current || createQuestion.isPending) return;
     submitDebounceRef.current = true;
-    debounceTimerRef.current = setTimeout(() => {
-      submitDebounceRef.current = false;
-    }, 1000);
 
     if (!user) {
+      submitDebounceRef.current = false;
       triggerHaptic("error");
       showToast({
         message: "User not found. Please log in again.",
@@ -360,14 +376,14 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
       return;
     }
 
-    const parsedReward = useDefaultReward ? 0 : parseFloat(rewardAmount);
-    const parsedMaxWinners = parseInt(maxWinners) || 2;
-    const parsedExpiryHours = parseInt(expiryHours) || 24;
+    const parsedReward = useDefaultReward ? 0 : Number(rewardAmount.trim());
+    const parsedMaxWinners = Number(maxWinners.trim());
+    const parsedExpiryHours = Number(expiryHours.trim());
+    const cleanedPhone = phoneNumber.replace(/[\s-]/g, "");
     const expiryTime = new Date(
       Date.now() + parsedExpiryHours * 60 * 60 * 1000
     ).toISOString();
 
-    // Branch payload on questionType
     const isTextInput = questionType === "text_input";
     const optionsPayload = isTextInput
       ? buildTextInputOptionsPayload(textPlaceholder, textHint, textMaxLength)
@@ -383,11 +399,10 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
         correctAnswer: correctAnswerValue,
         rewardAmount: parsedReward,
         expiryTime,
-        userId: user.id,
         isInstantReward: true,
         maxWinners: parsedMaxWinners,
         paymentProvider,
-        phoneNumber: phoneNumber.trim(),
+        phoneNumber: cleanedPhone,
         questionType,
         matchMode,
       });
@@ -401,15 +416,16 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
       resetForm();
       navigateTimerRef.current = setTimeout(() => router.back(), 2000);
     } catch (error) {
-      submitDebounceRef.current = false;
       triggerHaptic("error");
       showToast({
         message:
           error instanceof Error ? error.message : "Failed to upload question",
         type: "error",
       });
+    } finally {
+      submitDebounceRef.current = false;
     }
-  }, [user, questionType, questionText, options, correctAnswerIndex, acceptedAnswers, matchMode, textPlaceholder, textHint, textMaxLength, useDefaultReward, rewardAmount, maxWinners, expiryHours, paymentProvider, phoneNumber, createQuestion, showToast, resetForm]);
+  }, [validateStep, user, questionType, questionText, options, correctAnswerIndex, acceptedAnswers, matchMode, textPlaceholder, textHint, textMaxLength, useDefaultReward, rewardAmount, maxWinners, expiryHours, paymentProvider, phoneNumber, createQuestion, showToast, resetForm]);
 
   // ── Navigation ──────────────────────────────────────────────────────────
 
@@ -447,14 +463,9 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
 
   // ── Derived values for review ───────────────────────────────────────────
 
-  const conversionHint = rewardConfig
-    ? `${rewardConfig.pointsToCashDenominator} points = ${rewardConfig.pointsToCashNumerator} UGX`
-    : "1 point = 100 UGX";
+  const conversionHint = `${effectiveConfig.pointsToCashDenominator} points = ${effectiveConfig.pointsToCashNumerator.toLocaleString()} UGX`;
 
-  // ── Admin access check (after all hooks) ──────────────────────────────
-
-  const isAdmin =
-    user?.role === UserRole.ADMIN || user?.role === UserRole.MODERATOR;
+  const isAdmin = canManageRewards(user?.role);
 
   if (userLoading) {
     return (
@@ -471,7 +482,7 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
         <StatusBar style={statusBarStyle} />
         <Text style={[styles.accessDeniedTitle, { color: colors.text }]}>Access Denied</Text>
         <Text style={[styles.accessDeniedSubtitle, { color: colors.textMuted }]}>
-          Only administrators can upload instant reward questions.
+          Only administrators and moderators can upload instant reward questions.
         </Text>
         <PrimaryButton title="Go Back" onPress={() => router.back()} style={{ marginTop: SPACING.lg }} />
       </View>
@@ -496,7 +507,11 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   };
 
   const renderQuestionStep = () => (
-    <Animated.View entering={SlideInRight} exiting={SlideOutLeft} key="step-0">
+    <Animated.View
+      entering={reduceMotion ? undefined : SlideInRight}
+      exiting={reduceMotion ? undefined : SlideOutLeft}
+      key="step-0"
+    >
       <SectionHeader
         title="Question Details"
         subtitle="Create a high-impact instant reward question"
@@ -544,7 +559,11 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   );
 
   const renderAnswersStep = () => (
-    <Animated.View entering={SlideInRight} exiting={SlideOutLeft} key="step-1">
+    <Animated.View
+      entering={reduceMotion ? undefined : SlideInRight}
+      exiting={reduceMotion ? undefined : SlideOutLeft}
+      key="step-1"
+    >
       {questionType === "multiple_choice" ? (
         <>
           <SectionHeader
@@ -590,7 +609,11 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
   );
 
   const renderConfigStep = () => (
-    <Animated.View entering={SlideInRight} exiting={SlideOutLeft} key="step-2">
+    <Animated.View
+      entering={reduceMotion ? undefined : SlideInRight}
+      exiting={reduceMotion ? undefined : SlideOutLeft}
+      key="step-2"
+    >
       <SectionHeader
         title="Reward Settings"
         subtitle="Configure payout and expiry"
@@ -659,7 +682,7 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
 
       <View style={styles.formGroup}>
         <Text style={[styles.label, { color: colors.text }]}>Payment Provider *</Text>
-        <View style={styles.paymentProviderRow}>
+        <View style={styles.paymentProviderRow} accessibilityRole="radiogroup" accessibilityLabel="Payment provider">
           {(["MTN", "AIRTEL"] as const).map((provider) => (
             <Pressable
               key={provider}
@@ -730,7 +753,11 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
       : [];
 
     return (
-      <Animated.View entering={SlideInRight} exiting={SlideOutLeft} key="step-3">
+      <Animated.View
+        entering={reduceMotion ? undefined : SlideInRight}
+        exiting={reduceMotion ? undefined : SlideOutLeft}
+        key="step-3"
+      >
         <SectionHeader
           title="Review"
           subtitle="Confirm all details before submitting"
@@ -850,9 +877,7 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
             value={
               useDefaultReward
                 ? `${defaultInstantPoints} points`
-                : rewardConfig
-                  ? `${Math.ceil((parsedReward * rewardConfig.pointsToCashDenominator) / rewardConfig.pointsToCashNumerator)} points`
-                  : `${Math.ceil(parsedReward / 125) || 1} points`
+                : `${ugxToPoints(parsedReward, effectiveConfig)} points`
             }
           />
           <ReviewRow label="Max Winners" value={maxWinners} />
@@ -871,8 +896,8 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
       <StatusBar style={statusBarStyle} />
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 24 : 0}
+        behavior="padding"
+        keyboardVerticalOffset={0}
       >
         <ScrollView
           ref={scrollRef}
@@ -883,6 +908,7 @@ export default function InstantRewardUploadScreen(): React.ReactElement {
               paddingTop: insets.top + SPACING.lg,
               paddingBottom: SPACING["2xl"],
             },
+            isTablet && { maxWidth: contentMaxWidth, width: "100%", alignSelf: "center" },
           ]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
@@ -971,6 +997,8 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingVertical: SPACING.md,
     paddingHorizontal: SPACING.lg,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    justifyContent: "center",
     borderRadius: RADIUS.md,
     borderWidth: BORDER_WIDTH.thin,
     alignItems: "center",

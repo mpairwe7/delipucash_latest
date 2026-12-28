@@ -79,6 +79,23 @@ export function getRedemptionOptions(config: RewardConfig) {
 // DEFAULT CONFIG (used as placeholder while loading)
 // ============================================================================
 
+export const REWARD_CONFIG_BOUNDS = {
+  surveyCompletionPoints: [1, 10_000],
+  pointsToCashNumerator: [1, 1_000_000],
+  pointsToCashDenominator: [1, 100_000],
+  minWithdrawalPoints: [1, 100_000],
+  defaultRegularRewardAmount: [1, 1_000_000],
+  defaultInstantRewardAmount: [1, 1_000_000],
+  referralBonusPoints: [1, 10_000],
+} as const;
+
+export const MAX_UGX_PER_POINT_RATIO = 5_000;
+
+export const SUBSCRIPTION_PRICE_BOUNDS = {
+  min: 500,
+  max: 5_000_000,
+} as const;
+
 const DEFAULT_CONFIG: RewardConfig = {
   surveyCompletionPoints: 10,
   pointsToCashNumerator: 2000,
@@ -111,7 +128,7 @@ export function useRewardConfig() {
 }
 
 /**
- * Mutation to update the reward config (admin/moderator only).
+ * Mutation to update the reward config (ADMIN only).
  * Invalidates the config query on success.
  */
 export function useUpdateRewardConfig() {
@@ -152,14 +169,14 @@ export interface SubscriptionPriceConfig {
 
 const DEFAULT_SUB_CONFIG: SubscriptionPriceConfig = {
   subSurveyOncePrice: 500,
-  subSurveyDailyPrice: 300,
+  subSurveyDailyPrice: 500,
   subSurveyWeeklyPrice: 1500,
   subSurveyMonthlyPrice: 5000,
   subSurveyQuarterlyPrice: 12000,
   subSurveyHalfYearlyPrice: 22000,
   subSurveyYearlyPrice: 40000,
   subSurveyLifetimePrice: 100000,
-  subVideoDailyPrice: 200,
+  subVideoDailyPrice: 500,
   subVideoWeeklyPrice: 1000,
   subVideoMonthlyPrice: 3500,
   subVideoQuarterlyPrice: 9000,
@@ -182,7 +199,7 @@ export function useSubscriptionPriceConfig() {
   });
 }
 
-/** Mutation to update subscription prices (admin/moderator only). */
+/** Mutation to update subscription prices (ADMIN only). */
 export function useUpdateSubscriptionPriceConfig() {
   const queryClient = useQueryClient();
 

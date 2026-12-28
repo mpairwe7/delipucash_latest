@@ -865,6 +865,9 @@ export const uploadAdMediaToR2 = async (req, res) => {
   const { exists, isPremium, role } = await getUserPremiumStatus(userId);
   if (!exists) return res.status(404).json({ success: false, error: 'USER_NOT_FOUND', message: 'User not found' });
   if (adId) {
+    if (!isValidUuid(adId)) {
+      return res.status(400).json({ success: false, error: 'INVALID_AD_ID', message: 'Invalid adId' });
+    }
     const ad = await prisma.ad.findUnique({ where: { id: adId }, select: { userId: true } });
     if (!ad) return res.status(404).json({ success: false, error: 'AD_NOT_FOUND', message: 'Ad not found' });
     if (ad.userId !== userId && role !== 'ADMIN' && role !== 'MODERATOR') {
@@ -943,7 +946,6 @@ export const uploadAdMediaToR2 = async (req, res) => {
       const updateData = isVideo
         ? { 
             videoUrl: result.url, 
-            thumbnailUrl: result.url,
             // R2 metadata for video
             r2VideoKey: result.key,
             r2VideoEtag: result.etag,

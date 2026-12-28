@@ -10,18 +10,21 @@ import {
 import { useUploadAdMediaToR2 } from "@/services/r2UploadHooks";
 import { useCreateAd } from "@/services/adHooksRefactored";
 import { useAuth } from "@/utils/auth/useAuth";
+import useUser from "@/utils/useUser";
+import { canCreateAds } from "@/utils/permissions";
+import { useReducedMotion } from "@/utils/accessibility";
+import { useResponsiveLayout } from "@/hooks/useResponsiveLayout";
 import { Feather, Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import * as ImagePicker from "expo-image-picker";
 import { router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
     ActivityIndicator,
     Alert,
     Image,
     KeyboardAvoidingView,
-    Platform,
     ScrollView,
     StyleSheet,
     Switch,
@@ -235,28 +238,28 @@ function generateAISuggestions(form: FormState, hasMedia: boolean, mediaKind: Me
     });
   }
 
-  // Budget suggestions
+  // Budget suggestions (UGX)
   const budget = Number(form.budget) || 0;
   const bidAmount = Number(form.bidAmount) || 0;
-  if (budget > 0 && budget < 10) {
+  if (budget > 0 && budget < 20_000) {
     suggestions.push({
       type: 'warning',
       title: 'Budget may be too low',
-      description: 'Campaigns under $10 have limited reach. Consider $25+ for meaningful results.',
+      description: 'Campaigns under UGX 20,000 have limited reach. Consider UGX 50,000+ for meaningful results.',
     });
   }
-  if (form.pricingModel === 'cpm' && bidAmount > 0 && bidAmount > 5) {
+  if (form.pricingModel === 'cpm' && bidAmount > 0 && bidAmount > 15_000) {
     suggestions.push({
       type: 'tip',
       title: 'High CPM bid',
-      description: 'Average CPM in this category is $2-4. You might be overpaying. Consider reducing your bid.',
+      description: 'Average CPM in this category is UGX 5,000–12,000. You might be overpaying. Consider reducing your bid.',
     });
   }
-  if (form.pricingModel === 'cpc' && bidAmount > 0 && bidAmount < 0.3) {
+  if (form.pricingModel === 'cpc' && bidAmount > 0 && bidAmount < 300) {
     suggestions.push({
       type: 'warning',
       title: 'Low CPC bid',
-      description: 'Very low CPC bids may result in limited delivery. Consider $0.50+ for better reach.',
+      description: 'Very low CPC bids may result in limited delivery. Consider UGX 500+ for better reach.',
     });
   }
 
@@ -277,11 +280,11 @@ function generateAISuggestions(form: FormState, hasMedia: boolean, mediaKind: Me
   }
 
   // Placement-specific suggestions
-  if (form.placement === 'video' && budget < 50) {
+  if (form.placement === 'video' && budget > 0 && budget < 50_000) {
     suggestions.push({
       type: 'tip',
       title: 'Video ads need higher budget',
-      description: 'Video ad placements work best with $50+ budgets due to higher user expectations.',
+      description: 'Video ad placements work best with UGX 50,000+ budgets due to higher user expectations.',
     });
   }
   if (form.placement === 'home' && mediaKind !== 'video') {
@@ -318,8 +321,9 @@ function generateAISuggestions(form: FormState, hasMedia: boolean, mediaKind: Me
 const AISuggestionsPanel: React.FC<{
   suggestions: AISuggestion[];
   colors: any;
+  reduceMotion: boolean;
   onApplySuggestion?: (field: keyof FormState, value: any) => void;
-}> = ({ suggestions, colors, onApplySuggestion }) => {
+}> = ({ suggestions, colors, reduceMotion, onApplySuggestion }) => {
   if (suggestions.length === 0) return null;
 
   const getIcon = (type: AISuggestion['type']) => {
@@ -342,7 +346,7 @@ const AISuggestionsPanel: React.FC<{
 
   return (
     <Animated.View
-      entering={FadeIn.delay(200).duration(300)}
+      entering={reduceMotion ? undefined : FadeIn.delay(200).duration(300)}
       style={{
         marginBottom: SPACING.md,
         padding: SPACING.md,
@@ -409,7 +413,11 @@ const AISuggestionsPanel: React.FC<{
 
 export default function AdRegistrationScreen(): React.ReactElement {
   const insets = useSafeAreaInsets();
+  const reduceMotion = useReducedMotion();
+  const { isTablet, contentMaxWidth } = useResponsiveLayout();
   const { colors, statusBarStyle } = useTheme();
+  const { data: user, loading: userLoading } = useUser();
+  const isSubmittingRef = useRef(false);
 
   // R2 upload hook for ad media
   const { mutateAsync: uploadAdMedia, isPending: uploading, progress: uploadProgress } = useUploadAdMediaToR2();
@@ -417,7 +425,8 @@ export default function AdRegistrationScreen(): React.ReactElement {
   // TanStack Query mutation for creating ads
   const createAdMutation = useCreateAd();
   const { auth } = useAuth();
-  const userId = auth?.user?.id;
+  const userId = auth?.user?.id ?? user?.id;
+  const isStaff = canCreateAds(user?.role ?? auth?.user?.role);
 
   // Current step in the wizard
   const [currentStep, setCurrentStep] = useState<FormStep>("media");
@@ -469,6 +478,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
   const [submitting, setSubmitting] = useState(false);
 
   const hasMedia = Boolean(mediaUri || uploadedUrl);
+  const hasUploadedMedia = Boolean(uploadedUrl);
   const currentStepIndex = FORM_STEPS.findIndex(s => s.key === currentStep);
   const isFirstStep = currentStepIndex === 0;
   const isLastStep = currentStepIndex === FORM_STEPS.length - 1;
@@ -494,6 +504,9 @@ export default function AdRegistrationScreen(): React.ReactElement {
     if (errors[key as keyof FormErrors]) {
       setErrors((prev) => ({ ...prev, [key]: undefined }));
     }
+    if ((key === "startDate" || key === "endDate") && errors.dates) {
+      setErrors((prev) => ({ ...prev, dates: undefined }));
+    }
   }, [errors]);
 
   const toggleArrayField = useCallback(<K extends keyof FormState>(
@@ -515,7 +528,8 @@ export default function AdRegistrationScreen(): React.ReactElement {
     
     switch (step) {
       case "media":
-        if (!hasMedia) next.media = "Please add an image or video";
+        if (uploading) next.media = "Please wait for media upload to finish";
+        else if (!hasUploadedMedia) next.media = "Please upload an image or video";
         break;
       case "details":
         if (!form.title.trim()) next.title = "Title is required";
@@ -539,11 +553,12 @@ export default function AdRegistrationScreen(): React.ReactElement {
     
     setErrors(next);
     return Object.keys(next).length === 0;
-  }, [form, hasMedia]);
+  }, [form, hasUploadedMedia, uploading]);
 
   const validate = useCallback((): boolean => {
     const next: FormErrors = {};
-    if (!hasMedia) next.media = "Please add an image or video";
+    if (uploading) next.media = "Please wait for media upload to finish";
+    else if (!hasUploadedMedia) next.media = "Please upload an image or video";
     if (!form.title.trim()) next.title = "Title is required";
     else if (form.title.trim().length < 5) next.title = "Title must be at least 5 characters";
     if (!form.description.trim()) next.description = "Description is required";
@@ -556,11 +571,18 @@ export default function AdRegistrationScreen(): React.ReactElement {
     if (!form.budget.trim() || isNaN(Number(form.budget)) || Number(form.budget) <= 0) {
       next.budget = "Enter a valid budget amount";
     }
+    if (!form.bidAmount.trim() || isNaN(Number(form.bidAmount)) || Number(form.bidAmount) <= 0) {
+      next.bidAmount = "Enter a valid bid amount";
+    }
     setErrors(next);
     return Object.keys(next).length === 0;
-  }, [form, hasMedia]);
+  }, [form, hasUploadedMedia, uploading]);
 
   const pickMedia = useCallback(async () => {
+    if (!userId) {
+      Alert.alert("Session required", "Please sign in again before uploading ad media.");
+      return;
+    }
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
       Alert.alert("Permission needed", "Media access is required to upload creatives.");
@@ -568,7 +590,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.All,
+      mediaTypes: ['images', 'videos'],
       allowsEditing: true,
       aspect: [16, 9],
       quality: 0.85,
@@ -585,18 +607,19 @@ export default function AdRegistrationScreen(): React.ReactElement {
       // Upload to Cloudflare R2
       const uploadResult = await uploadAdMedia({
         mediaUri: asset.uri,
-        userId: userId!, // From auth context
+        userId,
         fileName: asset.fileName ?? asset.uri.split("/").pop() ?? undefined,
         mimeType: asset.mimeType ?? (isVideo ? 'video/mp4' : 'image/jpeg'),
       });
 
       if (!uploadResult.success) {
         Alert.alert("Upload failed", uploadResult.error || "Please try again.");
+        setMediaUri("");
+        setMediaKind(null);
         setUploadedUrl("");
         setR2Metadata(null);
       } else {
         setUploadedUrl(uploadResult.data.url);
-        // Store R2 metadata for Prisma (similar to Video screen)
         setR2Metadata({
           key: uploadResult.data.key,
           etag: uploadResult.data.etag,
@@ -607,6 +630,8 @@ export default function AdRegistrationScreen(): React.ReactElement {
     } catch (error) {
       console.error("Upload error", error);
       Alert.alert("Upload failed", "Please try again.");
+      setMediaUri("");
+      setMediaKind(null);
       setUploadedUrl("");
       setR2Metadata(null);
     }
@@ -713,7 +738,13 @@ export default function AdRegistrationScreen(): React.ReactElement {
   }, [updateField]);
 
   const handleSubmit = useCallback(async () => {
+    if (isSubmittingRef.current || submitting) return;
+    if (!userId) {
+      Alert.alert("Session required", "Please sign in again before launching a campaign.");
+      return;
+    }
     if (!validate()) return;
+    isSubmittingRef.current = true;
     setSubmitting(true);
     
     try {
@@ -724,10 +755,10 @@ export default function AdRegistrationScreen(): React.ReactElement {
         description: form.description.trim(),
         imageUrl: mediaKind === 'image' ? uploadedUrl : undefined,
         videoUrl: mediaKind === 'video' ? uploadedUrl : undefined,
-        thumbnailUrl: mediaKind === 'video' ? uploadedUrl : undefined,
         type: form.type,
         placement: form.placement,
         sponsored: form.sponsored,
+        isActive: form.isActive,
         targetUrl: form.targetUrl.trim() || undefined,
         callToAction: form.callToAction,
         startDate: form.startDate?.toISOString(),
@@ -743,7 +774,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
         enableRetargeting: form.enableRetargeting,
         priority: form.priority,
         frequency: Number(form.frequencyCap) || undefined,
-        userId: userId!, // From auth context
+        userId,
         // R2 Storage Metadata (Cloudflare R2 / S3-compatible) - similar to Video screen
         ...(r2Metadata && mediaKind === 'image' && {
           r2ImageKey: r2Metadata.key,
@@ -762,7 +793,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
       });
       
       Alert.alert("Ad Campaign Created!", "Your campaign is now under review and will be live within 24 hours.", [
-        { text: "View Campaigns", onPress: () => router.push("/") },
+        { text: "View Campaigns", onPress: () => router.replace("/admin-ad-review") },
         { text: "Create Another", onPress: () => {
           setForm({
             title: "", description: "", targetUrl: "", type: "regular", placement: "feed",
@@ -775,24 +806,71 @@ export default function AdRegistrationScreen(): React.ReactElement {
           setUploadedUrl("");
           setR2Metadata(null);
           setMediaKind(null);
+          setErrors({});
           setCurrentStep("media");
         }},
       ]);
     } catch (error) {
       console.error("Submit error", error);
-      Alert.alert("Error", "Could not create ad. Please retry.");
+      Alert.alert("Error", error instanceof Error ? error.message : "Could not create ad. Please retry.");
     } finally {
+      isSubmittingRef.current = false;
       setSubmitting(false);
     }
-  }, [validate, createAdMutation, form, mediaKind, uploadedUrl, r2Metadata, userId]);
+  }, [submitting, userId, validate, createAdMutation, form, mediaKind, uploadedUrl, r2Metadata]);
+
+  if (userLoading) {
+    return (
+      <SafeAreaView style={[themedStyles.safeArea, { alignItems: "center", justifyContent: "center" }]} edges={['top', 'bottom']}>
+        <StatusBar style={statusBarStyle} />
+        <ActivityIndicator size="large" color={colors.primary} />
+      </SafeAreaView>
+    );
+  }
+
+  if (!isStaff) {
+    return (
+      <SafeAreaView
+        style={[
+          themedStyles.safeArea,
+          { alignItems: "center", justifyContent: "center", paddingHorizontal: SPACING["2xl"] },
+        ]}
+        edges={['top', 'bottom']}
+      >
+        <StatusBar style={statusBarStyle} />
+        <Text
+          style={{
+            fontFamily: TYPOGRAPHY.fontFamily.bold,
+            fontSize: TYPOGRAPHY.fontSize.xl,
+            color: colors.text,
+            marginBottom: SPACING.sm,
+          }}
+        >
+          Access Denied
+        </Text>
+        <Text
+          style={{
+            fontFamily: TYPOGRAPHY.fontFamily.regular,
+            fontSize: TYPOGRAPHY.fontSize.base,
+            color: colors.textMuted,
+            textAlign: "center",
+            marginBottom: SPACING.lg,
+          }}
+        >
+          Only administrators and moderators can create ad campaigns.
+        </Text>
+        <PrimaryButton title="Go Back" onPress={() => router.back()} />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={themedStyles.safeArea} edges={['top', 'bottom']}> 
       <StatusBar style={statusBarStyle} />
       <KeyboardAvoidingView
         style={themedStyles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 24 : 0}
+        behavior="padding"
+        keyboardVerticalOffset={0}
       >
         {/* Header */}
         <View style={themedStyles.header}>
@@ -816,7 +894,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
         </View>
 
         {/* Step Indicator */}
-        <View style={themedStyles.stepIndicator}>
+        <View style={themedStyles.stepIndicator} accessibilityRole="tablist" accessibilityLabel="Campaign creation steps">
           {FORM_STEPS.map((step, index) => {
             const isActive = currentStep === step.key;
             const isCompleted = index < currentStepIndex;
@@ -824,8 +902,16 @@ export default function AdRegistrationScreen(): React.ReactElement {
               <TouchableOpacity 
                 key={step.key} 
                 style={themedStyles.stepItem}
-                onPress={() => setCurrentStep(step.key)}
+                onPress={() => {
+                  if (index > currentStepIndex) {
+                    for (let i = currentStepIndex; i < index; i++) {
+                      if (!validateStep(FORM_STEPS[i].key)) return;
+                    }
+                  }
+                  setCurrentStep(step.key);
+                }}
                 accessibilityRole="tab"
+                accessibilityLabel={`Step ${index + 1}: ${step.label}`}
                 accessibilityState={{ selected: isActive }}
               >
                 <View style={[
@@ -855,19 +941,24 @@ export default function AdRegistrationScreen(): React.ReactElement {
         </View>
 
         <ScrollView
-          contentContainerStyle={themedStyles.scroll}
+          contentContainerStyle={[
+            themedStyles.scroll,
+            isTablet && { maxWidth: contentMaxWidth, width: "100%", alignSelf: "center" },
+          ]}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
         >
           {/* AI Suggestions Panel */}
           <AISuggestionsPanel
             suggestions={aiSuggestions}
             colors={colors}
+            reduceMotion={reduceMotion}
             onApplySuggestion={handleApplySuggestion}
           />
 
           {/* Step 1: Media/Creative */}
           {currentStep === "media" && (
-            <Animated.View entering={FadeInDown.springify()}>
+            <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
                 <View style={themedStyles.sectionHeader}>
                   <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Creative Assets</Text>
@@ -1081,7 +1172,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
           {/* Step 2: Details */}
           {currentStep === "details" && (
-            <Animated.View entering={FadeInDown.springify()}>
+            <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
                 <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Ad Copy</Text>
 
@@ -1234,7 +1325,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
           {/* Step 3: Targeting */}
           {currentStep === "targeting" && (
-            <Animated.View entering={FadeInDown.springify()}>
+            <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
                 <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Audience Targeting</Text>
 
@@ -1347,7 +1438,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
           {/* Step 4: Budget */}
           {currentStep === "budget" && (
-            <Animated.View entering={FadeInDown.springify()}>
+            <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
                 <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Budget & Schedule</Text>
 
@@ -1541,6 +1632,10 @@ export default function AdRegistrationScreen(): React.ReactElement {
                         { backgroundColor: p <= form.priority ? colors.primary : colors.border },
                       ]}
                       onPress={() => updateField("priority", p)}
+                      hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Set priority to ${p} out of 10`}
+                      accessibilityState={{ selected: p === form.priority }}
                     />
                   ))}
                 </View>
@@ -1550,7 +1645,7 @@ export default function AdRegistrationScreen(): React.ReactElement {
 
           {/* Step 5: Review */}
           {currentStep === "review" && (
-            <Animated.View entering={FadeInDown.springify()}>
+            <Animated.View entering={reduceMotion ? undefined : FadeInDown.springify()}>
               {/* Ad Preview */}
               <View style={[themedStyles.card, { backgroundColor: colors.card, borderColor: colors.border }]}> 
                 <Text style={[themedStyles.sectionTitle, { color: colors.text }]}>Ad Preview</Text>
@@ -1647,14 +1742,22 @@ export default function AdRegistrationScreen(): React.ReactElement {
               />
             ) : (
               <TouchableOpacity
-                style={[themedStyles.primaryButtonCustom, { backgroundColor: colors.primary }]}
+                style={[
+                  themedStyles.primaryButtonCustom,
+                  { backgroundColor: colors.primary, opacity: uploading ? 0.5 : 1 },
+                ]}
+                disabled={uploading}
                 onPress={() => {
                   if (validateStep(currentStep)) {
                     handleNext();
                   }
                 }}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: uploading, busy: uploading }}
               >
-                <Text style={themedStyles.primaryButtonText}>Continue</Text>
+                <Text style={themedStyles.primaryButtonText}>
+                  {uploading ? "Uploading..." : "Continue"}
+                </Text>
                 <Ionicons name="arrow-forward" size={18} color="#FFFFFF" />
               </TouchableOpacity>
             )}
@@ -1825,6 +1928,8 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       marginTop: SPACING.xs,
     },
     ctaChip: {
+      minHeight: COMPONENT_SIZE.touchTarget,
+      justifyContent: "center",
       paddingVertical: SPACING.sm,
       paddingHorizontal: SPACING.md,
       borderRadius: RADIUS.full,
@@ -2185,9 +2290,9 @@ const createStyles = (colors: ReturnType<typeof useTheme>["colors"], insets: { t
       marginTop: SPACING.sm,
     },
     priorityDot: {
-      width: 24,
-      height: 24,
-      borderRadius: 12,
+      width: 28,
+      height: 28,
+      borderRadius: 14,
     },
     // Review Styles
     reviewRow: {

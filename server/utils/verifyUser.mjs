@@ -26,11 +26,11 @@ export const verifyToken = async (req, _res, next) => {
     if (err.name === 'TokenExpiredError') {
       return next(errorHandler(401, 'Token expired'));
     }
-    return next(errorHandler(403, 'Forbidden'));
+    return next(errorHandler(403, 'Forbidden', 'INVALID_TOKEN'));
   }
 
   if (!decoded || typeof decoded !== 'object' || typeof decoded.id !== 'string' || decoded.purpose) {
-    return next(errorHandler(403, 'Forbidden'));
+    return next(errorHandler(403, 'Forbidden', 'INVALID_TOKEN'));
   }
 
   try {

@@ -356,6 +356,7 @@ function RootLayoutInner() {
               <Stack.Screen name="help-support" options={{ headerShown: false }} />
               <Stack.Screen name="live-chat" options={{ headerShown: false }} />
               <Stack.Screen name="ad-registration" options={{ headerShown: false }} />
+              <Stack.Screen name="admin-ad-review" options={{ headerShown: false }} />
               <Stack.Screen name="instant-reward-upload" options={{ headerShown: false }} />
               <Stack.Screen name="regular-reward-upload" options={{ headerShown: false }} />
               <Stack.Screen name="welcome" options={{ headerShown: false, gestureEnabled: false }} />

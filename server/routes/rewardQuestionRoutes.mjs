@@ -1,6 +1,7 @@
 import express from 'express';
 import {
   createRewardQuestion,
+  bulkCreateRewardQuestions,
   getAllRewardQuestions,
   getRegularRewardQuestions,
   getInstantRewardQuestions,
@@ -24,6 +25,7 @@ router.get('/user/:userId', verifyToken, getRewardQuestionsByUser);
 router.get('/:id', verifyToken, getRewardQuestionById);
 
 router.post('/create', verifyToken, requireModerator, createRewardQuestion);
+router.post('/bulk', verifyToken, requireModerator, bulkCreateRewardQuestions);
 router.put('/:id/update', verifyToken, requireModerator, updateRewardQuestion);
 router.delete('/:id/delete', verifyToken, requireModerator, deleteRewardQuestion);
 router.post('/:id/answer', verifyToken, answerLimiter, submitRewardQuestionAnswer);

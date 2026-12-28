@@ -151,12 +151,24 @@ export const createRewardQuestion = async (req, res) => {
   }
 
   let resolvedRewardAmount = rewardAmount;
-  if (!resolvedRewardAmount || Number(resolvedRewardAmount) <= 0) {
+  const isDefaultReward =
+    rewardAmount === undefined ||
+    rewardAmount === null ||
+    rewardAmount === '' ||
+    rewardAmount === 0;
+  if (typeof rewardAmount === 'boolean' || Array.isArray(rewardAmount)) {
+    return res.status(400).json({ message: 'Reward amount must be an integer between 1 and 1,000,000' });
+  }
+  if (isDefaultReward) {
     const config = await getRewardConfig();
     resolvedRewardAmount = isInstantReward ? config.defaultInstantRewardAmount : config.defaultRegularRewardAmount;
   }
   const parsedRewardAmount = Number(resolvedRewardAmount);
-  if (!Number.isInteger(parsedRewardAmount) || parsedRewardAmount <= 0 || parsedRewardAmount > 1_000_000) {
+  if (
+    !Number.isInteger(parsedRewardAmount) ||
+    parsedRewardAmount <= 0 ||
+    parsedRewardAmount > 1_000_000
+  ) {
     return res.status(400).json({ message: 'Reward amount must be an integer between 1 and 1,000,000' });
   }
 
@@ -203,6 +215,228 @@ export const createRewardQuestion = async (req, res) => {
   return res.status(201).json({
     message: 'Reward question created successfully',
     rewardQuestion: formatRewardQuestionPublic(rewardQuestion),
+  });
+};
+
+const MAX_BULK_QUESTIONS = 100;
+const MAX_BULK_ERRORS = 25;
+const BULK_OPTION_KEYS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+
+function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
+  if (!item || typeof item !== 'object') {
+    return { error: 'Entry must be an object' };
+  }
+  const text = typeof item.text === 'string' ? item.text.trim() : '';
+  if (text.length < 5 || text.length > 2000) {
+    return { error: 'Question text must be between 5 and 2000 characters' };
+  }
+
+  const isTextInput = item.questionType === 'text_input' || item.type === 'text';
+  let storedOptions;
+  let storedCorrectAnswer;
+  let matchMode = 'exact';
+
+  if (isTextInput) {
+    const rawCorrect = item.correctAnswer ?? item.correctAnswers;
+    const rawParts = Array.isArray(rawCorrect)
+      ? rawCorrect.map((a) => String(a ?? '').trim()).filter(Boolean)
+      : typeof rawCorrect === 'string'
+        ? rawCorrect.split('|').map((a) => a.trim()).filter(Boolean)
+        : [];
+    if (rawParts.length < 1 || rawParts.length > 20) {
+      return { error: 'Text questions must include 1 to 20 accepted answers' };
+    }
+    const opts = item.options && typeof item.options === 'object' && !Array.isArray(item.options)
+      ? item.options
+      : {};
+    storedOptions = {};
+    if (typeof opts.placeholder === 'string' && opts.placeholder.trim()) {
+      storedOptions.placeholder = opts.placeholder.trim().slice(0, 200);
+    }
+    if (typeof opts.hint === 'string' && opts.hint.trim()) {
+      storedOptions.hint = opts.hint.trim().slice(0, 200);
+    }
+    if (opts.maxLength !== undefined && opts.maxLength !== null && opts.maxLength !== '') {
+      const validMaxLength =
+        typeof opts.maxLength === 'number'
+          ? opts.maxLength
+          : typeof opts.maxLength === 'string' && /^\d+$/.test(opts.maxLength.trim())
+            ? Number(opts.maxLength.trim())
+            : NaN;
+      if (Number.isInteger(validMaxLength) && validMaxLength > 0) {
+        storedOptions.maxLength = Math.min(1000, validMaxLength);
+      }
+    }
+    storedCorrectAnswer = rawParts.join('|');
+    matchMode = item.matchMode === 'exact' ? 'exact' : 'case_insensitive';
+  } else {
+    if (Array.isArray(item.options)) {
+      const cleaned = item.options
+        .map((o) => (typeof o === 'string' ? o.trim() : String(o ?? '').trim()))
+        .filter(Boolean);
+      if (cleaned.length < 2 || cleaned.length > BULK_OPTION_KEYS.length) {
+        return { error: `Choice questions must have between 2 and ${BULK_OPTION_KEYS.length} options` };
+      }
+      if (new Set(cleaned.map((o) => o.toLowerCase())).size !== cleaned.length) {
+        return { error: 'Duplicate options are not allowed' };
+      }
+      storedOptions = Object.fromEntries(cleaned.map((val, idx) => [BULK_OPTION_KEYS[idx], val]));
+    } else if (item.options && typeof item.options === 'object') {
+      const entries = Object.entries(item.options);
+      if (entries.length < 2 || entries.length > BULK_OPTION_KEYS.length) {
+        return { error: `Choice questions must have between 2 and ${BULK_OPTION_KEYS.length} options` };
+      }
+      storedOptions = {};
+      const seenKeys = new Set();
+      const seenValues = new Set();
+      for (const [k, v] of entries) {
+        const key = String(k).trim();
+        const val = typeof v === 'string' ? v.trim() : String(v ?? '').trim();
+        if (!key || !val) {
+          return { error: `Option "${k}" must be a non-empty string` };
+        }
+        const keyLower = key.toLowerCase();
+        if (seenKeys.has(keyLower)) {
+          return { error: `Duplicate option key "${key}" is not allowed` };
+        }
+        const valLower = val.toLowerCase();
+        if (seenValues.has(valLower)) {
+          return { error: 'Duplicate options are not allowed' };
+        }
+        seenKeys.add(keyLower);
+        seenValues.add(valLower);
+        storedOptions[key] = val;
+      }
+    } else {
+      return { error: 'Options must be an array or object with at least 2 entries' };
+    }
+
+    const rawCorrect = item.correctAnswer ?? item.correctAnswers;
+    let candidate;
+    if (Array.isArray(rawCorrect)) {
+      const nonEmpty = rawCorrect.map((a) => String(a ?? '').trim()).filter(Boolean);
+      if (nonEmpty.length > 1) {
+        return { error: 'Reward questions support one correct option key' };
+      }
+      candidate = nonEmpty[0] || '';
+    } else {
+      candidate = typeof rawCorrect === 'string' ? rawCorrect.trim() : String(rawCorrect ?? '').trim();
+    }
+    if (!candidate) {
+      return { error: 'correctAnswer is required for choice questions' };
+    }
+
+    const candidateLower = candidate.toLowerCase();
+    const matchedByKey = Object.keys(storedOptions).find((k) => k.toLowerCase() === candidateLower);
+    const matchedByValue = matchedByKey
+      ? undefined
+      : Object.entries(storedOptions).find(([, v]) => v.toLowerCase() === candidateLower)?.[0];
+    const resolvedKey = matchedByKey || matchedByValue;
+    if (!resolvedKey) {
+      return { error: `correctAnswer "${candidate}" does not match any option` };
+    }
+    storedCorrectAnswer = resolvedKey;
+  }
+
+  let parsedRewardAmount = defaultRewardAmount;
+  const rawReward = item.rewardAmount;
+  if (rawReward !== undefined && rawReward !== null && rawReward !== '' && rawReward !== 0) {
+    if (
+      typeof rawReward === 'boolean' ||
+      Array.isArray(rawReward) ||
+      (typeof rawReward === 'string' && !rawReward.trim())
+    ) {
+      return { error: 'rewardAmount must be an integer between 1 and 1,000,000' };
+    }
+    const raw = Number(rawReward);
+    if (!Number.isInteger(raw) || raw < 1 || raw > 1_000_000) {
+      return { error: 'rewardAmount must be an integer between 1 and 1,000,000' };
+    }
+    parsedRewardAmount = raw;
+  }
+
+  let parsedMaxWinners = 2;
+  if (item.maxWinners !== undefined && item.maxWinners !== null && item.maxWinners !== '') {
+    const raw = Number(item.maxWinners);
+    if (!Number.isInteger(raw) || raw < 1 || raw > 10) {
+      return { error: 'maxWinners must be an integer between 1 and 10' };
+    }
+    parsedMaxWinners = raw;
+  }
+
+  return {
+    data: {
+      text,
+      options: storedOptions,
+      correctAnswer: storedCorrectAnswer,
+      rewardAmount: parsedRewardAmount,
+      questionType: isTextInput ? 'text_input' : 'multiple_choice',
+      matchMode,
+      expiryTime: null,
+      isActive: true,
+      userId,
+      isInstantReward: false,
+      maxWinners: parsedMaxWinners,
+      paymentProvider: null,
+      phoneNumber: null,
+    },
+  };
+}
+
+export const bulkCreateRewardQuestions = async (req, res) => {
+  const userId = req.user?.id;
+  if (!userId) return res.status(401).json({ success: false, message: 'Authentication required' });
+
+  const { questions } = req.body || {};
+  if (!Array.isArray(questions) || questions.length === 0 || questions.length > MAX_BULK_QUESTIONS) {
+    return res.status(400).json({
+      success: false,
+      message: `questions must be a non-empty array of up to ${MAX_BULK_QUESTIONS} items`,
+    });
+  }
+
+  const config = await getRewardConfig();
+  const validPayloads = [];
+  const errors = [];
+  let failedCount = 0;
+
+  for (let i = 0; i < questions.length; i += 1) {
+    const result = normalizeBulkRewardQuestion(
+      questions[i],
+      userId,
+      config.defaultRegularRewardAmount,
+    );
+    if (result.error) {
+      failedCount += 1;
+      if (errors.length < MAX_BULK_ERRORS) {
+        errors.push(`Row ${i + 1}: ${result.error}`);
+      }
+    } else {
+      validPayloads.push(result.data);
+    }
+  }
+
+  if (validPayloads.length === 0) {
+    return res.status(400).json({
+      success: false,
+      message: 'No valid questions to upload',
+      created: 0,
+      failed: failedCount,
+      errors,
+    });
+  }
+
+  const createdRows = await prisma.rewardQuestion.createManyAndReturn({
+    data: validPayloads,
+  });
+
+  return res.status(201).json({
+    success: true,
+    message: `${createdRows.length} reward question${createdRows.length === 1 ? '' : 's'} uploaded successfully`,
+    created: createdRows.length,
+    failed: failedCount,
+    errors,
+    questions: createdRows.map((rq) => formatRewardQuestionPublic(rq)),
   });
 };
 
