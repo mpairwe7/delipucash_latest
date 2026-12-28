@@ -265,13 +265,25 @@ function VerticalVideoFeedComponent({
 
   const prevFeedKeyRef = useRef(feedKey);
   const onAdImpressionRef = useRef(onAdImpression);
+  const adDwellTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const impressedAdIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     onAdImpressionRef.current = onAdImpression;
   }, [onAdImpression]);
 
   useEffect(() => {
+    const timers = adDwellTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
+  }, []);
+
+  useEffect(() => {
     if (feedKey === undefined || prevFeedKeyRef.current === feedKey) return;
     prevFeedKeyRef.current = feedKey;
+    adDwellTimersRef.current.forEach((timer) => clearTimeout(timer));
+    adDwellTimersRef.current.clear();
     flatListRef.current?.scrollToOffset({ offset: 0, animated: false });
     setActiveVideo(videos[0]?.id ?? null, videos.length > 0 ? 0 : -1);
   }, [feedKey, videos, setActiveVideo]);
@@ -330,14 +342,34 @@ function VerticalVideoFeedComponent({
       }));
       handleViewableItemsChanged(mappedItems);
 
+      const visibleSponsoredIds = new Set<string>();
       if (onAdImpressionRef.current) {
         for (const vt of viewableItems) {
           const video = vt.item as Video;
-          if (vt.isViewable && video.isSponsored) {
-            onAdImpressionRef.current(video);
+          if (!vt.isViewable || !video?.isSponsored) continue;
+          visibleSponsoredIds.add(video.id);
+          if (
+            impressedAdIdsRef.current.has(video.id) ||
+            adDwellTimersRef.current.has(video.id)
+          ) {
+            continue;
           }
+          const timer = setTimeout(() => {
+            adDwellTimersRef.current.delete(video.id);
+            if (impressedAdIdsRef.current.has(video.id)) return;
+            impressedAdIdsRef.current.add(video.id);
+            onAdImpressionRef.current?.(video);
+          }, 2000);
+          adDwellTimersRef.current.set(video.id, timer);
         }
       }
+
+      adDwellTimersRef.current.forEach((timer, adId) => {
+        if (!visibleSponsoredIds.has(adId)) {
+          clearTimeout(timer);
+          adDwellTimersRef.current.delete(adId);
+        }
+      });
     },
     [handleViewableItemsChanged]
   );

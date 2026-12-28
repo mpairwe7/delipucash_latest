@@ -14,6 +14,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage, devtools } from 'zustand/middleware';
 import { useShallow } from 'zustand/react/shallow';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AdFrequencyManager } from '../services/adFrequencyManager';
 import type { Ad } from '../types';
 
 // ============================================================================
@@ -203,6 +204,31 @@ export const filterAdsByPreferences = (
     // Filter out blocked categories (if ad has category metadata)
     // Note: The Ad type doesn't have a category field, so this is for future extensibility
     // when categories are added to the ad schema
+    return true;
+  });
+};
+
+export interface DisplayableAdsOptions {
+  shouldShowAds: boolean;
+  dismissedAdIds?: readonly string[];
+  blockedAdvertisers?: readonly string[];
+}
+
+export const filterDisplayableAds = (
+  ads: Ad[] | undefined,
+  options: DisplayableAdsOptions
+): Ad[] => {
+  if (!options.shouldShowAds || !Array.isArray(ads) || ads.length === 0) {
+    return [];
+  }
+  const dismissed = options.dismissedAdIds?.length ? new Set(options.dismissedAdIds) : null;
+  const blocked = options.blockedAdvertisers?.length ? new Set(options.blockedAdvertisers) : null;
+  return ads.filter((ad) => {
+    if (!ad) return false;
+    if (dismissed?.has(ad.id)) return false;
+    if (ad.userId && blocked?.has(ad.userId)) return false;
+    if (AdFrequencyManager.isDismissedOrReported(ad.id)) return false;
+    if (ad.userId && AdFrequencyManager.isAdvertiserBlocked(ad.userId)) return false;
     return true;
   });
 };

@@ -234,6 +234,7 @@ export default function QuestionAnswerScreen(): React.ReactElement {
     shouldShowPostAnswerAd,
     recordQuestionAnswered,
     trackPostAnswerImpression,
+    trackPostAnswerClick,
   } = useQuizAdPlacement({
     contextType: 'questions',
     hasSubmitted: wasSubmitted,
@@ -517,6 +518,7 @@ export default function QuestionAnswerScreen(): React.ReactElement {
           <PostQuestionAdSlot
             ad={postAnswerAd}
             onImpression={trackPostAnswerImpression}
+            onAdClick={trackPostAnswerClick}
           />
         )}
 
@@ -544,6 +546,7 @@ export default function QuestionAnswerScreen(): React.ReactElement {
       shouldShowPostAnswerAd,
       postAnswerAd,
       trackPostAnswerImpression,
+      trackPostAnswerClick,
       colors.border,
       colors.text,
       handleDiscussion,

@@ -23,8 +23,11 @@ import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { Info, X } from 'lucide-react-native';
 import { SmartAd } from './AdComponent';
 import { AdFeedbackModal } from './AdFeedbackModal';
+import { useAdUIStore } from '@/store/AdUIStore';
+import { AdFrequencyManager } from '@/services/adFrequencyManager';
 import { triggerHaptic } from '@/utils/quiz-utils';
 import { useReducedMotion } from '@/utils/accessibility';
+import { FONT_SCALE } from '@/hooks/useResponsiveLayout';
 import {
   BORDER_WIDTH,
   COMPONENT_SIZE,
@@ -37,20 +40,15 @@ import {
 } from '@/utils/theme';
 import type { Ad } from '@/types';
 
-// ─── Props ──────────────────────────────────────────────────────────────────
+const IAB_DISPLAY_MS = 1000;
+const IAB_VIDEO_MS = 2000;
 
-interface PostQuestionAdSlotProps {
-  /** The ad to display (null = render nothing) */
+export interface PostQuestionAdSlotProps {
   ad: Ad | null;
-  /** Called when ad impression is tracked */
   onImpression?: () => void;
-  /** Called when user clicks the ad */
   onAdClick?: (ad: Ad) => void;
-  /** Called when user dismisses the ad */
   onDismiss?: () => void;
 }
-
-// ─── Component ──────────────────────────────────────────────────────────────
 
 export const PostQuestionAdSlot = memo(function PostQuestionAdSlot({
   ad,
@@ -60,59 +58,91 @@ export const PostQuestionAdSlot = memo(function PostQuestionAdSlot({
 }: PostQuestionAdSlotProps) {
   const { colors } = useTheme();
   const reducedMotion = useReducedMotion();
-  const [dismissed, setDismissed] = useState(false);
+  const dismissAdInStore = useAdUIStore((s) => s.dismissAd);
+  const [dismissedAdId, setDismissedAdId] = useState<string | null>(null);
   const [showFeedback, setShowFeedback] = useState(false);
+  const [feedbackAdSnapshot, setFeedbackAdSnapshot] = useState<Ad | null>(null);
   const impressionTrackedForRef = useRef<string | null>(null);
+  const pendingDismissAfterFeedbackRef = useRef(false);
 
-  // Track impression once per unique ad (resets when ad.id changes)
+  const dismissed = ad != null && dismissedAdId === ad.id;
+
   useEffect(() => {
-    if (ad && impressionTrackedForRef.current !== ad.id) {
+    if (!ad || dismissed || impressionTrackedForRef.current === ad.id) return;
+    const minMs = ad.videoUrl ? IAB_VIDEO_MS : IAB_DISPLAY_MS;
+    const timer = setTimeout(() => {
+      if (impressionTrackedForRef.current === ad.id) return;
       impressionTrackedForRef.current = ad.id;
-      // Subtle haptic on ad appearance (not jarring)
       if (!reducedMotion) {
         triggerHaptic('light');
       }
       onImpression?.();
-
-      // Accessibility announcement
       AccessibilityInfo.announceForAccessibility('Sponsored content loaded below your answer');
-    }
-  }, [ad, onImpression, reducedMotion]);
+    }, minMs);
+    return () => clearTimeout(timer);
+  }, [ad, dismissed, onImpression, reducedMotion]);
 
   const handleDismiss = useCallback(() => {
-    // Respect reduced-motion preference for dismiss haptic
     if (!reducedMotion) {
       triggerHaptic('light');
     }
-    setDismissed(true);
+    if (ad) {
+      setDismissedAdId(ad.id);
+      dismissAdInStore(ad.id);
+      AdFrequencyManager.recordDismissal(ad.id).catch(() => {});
+    }
     onDismiss?.();
-  }, [onDismiss, reducedMotion]);
+  }, [ad, dismissAdInStore, onDismiss, reducedMotion]);
 
   const handleWhyThisAd = useCallback(() => {
     if (!reducedMotion) {
       triggerHaptic('light');
     }
-    setShowFeedback(true);
-  }, [reducedMotion]);
+    if (ad) {
+      setFeedbackAdSnapshot(ad);
+      setShowFeedback(true);
+    }
+  }, [ad, reducedMotion]);
+
+  const handleFeedbackSubmitted = useCallback(() => {
+    pendingDismissAfterFeedbackRef.current = true;
+  }, []);
 
   const handleCloseFeedback = useCallback(() => {
     setShowFeedback(false);
-  }, []);
+    if (pendingDismissAfterFeedbackRef.current) {
+      pendingDismissAfterFeedbackRef.current = false;
+      const targetAd = feedbackAdSnapshot ?? ad;
+      if (targetAd) {
+        setDismissedAdId(targetAd.id);
+      }
+      onDismiss?.();
+    }
+    setFeedbackAdSnapshot(null);
+  }, [ad, feedbackAdSnapshot, onDismiss]);
 
   const handleAdClick = useCallback((clickedAd: Ad) => {
     triggerHaptic('medium');
     onAdClick?.(clickedAd);
   }, [onAdClick]);
 
-  // Render nothing if no ad, dismissed, or frequency-capped upstream
-  if (!ad || dismissed) return null;
+  const feedbackModal = showFeedback && feedbackAdSnapshot ? (
+    <AdFeedbackModal
+      visible={showFeedback}
+      onClose={handleCloseFeedback}
+      ad={feedbackAdSnapshot}
+      onFeedback={handleFeedbackSubmitted}
+    />
+  ) : null;
+
+  if (!ad || dismissed) return feedbackModal;
 
   const enteringAnimation = reducedMotion
-    ? FadeIn.duration(0)
+    ? undefined
     : FadeIn.delay(400).duration(300);
 
   const exitingAnimation = reducedMotion
-    ? FadeOut.duration(0)
+    ? undefined
     : FadeOut.duration(200);
 
   return (
@@ -127,11 +157,7 @@ export const PostQuestionAdSlot = memo(function PostQuestionAdSlot({
             borderColor: withAlpha(colors.border, 0.6),
           },
         ]}
-        accessible={true}
-        accessibilityRole="none"
-        accessibilityLabel="Sponsored content"
       >
-        {/* Sponsored header row */}
         <View style={styles.headerRow}>
           <View
             style={[
@@ -139,7 +165,10 @@ export const PostQuestionAdSlot = memo(function PostQuestionAdSlot({
               { backgroundColor: withAlpha(colors.textMuted, 0.1) },
             ]}
           >
-            <Text style={[styles.sponsoredText, { color: colors.textMuted }]}>
+            <Text
+              maxFontSizeMultiplier={FONT_SCALE.label}
+              style={[styles.sponsoredText, { color: colors.textMuted }]}
+            >
               Sponsored
             </Text>
           </View>
@@ -147,7 +176,7 @@ export const PostQuestionAdSlot = memo(function PostQuestionAdSlot({
           <View style={styles.headerActions}>
             <Pressable
               onPress={handleWhyThisAd}
-              hitSlop={16}
+              hitSlop={8}
               style={styles.iconButton}
               accessibilityRole="button"
               accessibilityLabel="Why am I seeing this ad?"
@@ -157,7 +186,7 @@ export const PostQuestionAdSlot = memo(function PostQuestionAdSlot({
             </Pressable>
             <Pressable
               onPress={handleDismiss}
-              hitSlop={16}
+              hitSlop={8}
               style={styles.iconButton}
               accessibilityRole="button"
               accessibilityLabel="Hide this ad"
@@ -167,28 +196,18 @@ export const PostQuestionAdSlot = memo(function PostQuestionAdSlot({
           </View>
         </View>
 
-        {/* Ad content */}
         <SmartAd
           ad={ad}
           onAdClick={handleAdClick}
+          showSponsoredBadge={false}
           style={styles.adContent}
         />
       </Animated.View>
 
-      {/* Ad Feedback Modal */}
-      {showFeedback && (
-        <AdFeedbackModal
-          visible={showFeedback}
-          onClose={handleCloseFeedback}
-          ad={ad}
-          onFeedback={handleDismiss}
-        />
-      )}
+      {feedbackModal}
     </>
   );
 });
-
-// ─── Styles ─────────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
   container: {
@@ -221,7 +240,6 @@ const styles = StyleSheet.create({
     gap: SPACING.xs,
   },
   iconButton: {
-    // WCAG 2.2 AA minimum 44dp touch target
     minWidth: COMPONENT_SIZE.touchTarget,
     minHeight: COMPONENT_SIZE.touchTarget,
     alignItems: 'center',

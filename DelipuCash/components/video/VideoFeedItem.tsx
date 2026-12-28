@@ -1629,8 +1629,7 @@ function VideoFeedItemComponent({
               Bottom offset keeps the column above the tab bar while ensuring
               the avatar never overflows behind the header tabs. */}
           <View style={[styles.sideActions, sideActionsLayout]}>
-            {/* Creator Avatar + Follow Badge (TikTok pattern — always top of column) */}
-            {video.userId && (
+            {!video.isSponsored && video.userId && (
               <CreatorAvatarButton
                 creatorId={video.userId}
                 creatorName={video.user?.firstName || undefined}
@@ -1658,114 +1657,115 @@ function VideoFeedItemComponent({
               )}
             </Pressable>
 
-            {/* Like — Primary action with spring animation */}
-            <Pressable
-              onPress={() => {
-                buttonTappedRef.current = true;
-                Haptics.notificationAsync(
-                  isLiked ? Haptics.NotificationFeedbackType.Warning : Haptics.NotificationFeedbackType.Success
-                );
-                onLike(video);
-                likeScale.value = withSequence(
-                  withSpring(1.4, { damping: 6, stiffness: 400 }),
-                  withSpring(1, { damping: 12 })
-                );
-              }}
-              style={styles.actionButton}
-              accessibilityRole="button"
-              accessibilityLabel={`${isLiked ? 'Unlike' : 'Like'} video. ${formatViews(video.likes || 0)} likes`}
-              accessibilityState={{ selected: isLiked }}
-            >
-              <Animated.View style={likeButtonStyle}>
-                <Heart
-                  size={28}
-                  color={isLiked ? '#FF2D55' : '#FFFFFF'}
-                  fill={isLiked ? '#FF2D55' : 'transparent'}
-                  strokeWidth={isLiked ? 0 : 2}
-                />
-              </Animated.View>
-              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>
-                {formatViews(video.likes || 0)}
-              </Text>
-            </Pressable>
+            {!video.isSponsored && (
+              <>
+                <Pressable
+                  onPress={() => {
+                    buttonTappedRef.current = true;
+                    Haptics.notificationAsync(
+                      isLiked ? Haptics.NotificationFeedbackType.Warning : Haptics.NotificationFeedbackType.Success
+                    );
+                    onLike(video);
+                    likeScale.value = withSequence(
+                      withSpring(1.4, { damping: 6, stiffness: 400 }),
+                      withSpring(1, { damping: 12 })
+                    );
+                  }}
+                  style={styles.actionButton}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${isLiked ? 'Unlike' : 'Like'} video. ${formatViews(video.likes || 0)} likes`}
+                  accessibilityState={{ selected: isLiked }}
+                >
+                  <Animated.View style={likeButtonStyle}>
+                    <Heart
+                      size={28}
+                      color={isLiked ? '#FF2D55' : '#FFFFFF'}
+                      fill={isLiked ? '#FF2D55' : 'transparent'}
+                      strokeWidth={isLiked ? 0 : 2}
+                    />
+                  </Animated.View>
+                  <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>
+                    {formatViews(video.likes || 0)}
+                  </Text>
+                </Pressable>
 
-            {/* Comment */}
-            <Pressable
-              onPress={() => {
-                buttonTappedRef.current = true;
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
-                onComment(video);
-              }}
-              style={styles.actionButton}
-              accessibilityRole="button"
-              accessibilityLabel={`Comment on video. ${formatViews(video.commentsCount || 0)} comments`}
-            >
-              <MessageCircle size={28} color="#FFFFFF" strokeWidth={2} />
-              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>
-                {formatViews(video.commentsCount || 0)}
-              </Text>
-            </Pressable>
+                <Pressable
+                  onPress={() => {
+                    buttonTappedRef.current = true;
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Soft);
+                    onComment(video);
+                  }}
+                  style={styles.actionButton}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Comment on video. ${formatViews(video.commentsCount || 0)} comments`}
+                >
+                  <MessageCircle size={28} color="#FFFFFF" strokeWidth={2} />
+                  <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>
+                    {formatViews(video.commentsCount || 0)}
+                  </Text>
+                </Pressable>
 
-            {/* Bookmark — Spring scale animation */}
-            <Pressable
-              onPress={() => {
-                buttonTappedRef.current = true;
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
-                onBookmark(video);
-                bookmarkScale.value = withSequence(
-                  withSpring(1.35, { damping: 6, stiffness: 400 }),
-                  withSpring(1, { damping: 12 })
-                );
-              }}
-              style={styles.actionButton}
-              accessibilityRole="button"
-              accessibilityLabel={isBookmarked ? 'Remove bookmark' : 'Bookmark video'}
-              accessibilityState={{ selected: isBookmarked }}
-            >
-              <Animated.View style={bookmarkButtonStyle}>
-                <Bookmark
-                  size={26}
-                  color={isBookmarked ? colors.warning : '#FFFFFF'}
-                  fill={isBookmarked ? colors.warning : 'transparent'}
-                  strokeWidth={2}
-                />
-              </Animated.View>
-            </Pressable>
+                <Pressable
+                  onPress={() => {
+                    buttonTappedRef.current = true;
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
+                    onBookmark(video);
+                    bookmarkScale.value = withSequence(
+                      withSpring(1.35, { damping: 6, stiffness: 400 }),
+                      withSpring(1, { damping: 12 })
+                    );
+                  }}
+                  style={styles.actionButton}
+                  accessibilityRole="button"
+                  accessibilityLabel={isBookmarked ? 'Remove bookmark' : 'Bookmark video'}
+                  accessibilityState={{ selected: isBookmarked }}
+                >
+                  <Animated.View style={bookmarkButtonStyle}>
+                    <Bookmark
+                      size={26}
+                      color={isBookmarked ? colors.warning : '#FFFFFF'}
+                      fill={isBookmarked ? colors.warning : 'transparent'}
+                      strokeWidth={2}
+                    />
+                  </Animated.View>
+                </Pressable>
 
-            {/* Share */}
-            <Pressable
-              onPress={() => {
-                buttonTappedRef.current = true;
-                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                onShare(video);
-              }}
-              style={styles.actionButton}
-              accessibilityRole="button"
-              accessibilityLabel="Share video"
-            >
-              <Share2 size={26} color="#FFFFFF" strokeWidth={2} />
-              <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>Share</Text>
-            </Pressable>
+                <Pressable
+                  onPress={() => {
+                    buttonTappedRef.current = true;
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                    onShare(video);
+                  }}
+                  style={styles.actionButton}
+                  accessibilityRole="button"
+                  accessibilityLabel="Share video"
+                >
+                  <Share2 size={26} color="#FFFFFF" strokeWidth={2} />
+                  <Text style={styles.actionCount} maxFontSizeMultiplier={1.2}>Share</Text>
+                </Pressable>
+              </>
+            )}
           </View>
 
           <View style={[styles.bottomInfo, { bottom: bottomInset + BOTTOM_INFO_CLEARANCE }]}>
-            {/* Creator Info - 2026: Username + verified badge (avatar moved to action column) */}
-            <View style={styles.creatorRow}>
-              <View style={styles.creatorInfo}>
-                <View style={styles.creatorNameRow}>
-                  <Text style={styles.creatorName} numberOfLines={1}>
-                    @{video.user?.firstName?.toLowerCase() || video.user?.lastName?.toLowerCase() || 'creator'}
-                  </Text>
-                  <BadgeCheck size={14} color="#1DA1F2" fill="#1DA1F2" />
-                </View>
-                <View style={styles.engagementRow}>
-                  <Clock size={10} color={withAlpha('#FFFFFF', 0.5)} strokeWidth={2} />
-                  <Text style={styles.engagementText}>
-                    {formatViews(video.views || 0)} views
-                  </Text>
+            {!video.isSponsored && (
+              <View style={styles.creatorRow}>
+                <View style={styles.creatorInfo}>
+                  <View style={styles.creatorNameRow}>
+                    <Text style={styles.creatorName} numberOfLines={1}>
+                      @{video.user?.firstName?.toLowerCase() || video.user?.lastName?.toLowerCase() || 'creator'}
+                    </Text>
+                    <BadgeCheck size={14} color="#1DA1F2" fill="#1DA1F2" />
+                  </View>
+                  <View style={styles.engagementRow}>
+                    <Clock size={10} color={withAlpha('#FFFFFF', 0.5)} strokeWidth={2} />
+                    <Text style={styles.engagementText}>
+                      {formatViews(video.views || 0)} views
+                    </Text>
+                  </View>
                 </View>
               </View>
-            </View>
+            )}
 
             {/* Video Title/Description */}
             <Text style={styles.videoTitle} numberOfLines={2}>
@@ -1790,7 +1790,7 @@ function VideoFeedItemComponent({
                     accessibilityHint="Opens advertiser website"
                   >
                     <Text style={styles.ctaButtonText}>{video.ctaText || 'Learn More'}</Text>
-                    <ExternalLink size={12} color="#FFFFFF" strokeWidth={2.5} />
+                    <ExternalLink size={14} color="#000000" strokeWidth={2.5} />
                   </Pressable>
                 )}
 
@@ -1801,22 +1801,24 @@ function VideoFeedItemComponent({
                   accessibilityRole="button"
                   accessibilityLabel="Why am I seeing this ad? Report or provide feedback"
                 >
-                  <Info size={10} color={withAlpha('#FFFFFF', 0.5)} strokeWidth={2} />
+                  <Info size={14} color={withAlpha('#FFFFFF', 0.88)} strokeWidth={2} />
                   <Text style={styles.whyThisAdText}>Why this ad?</Text>
                 </Pressable>
               </View>
             )}
 
-            <View style={styles.musicRow}>
-              <View style={styles.musicRowLeft}>
-                <Music2 size={12} color="#FFFFFF" strokeWidth={2} />
-                <Text style={styles.musicText} numberOfLines={1}>
-                  {isYouTube
-                    ? `YouTube • ${video.user?.firstName || 'creator'}`
-                    : `Original audio • ${video.user?.firstName || 'creator'}`}
-                </Text>
+            {!video.isSponsored && (
+              <View style={styles.musicRow}>
+                <View style={styles.musicRowLeft}>
+                  <Music2 size={12} color="#FFFFFF" strokeWidth={2} />
+                  <Text style={styles.musicText} numberOfLines={1}>
+                    {isYouTube
+                      ? `YouTube • ${video.user?.firstName || 'creator'}`
+                      : `Original audio • ${video.user?.firstName || 'creator'}`}
+                  </Text>
+                </View>
               </View>
-            </View>
+            )}
           </View>
 
           {/* Interactive Progress Bar + Duration */}
@@ -2033,7 +2035,7 @@ const styles = StyleSheet.create({
   },
   sponsoredText: {
     fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: 10,
+    fontSize: 11,
     color: '#FFA726',
     letterSpacing: 0.3,
   },
@@ -2083,13 +2085,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    gap: 3,
-    paddingVertical: 2,
+    justifyContent: 'center',
+    gap: 4,
+    minHeight: COMPONENT_SIZE.touchTarget,
+    paddingHorizontal: SPACING.xs,
   },
   whyThisAdText: {
-    fontFamily: TYPOGRAPHY.fontFamily.regular,
-    fontSize: 10,
-    color: withAlpha('#FFFFFF', 0.5),
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: 12,
+    color: withAlpha('#FFFFFF', 0.88),
     textDecorationLine: 'underline',
   },
   videoTitle: {

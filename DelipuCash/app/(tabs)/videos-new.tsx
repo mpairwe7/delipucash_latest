@@ -34,7 +34,6 @@ import {
   Share,
   AppState,
   AppStateStatus,
-  Linking,
   Alert,
 } from 'react-native';
 import Animated, {
@@ -142,6 +141,17 @@ import {
 } from '@/services/adHooksRefactored';
 import { useAdFrequency } from '@/services/adFrequencyManager';
 import { useShouldShowAds } from '@/services/useShouldShowAds';
+import {
+  useAdUIStore,
+  selectDismissedAdIds,
+  selectBlockedAdvertisers,
+  selectCreativeExposureCounts,
+  selectCrossSessionExposure,
+  filterDisplayableAds,
+} from '@/store/AdUIStore';
+import { useShallow } from 'zustand/react/shallow';
+import { openSafeAdUrl, getAdCtaLabel } from '@/utils/adUrl';
+import type { AdFeedbackResult } from '@/components/ads';
 import { useAuth } from '@/utils/auth/useAuth';
 import { useVideoPremium } from '@/services/purchasesHooks';
 // Payment components: InlinePremiumSection lives in /video-subscription screen
@@ -559,7 +569,34 @@ export default function VideosScreen(): React.ReactElement {
 
   // Ad data - gated by premium status (premium users see no ads)
   const { shouldShowAds } = useShouldShowAds();
+  const {
+    dismissedAdIds,
+    blockedAdvertisers,
+  } = useAdUIStore(
+    useShallow((s) => ({
+      dismissedAdIds: selectDismissedAdIds(s),
+      blockedAdvertisers: selectBlockedAdvertisers(s),
+    }))
+  );
+  const recordCreativeExposure = useAdUIStore((s) => s.recordCreativeExposure);
+  const [exposureSnapshot, setExposureSnapshot] = useState(() => ({
+    sessionExposure: { ...selectCreativeExposureCounts(useAdUIStore.getState()) },
+    crossSessionExposure: { ...selectCrossSessionExposure(useAdUIStore.getState()) },
+  }));
   const { data: videoAds, refetch: refetchVideoAds } = useAdsForPlacement('video', 5, { enabled: shouldShowAds });
+  const eligibleVideoAds = useMemo(
+    () =>
+      filterDisplayableAds(videoAds, {
+        shouldShowAds,
+        dismissedAdIds,
+        blockedAdvertisers,
+      }),
+    [videoAds, shouldShowAds, dismissedAdIds, blockedAdvertisers]
+  );
+  const adById = useMemo(
+    () => new Map(eligibleVideoAds.map((ad) => [ad.id, ad])),
+    [eligibleVideoAds]
+  );
   const { mutate: recordAdClick } = useRecordAdClick();
   const { mutate: recordAdImpression } = useRecordAdImpression();
   const adFrequency = useAdFrequency();
@@ -570,6 +607,15 @@ export default function VideosScreen(): React.ReactElement {
   const [showAdFeedback, setShowAdFeedback] = useState(false);
   const [feedbackAd, setFeedbackAd] = useState<Ad | null>(null);
   const [videosWatchedCount, setVideosWatchedCount] = useState(0);
+  const impressedVideoAdIdsRef = useRef<Set<string>>(new Set());
+  const impressedInterstitialIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!shouldShowAds && (showInterstitialAd || activeInterstitialAd)) {
+      setShowInterstitialAd(false);
+      setActiveInterstitialAd(null);
+    }
+  }, [shouldShowAds, showInterstitialAd, activeInterstitialAd]);
 
   // ============================================================================
   // LIFECYCLE MANAGEMENT - Industry Standard: TikTok/YouTube/Instagram pattern
@@ -752,7 +798,7 @@ export default function VideosScreen(): React.ReactElement {
 
   // 2026 Standard: blended feed + smart ad insertion + hidden content filtering
   const videosWithAds = useMemo(() => {
-    const playableVideoAds = (videoAds || []).filter((ad) => hasPlayableVideoUrl(ad.videoUrl));
+    const playableVideoAds = eligibleVideoAds.filter((ad) => hasPlayableVideoUrl(ad.videoUrl));
 
     if (isSearchMode) {
       return searchResultVideos;
@@ -810,8 +856,8 @@ export default function VideosScreen(): React.ReactElement {
     }
 
     const adContext = {
-      sessionExposure: {},
-      crossSessionExposure: {},
+      sessionExposure: { ...exposureSnapshot.sessionExposure },
+      crossSessionExposure: { ...exposureSnapshot.crossSessionExposure },
       sessionAdCount: sessionAdCountRef.current,
     };
     const feedItems = insertAdsIntoFeed(baseVideos, playableVideoAds, DEFAULT_AD_CONFIG, adContext);
@@ -820,7 +866,6 @@ export default function VideosScreen(): React.ReactElement {
     return feedItems.map((item) => {
       if (item.type === 'video') return item.data;
       const ad = item.data;
-      const ctaLabel = ad.callToAction?.replace(/_/g, ' ').replace(/\b\w/g, (c: string) => c.toUpperCase()) || 'Learn More';
       return {
         id: `ad-${ad.id}`,
         title: ad.headline || ad.title,
@@ -831,13 +876,29 @@ export default function VideosScreen(): React.ReactElement {
         likes: 0,
         commentsCount: 0,
         createdAt: ad.createdAt || new Date().toISOString(),
+        userId: ad.userId,
+        user: ad.user,
         isSponsored: true,
         sponsorName: ad.user?.firstName || 'Sponsored',
         ctaUrl: ad.targetUrl || undefined,
-        ctaText: ctaLabel,
+        ctaText: getAdCtaLabel(ad.callToAction),
       } as Video;
     });
-  }, [forYouVideos, followingVideos, trendingVideos, exploreVideos, activeTab, isSearchMode, searchResultVideos, videoAds, videosWatchedCount, hiddenVideoIds, hiddenCreatorIds, seenSnapshot]);
+  }, [
+    forYouVideos,
+    followingVideos,
+    trendingVideos,
+    exploreVideos,
+    activeTab,
+    isSearchMode,
+    searchResultVideos,
+    eligibleVideoAds,
+    exposureSnapshot,
+    videosWatchedCount,
+    hiddenVideoIds,
+    hiddenCreatorIds,
+    seenSnapshot,
+  ]);
 
   const videos = videosWithAds;
 
@@ -1054,16 +1115,19 @@ export default function VideosScreen(): React.ReactElement {
   }, [recordAdClick]);
 
   const handleAdImpression = useCallback((ad: Ad) => {
+    if (!ad.id || impressedInterstitialIdsRef.current.has(ad.id)) return;
+    impressedInterstitialIdsRef.current.add(ad.id);
     recordAdImpression({
       adId: ad.id,
       placement: 'video',
-      duration: 0,
+      duration: ad.videoUrl ? 2000 : 1000,
       wasVisible: true,
       viewportPercentage: 100,
     });
-    // 2026: Track session ad count for cap enforcement
+    recordCreativeExposure(ad.id);
+    adFrequency.recordImpression(ad.id, 'interstitial', true);
     setSessionAdCount(prev => prev + 1);
-  }, [recordAdImpression]);
+  }, [recordAdImpression, recordCreativeExposure, adFrequency]);
 
   const handleInterstitialClose = useCallback(() => {
     setShowInterstitialAd(false);
@@ -1076,15 +1140,11 @@ export default function VideosScreen(): React.ReactElement {
     if (!video.isSponsored) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
-    // Extract original ad ID from prefixed video ID
     const originalAdId = video.id.replace('ad-', '');
     recordAdClick({ adId: originalAdId, placement: 'video' });
 
-    // Open CTA URL if available
     if (video.ctaUrl) {
-      Linking.openURL(video.ctaUrl).catch(() => {
-        // Silently handle invalid URLs
-      });
+      openSafeAdUrl(video.ctaUrl);
     }
   }, [recordAdClick]);
 
@@ -1093,10 +1153,11 @@ export default function VideosScreen(): React.ReactElement {
     if (!video.isSponsored) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 
-    // Reconstruct minimal Ad object for the feedback modal
     const originalAdId = video.id.replace('ad-', '');
-    const adForFeedback = {
+    const fullAd = adById.get(originalAdId);
+    const adForFeedback = fullAd ?? ({
       id: originalAdId,
+      userId: video.userId || '',
       title: video.title,
       description: video.description || '',
       headline: video.title,
@@ -1104,32 +1165,41 @@ export default function VideosScreen(): React.ReactElement {
       thumbnailUrl: video.thumbnail,
       imageUrl: video.thumbnail,
       type: 'video',
-      status: 'active',
+      status: 'approved',
       placement: 'video',
       views: video.views || 0,
       clicks: 0,
       createdAt: video.createdAt,
       user: { firstName: video.sponsorName || 'Advertiser' },
-    } as unknown as Ad;
+    } as unknown as Ad);
 
     setFeedbackAd(adForFeedback);
     setShowAdFeedback(true);
-  }, []);
+  }, [adById]);
+
+  const handleAdFeedbackSubmitted = useCallback((result: AdFeedbackResult) => {
+    if (activeInterstitialAd?.id === result.adId) {
+      setShowInterstitialAd(false);
+      setActiveInterstitialAd(null);
+    }
+  }, [activeInterstitialAd]);
 
   // 2026: In-feed sponsored video impression tracking + session cap enforcement
   const handleInFeedAdImpression = useCallback((video: Video) => {
     if (!video.isSponsored) return;
     const originalAdId = video.id.replace('ad-', '');
+    if (impressedVideoAdIdsRef.current.has(originalAdId)) return;
+    impressedVideoAdIdsRef.current.add(originalAdId);
     recordAdImpression({
       adId: originalAdId,
       placement: 'video',
-      duration: 0,
+      duration: 2000,
       wasVisible: true,
       viewportPercentage: 100,
     });
-    // Count in-feed ads toward session cap — ensures videosWithAds respects maxAdsPerSession
+    recordCreativeExposure(originalAdId);
     setSessionAdCount(prev => prev + 1);
-  }, [recordAdImpression]);
+  }, [recordAdImpression, recordCreativeExposure]);
 
   // 2026: More options handler for VideoOptionsSheet
   const handleMoreOptions = useCallback((video: Video) => {
@@ -1183,39 +1253,46 @@ export default function VideosScreen(): React.ReactElement {
     const newCount = videosWatchedCountRef.current + 1;
     setVideosWatchedCount(newCount);
 
+    if (!shouldShowAds) return;
+
     // Gate interstitial behind both local session cap AND AdFrequencyManager cooldowns/fatigue
     const frequencyAllowed = adFrequency.canShowAd('interstitial');
 
     if (
       newCount >= AD_INSERTION_CONFIG.interstitialAfter &&
-      videoAds && videoAds.length > 0 &&
+      eligibleVideoAds.length > 0 &&
       sessionAdCountRef.current < AD_INSERTION_CONFIG.maxAdsPerSession &&
       frequencyAllowed
     ) {
-      // Round-robin: cycle through available ads instead of always picking [0]
-      const adIdx = interstitialAdIndexRef.current % videoAds.length;
-      const selectedAd = videoAds[adIdx];
+      const adIdx = interstitialAdIndexRef.current % eligibleVideoAds.length;
+      const selectedAd = eligibleVideoAds[adIdx];
       interstitialAdIndexRef.current = adIdx + 1;
 
       setActiveInterstitialAd(selectedAd);
       setShowInterstitialAd(true);
-      // Record impression against the selected ad for cooldown tracking
-      adFrequency.recordImpression(selectedAd.id, 'interstitial', true);
     }
-  }, [videoAds, adFrequency, recordCompletion]);
+  }, [shouldShowAds, eligibleVideoAds, adFrequency, recordCompletion]);
 
   const handleTabChange = useCallback((tab: FeedTab) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Rigid);
     setShowSearchResults(false);
     setSeenSnapshot(new Set(seenVideoIdsRef.current));
+    setExposureSnapshot({
+      sessionExposure: { ...selectCreativeExposureCounts(useAdUIStore.getState()) },
+      crossSessionExposure: { ...selectCrossSessionExposure(useAdUIStore.getState()) },
+    });
     fabTranslateY.value = withTiming(0, { duration: 150 });
     setActiveTab(tab);
   }, [setActiveTab, fabTranslateY]);
 
   const handleSelectGridVideo = useCallback((video: Video) => {
+    if (video.isSponsored) {
+      handleAdCtaPress(video);
+      return;
+    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setSelectedGridVideo(video);
-  }, []);
+  }, [handleAdCtaPress]);
 
   const handleCloseFullPlayer = useCallback(() => {
     if (selectedGridVideo) {
@@ -1319,6 +1396,8 @@ export default function VideosScreen(): React.ReactElement {
               onRetry={handleRefresh}
               onEndReached={handleEndReached}
               onSelectVideo={handleSelectGridVideo}
+              onAdCtaPress={handleAdCtaPress}
+              onAdFeedback={handleAdFeedback}
               onScroll={handleFeedScroll}
               headerHeight={headerHeight > 0 ? headerHeight : undefined}
               emptyTitle={emptyState.title}
@@ -1592,7 +1671,9 @@ export default function VideosScreen(): React.ReactElement {
         onClose={() => setUploadModalVisible(false)}
         onUploadComplete={() => {
           refetchForYou();
-          refetchVideoAds();
+          if (shouldShowAds) {
+            refetchVideoAds();
+          }
         }}
       />
 
@@ -1604,19 +1685,22 @@ export default function VideosScreen(): React.ReactElement {
           onClose={closeLiveStream}
           onVideoUploaded={() => {
             refetchForYou();
-            refetchVideoAds();
+            if (shouldShowAds) {
+              refetchVideoAds();
+            }
           }}
           asModal={true}
         />
       )}
 
         {/* Interstitial Ad - 2026: Session-capped with round-robin ad selection */}
-        {activeInterstitialAd && (
+        {shouldShowAds && activeInterstitialAd && (
           <InterstitialAd
             ad={activeInterstitialAd}
             visible={showInterstitialAd}
             onClose={handleInterstitialClose}
             onAdClick={handleAdClick}
+            onImpression={handleAdImpression}
             onAdComplete={(ad) => {
               handleAdImpression(ad);
               handleInterstitialClose();
@@ -1635,6 +1719,7 @@ export default function VideosScreen(): React.ReactElement {
               setShowAdFeedback(false);
               setFeedbackAd(null);
             }}
+            onFeedback={handleAdFeedbackSubmitted}
             showWhyThisAd={true}
             allowHideAdvertiser={true}
             testID="ad-feedback-modal"

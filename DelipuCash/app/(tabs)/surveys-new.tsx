@@ -41,6 +41,14 @@ import {
   useRecordAdImpression,
 } from "@/services/adHooksRefactored";
 import { useShouldShowAds } from "@/services/useShouldShowAds";
+import { AdFrequencyManager } from "@/services/adFrequencyManager";
+import {
+  useAdUIStore,
+  selectDismissedAdIds,
+  selectBlockedAdvertisers,
+  filterDisplayableAds,
+} from "@/store/AdUIStore";
+import { useShallow } from "zustand/react/shallow";
 import {
   AdPlacementWrapper,
   BetweenContentAd,
@@ -145,43 +153,40 @@ const MemoizedItemSeparator = memo(function ItemSeparator() {
 /** Ad frequency: show an ad after every N surveys */
 const AD_INTERVAL = 2;
 
-/**
- * Memoized ad divider with "Sponsored" label following IAB transparency guidelines.
- * Visually separates ad content from organic survey content.
- */
-const AdDivider = memo(function AdDivider({ colors }: { colors: any }) {
+interface DismissibleAdSlotProps {
+  adId: string;
+  onDismissById: (adId: string) => void;
+  dismissBgColor: string;
+  iconColor: string;
+  children: React.ReactNode;
+}
+
+const DismissibleAdSlot = memo(function DismissibleAdSlot({
+  adId,
+  onDismissById,
+  dismissBgColor,
+  iconColor,
+  children,
+}: DismissibleAdSlotProps) {
+  const handlePress = useCallback(() => {
+    onDismissById(adId);
+  }, [adId, onDismissById]);
+
   return (
-    <View
-      style={adDividerStyles.container}
-      accessible
-      accessibilityRole="none"
-      importantForAccessibility="no"
-    >
-      <View style={[adDividerStyles.line, { backgroundColor: withAlpha(colors.border, 0.5) }]} />
-      <Text style={[adDividerStyles.label, { color: colors.textMuted }]}>Sponsored</Text>
-      <View style={[adDividerStyles.line, { backgroundColor: withAlpha(colors.border, 0.5) }]} />
+    <View style={styles.adCardWrapper}>
+      <Pressable
+        style={[styles.adDismissBtn, { backgroundColor: dismissBgColor }]}
+        onPress={handlePress}
+        accessibilityRole="button"
+        accessibilityLabel="Dismiss this advertisement"
+        accessibilityHint="Removes this ad from your feed"
+        hitSlop={4}
+      >
+        <X size={14} color={iconColor} />
+      </Pressable>
+      {children}
     </View>
   );
-});
-
-const adDividerStyles = StyleSheet.create({
-  container: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: SPACING.sm,
-    paddingHorizontal: SPACING.xs,
-  },
-  line: {
-    flex: 1,
-    height: StyleSheet.hairlineWidth,
-  },
-  label: {
-    fontFamily: TYPOGRAPHY.fontFamily.medium,
-    fontSize: TYPOGRAPHY.fontSize.xs,
-    textTransform: 'uppercase',
-    letterSpacing: 1,
-    paddingHorizontal: SPACING.sm,
-  },
 });
 
 // ============================================================================
@@ -198,7 +203,7 @@ interface Tab {
 }
 
 interface ListItem {
-  type: 'survey' | 'ad' | 'banner-ad' | 'featured-ad' | 'in-feed-ad' | 'header' | 'empty' | 'error' | 'skeleton' | 'discover-section' | 'ad-divider';
+  type: 'survey' | 'ad' | 'banner-ad' | 'featured-ad' | 'in-feed-ad' | 'header' | 'empty' | 'error' | 'skeleton' | 'discover-section';
   data?: Survey | Ad;
   title?: string;
   key: string;
@@ -336,28 +341,48 @@ export default function SurveysScreen(): React.ReactElement {
   const tabErrorMessage = activeError instanceof Error ? activeError.message : undefined;
 
   const { shouldShowAds } = useShouldShowAds();
+  const { dismissedAdIds, blockedAdvertisers } = useAdUIStore(
+    useShallow((s) => ({
+      dismissedAdIds: selectDismissedAdIds(s),
+      blockedAdvertisers: selectBlockedAdvertisers(s),
+    }))
+  );
+  const dismissAdInStore = useAdUIStore((s) => s.dismissAd);
   const { data: screenAds } = useScreenAds('survey', {
     feedLimit: 8,
     bannerLimit: 4,
     featuredLimit: 3,
     enabled: shouldShowAds && !isLoading,
   });
-  const surveyAds = useMemo(() => screenAds?.feedAds ?? [], [screenAds?.feedAds]);
-  const bannerAds = useMemo(() => screenAds?.bannerAds ?? [], [screenAds?.bannerAds]);
-  const featuredAds = useMemo(() => screenAds?.featuredAds ?? [], [screenAds?.featuredAds]);
+  const adFilterOptions = useMemo(
+    () => ({ shouldShowAds, dismissedAdIds, blockedAdvertisers }),
+    [shouldShowAds, dismissedAdIds, blockedAdvertisers]
+  );
+  const surveyAds = useMemo(
+    () => filterDisplayableAds(screenAds?.feedAds, adFilterOptions),
+    [screenAds?.feedAds, adFilterOptions]
+  );
+  const bannerAds = useMemo(
+    () => filterDisplayableAds(screenAds?.bannerAds, adFilterOptions),
+    [screenAds?.bannerAds, adFilterOptions]
+  );
+  const featuredAds = useMemo(
+    () => filterDisplayableAds(screenAds?.featuredAds, adFilterOptions),
+    [screenAds?.featuredAds, adFilterOptions]
+  );
   const recordAdClickMutate = useRecordAdClick().mutate;
   const recordAdImpressionMutate = useRecordAdImpression().mutate;
 
   const prefersReducedMotion = useReducedMotion();
+  const isGridMode = isTablet && cardViewStyle === 'grid';
 
-  // Track dismissed ads for non-intrusive UX
-  const [dismissedAdKeys, setDismissedAdKeys] = useState<Set<string>>(new Set());
-  const handleDismissAd = useCallback((key: string) => {
-    setDismissedAdKeys(prev => new Set(prev).add(key));
+  const handleDismissAdById = useCallback((adId: string) => {
+    dismissAdInStore(adId);
+    AdFrequencyManager.recordDismissal(adId).catch(() => {});
     if (!prefersReducedMotion) {
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     }
-  }, [prefersReducedMotion]);
+  }, [dismissAdInStore, prefersReducedMotion]);
 
   // Combine all surveys for search
   const allSurveys = useMemo(() => {
@@ -468,12 +493,6 @@ export default function SurveysScreen(): React.ReactElement {
     return surveys;
   }, [activeTab, mySurveys, runningSurveys, upcomingSurveys, completedSurveys, isSearching, searchedSurveys]);
 
-  // Build FlatList data with ads interleaved after every 2 surveys
-  // Following IAB Native Advertising Playbook & Google AdMob best practices:
-  // - Clear labeling ("Sponsored" divider before each ad)
-  // - Non-intrusive placement at natural content breaks
-  // - Rotating ad formats to prevent banner blindness
-  // - Dismissible ads to respect user choice
   const listData: ListItem[] = useMemo(() => {
     const items: ListItem[] = [];
 
@@ -489,14 +508,24 @@ export default function SurveysScreen(): React.ReactElement {
       return items;
     }
 
+    if (isGridMode) {
+      currentSurveys.forEach((survey, index) => {
+        items.push({
+          type: 'survey',
+          data: survey,
+          key: `survey-${survey.id}`,
+          surveyIndex: index,
+        });
+      });
+      return items;
+    }
+
     // Merge all available ads into a pool, rotating formats
-    // This follows the IAB recommendation to vary ad creative formats
     const adPool: { ad: Ad; variant: ListItem['adVariant']; type: ListItem['type'] }[] = [];
-    
-    // Interleave different ad types for format diversity
+
     const maxSlots = Math.floor(currentSurveys.length / AD_INTERVAL);
     for (let i = 0; i < maxSlots; i++) {
-      const format = i % 3; // Rotate: native → in-feed → banner
+      const format = i % 3;
       if (format === 0 && surveyAds[i % surveyAds.length]) {
         adPool.push({ ad: surveyAds[i % surveyAds.length], variant: 'native', type: 'ad' });
       } else if (format === 1 && bannerAds[i % bannerAds.length]) {
@@ -504,7 +533,6 @@ export default function SurveysScreen(): React.ReactElement {
       } else if (format === 2 && featuredAds[i % featuredAds.length]) {
         adPool.push({ ad: featuredAds[i % featuredAds.length], variant: 'featured', type: 'featured-ad' });
       } else if (surveyAds[i % (surveyAds.length || 1)]) {
-        // Fallback to native ad if preferred format unavailable
         adPool.push({ ad: surveyAds[i % surveyAds.length], variant: 'native', type: 'ad' });
       }
     }
@@ -521,48 +549,31 @@ export default function SurveysScreen(): React.ReactElement {
 
       if ((index + 1) % AD_INTERVAL === 0 && adIndex < adPool.length) {
         const adEntry = adPool[adIndex];
-        const adKey = `${adEntry.type}-${adEntry.ad.id}-${index}`;
-
-        // Skip dismissed ads
-        if (!dismissedAdKeys.has(adKey)) {
-          // Insert a "Sponsored" divider before the ad for transparency (FTC/IAB guidelines)
-          items.push({
-            type: 'ad-divider',
-            key: `ad-divider-${index}`,
-          });
-
-          items.push({
-            type: adEntry.type,
-            data: adEntry.ad,
-            key: adKey,
-            adVariant: adEntry.variant,
-            adIndex,
-            dismissible: true,
-          });
-        }
-
+        items.push({
+          type: adEntry.type,
+          data: adEntry.ad,
+          key: `${adEntry.type}-${adEntry.ad.id}-${index}`,
+          adVariant: adEntry.variant,
+          adIndex,
+          dismissible: true,
+        });
         adIndex++;
       }
     });
 
-    // Featured ad at end for premium visibility (if not already placed inline)
     if (featuredAds.length > 0 && currentSurveys.length >= 3 && adIndex < 1) {
       const featuredAd = featuredAds[0];
-      const featuredKey = `featured-end-${featuredAd.id}`;
-      if (!dismissedAdKeys.has(featuredKey)) {
-        items.push({ type: 'ad-divider', key: 'ad-divider-end' });
-        items.push({
-          type: 'featured-ad',
-          data: featuredAd,
-          key: featuredKey,
-          adVariant: 'featured',
-          dismissible: true,
-        });
-      }
+      items.push({
+        type: 'featured-ad',
+        data: featuredAd,
+        key: `featured-end-${featuredAd.id}`,
+        adVariant: 'featured',
+        dismissible: true,
+      });
     }
 
     return items;
-  }, [currentSurveys, isLoading, isTabError, surveyAds, bannerAds, featuredAds, dismissedAdKeys]);
+  }, [currentSurveys, isLoading, isTabError, isGridMode, surveyAds, bannerAds, featuredAds]);
 
   useEffect(() => {
     return () => {
@@ -634,11 +645,14 @@ export default function SurveysScreen(): React.ReactElement {
     recordAdClickMutate({ adId: ad.id, placement: 'survey' });
   }, [recordAdClickMutate]);
 
+  const impressedAdIdsRef = useRef<Set<string>>(new Set());
   const handleAdImpression = useCallback((ad: Ad) => {
+    if (!ad.id || impressedAdIdsRef.current.has(ad.id)) return;
+    impressedAdIdsRef.current.add(ad.id);
     recordAdImpressionMutate({
       adId: ad.id,
       placement: 'survey',
-      duration: 0,
+      duration: ad.videoUrl ? 2000 : 1000,
       wasVisible: true,
       viewportPercentage: 100,
     });
@@ -717,22 +731,7 @@ export default function SurveysScreen(): React.ReactElement {
 
   // Render list item — enhanced with WCAG 2.2 AA accessibility
   const renderItem = useCallback(({ item }: { item: ListItem }) => {
-    // Shared ad dismiss button for dismissible ads
-    const renderDismissButton = (adKey: string) => {
-      if (!item.dismissible) return null;
-      return (
-        <Pressable
-          style={[styles.adDismissBtn, { backgroundColor: withAlpha(colors.text, 0.06) }]}
-          onPress={() => handleDismissAd(adKey)}
-          accessibilityRole="button"
-          accessibilityLabel="Dismiss this advertisement"
-          accessibilityHint="Removes this ad from your feed"
-          hitSlop={12}
-        >
-          <X size={14} color={colors.textMuted} />
-        </Pressable>
-      );
-    };
+    const dismissBgColor = withAlpha(colors.text, 0.06);
 
     switch (item.type) {
       case 'survey':
@@ -750,70 +749,104 @@ export default function SurveysScreen(): React.ReactElement {
           />
         );
 
-      case 'ad-divider':
-        return <AdDivider colors={colors} />;
-
-      case 'ad':
+      case 'ad': {
         const ad = item.data as Ad;
-        return (
-          <View style={styles.adCardWrapper}>
-            {renderDismissButton(item.key)}
-            <BetweenContentAd
-              ad={ad}
-              onAdClick={handleAdClick}
-              variant="native"
-              style={styles.betweenContentAd}
-            />
-          </View>
+        const node = (
+          <BetweenContentAd
+            ad={ad}
+            onAdClick={handleAdClick}
+            onImpression={handleAdImpression}
+            variant="native"
+            style={styles.betweenContentAd}
+          />
         );
+        return item.dismissible ? (
+          <DismissibleAdSlot
+            adId={ad.id}
+            onDismissById={handleDismissAdById}
+            dismissBgColor={dismissBgColor}
+            iconColor={colors.textMuted}
+          >
+            {node}
+          </DismissibleAdSlot>
+        ) : node;
+      }
 
-      case 'banner-ad':
+      case 'banner-ad': {
         const bannerAd = item.data as Ad;
-        return (
-          <View style={styles.adCardWrapper}>
-            {renderDismissButton(item.key)}
-            <AdPlacementWrapper
-              ad={bannerAd}
-              placement="banner-bottom"
-              onAdClick={handleAdClick}
-              onImpression={handleAdImpression}
-              trackViewability
-              style={styles.bannerAdPlacement}
-            />
-          </View>
+        const node = (
+          <AdPlacementWrapper
+            ad={bannerAd}
+            placement="banner-bottom"
+            contextType="surveys"
+            showDismissButton={false}
+            onAdClick={handleAdClick}
+            onImpression={handleAdImpression}
+            trackViewability
+            style={styles.bannerAdPlacement}
+          />
         );
+        return item.dismissible ? (
+          <DismissibleAdSlot
+            adId={bannerAd.id}
+            onDismissById={handleDismissAdById}
+            dismissBgColor={dismissBgColor}
+            iconColor={colors.textMuted}
+          >
+            {node}
+          </DismissibleAdSlot>
+        ) : node;
+      }
 
-      case 'featured-ad':
+      case 'featured-ad': {
         const featuredAd = item.data as Ad;
-        return (
-          <View style={styles.adCardWrapper}>
-            {renderDismissButton(item.key)}
-            <AdPlacementWrapper
-              ad={featuredAd}
-              placement="between-content"
-              onAdClick={handleAdClick}
-              onImpression={handleAdImpression}
-              trackViewability
-              style={styles.featuredAdPlacement}
-            />
-          </View>
+        const node = (
+          <AdPlacementWrapper
+            ad={featuredAd}
+            placement="between-content"
+            contextType="surveys"
+            showDismissButton={false}
+            onAdClick={handleAdClick}
+            onImpression={handleAdImpression}
+            trackViewability
+            style={styles.featuredAdPlacement}
+          />
         );
+        return item.dismissible ? (
+          <DismissibleAdSlot
+            adId={featuredAd.id}
+            onDismissById={handleDismissAdById}
+            dismissBgColor={dismissBgColor}
+            iconColor={colors.textMuted}
+          >
+            {node}
+          </DismissibleAdSlot>
+        ) : node;
+      }
 
-      case 'in-feed-ad':
+      case 'in-feed-ad': {
         const inFeedAd = item.data as Ad;
-        return (
-          <View style={styles.adCardWrapper}>
-            {renderDismissButton(item.key)}
-            <InFeedAd
-              ad={inFeedAd}
-              index={item.adIndex ?? 0}
-              onAdClick={handleAdClick}
-              onImpression={handleAdImpression}
-              trackViewability
-              style={styles.inFeedAd}
-            />
-          </View>
+        const node = (
+          <InFeedAd
+            ad={inFeedAd}
+            index={item.adIndex ?? 0}
+            onAdClick={handleAdClick}
+            onImpression={handleAdImpression}
+            trackViewability
+            style={styles.inFeedAd}
+          />
         );
+        return item.dismissible ? (
+          <DismissibleAdSlot
+            adId={inFeedAd.id}
+            onDismissById={handleDismissAdById}
+            dismissBgColor={dismissBgColor}
+            iconColor={colors.textMuted}
+          >
+            {node}
+          </DismissibleAdSlot>
+        ) : node;
+      }
 
       case 'error':
         return (
@@ -945,12 +978,35 @@ export default function SurveysScreen(): React.ReactElement {
     handleCreationMode,
     handleSurveyPressById,
     handleViewResponsesById,
-    handleDismissAd,
+    handleDismissAdById,
     onRefresh,
     tabErrorMessage,
     isTablet,
     cardViewStyle,
   ]);
+
+  const gridFooterAd = isGridMode ? (featuredAds[0] ?? surveyAds[0] ?? null) : null;
+  const listFooterElement = useMemo(() => {
+    if (!shouldShowAds || !gridFooterAd || isLoading || isTabError || currentSurveys.length === 0) {
+      return null;
+    }
+    return (
+      <DismissibleAdSlot
+        adId={gridFooterAd.id}
+        onDismissById={handleDismissAdById}
+        dismissBgColor={withAlpha(colors.text, 0.06)}
+        iconColor={colors.textMuted}
+      >
+        <BetweenContentAd
+          ad={gridFooterAd}
+          onAdClick={handleAdClick}
+          onImpression={handleAdImpression}
+          variant="native"
+          style={styles.betweenContentAd}
+        />
+      </DismissibleAdSlot>
+    );
+  }, [shouldShowAds, gridFooterAd, isLoading, isTabError, currentSurveys.length, handleDismissAdById, colors.text, colors.textMuted, handleAdClick, handleAdImpression]);
 
   // List header rendered via memoized callback
   const ListHeader = useMemo(() => (
@@ -1200,6 +1256,7 @@ export default function SurveysScreen(): React.ReactElement {
           renderItem={renderItem}
           keyExtractor={keyExtractor}
           ListHeaderComponent={ListHeader}
+          ListFooterComponent={listFooterElement}
           ItemSeparatorComponent={MemoizedItemSeparator}
           accessibilityRole="list"
           contentContainerStyle={[
@@ -1483,8 +1540,8 @@ const styles = StyleSheet.create({
     top: SPACING.xs,
     right: SPACING.xs,
     zIndex: 10,
-    width: 44,
-    height: 44,
+    minWidth: COMPONENT_SIZE.touchTarget,
+    minHeight: COMPONENT_SIZE.touchTarget,
     borderRadius: RADIUS.full,
     alignItems: 'center',
     justifyContent: 'center',

@@ -414,6 +414,8 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
     recordQuestionAnswered: recordAdQuestionAnswered,
     trackPostAnswerImpression,
     trackSessionImpression,
+    trackPostAnswerClick,
+    trackSessionClick,
   } = useQuizAdPlacement({
     contextType: 'rewards',
     hasSubmitted: hasSubmittedOrAttempted,
@@ -1338,6 +1340,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
           <PostQuestionAdSlot
             ad={postAnswerAd}
             onImpression={trackPostAnswerImpression}
+            onAdClick={trackPostAnswerClick}
           />
         )}
 
@@ -1439,6 +1442,7 @@ export default function InstantRewardAnswerScreen(): React.ReactElement {
             <SessionSummaryAd
               ad={sessionSummaryAd}
               onImpression={trackSessionImpression}
+              onAdClick={trackSessionClick}
             />
           ) : undefined
         }
