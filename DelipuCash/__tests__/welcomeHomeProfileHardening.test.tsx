@@ -559,7 +559,8 @@ describe('Welcome / Home / Profile hardening', () => {
 
     expect(UNSAFE_getByType(KeyboardAvoidingView)).toBeTruthy();
     const interceptors = UNSAFE_root.findAll(
-      (node) => node.type === 'View' && node.props.accessible === false,
+      (node: { type: unknown; props: { accessible?: boolean } }) =>
+        node.type === 'View' && node.props.accessible === false,
     );
     expect(interceptors.length).toBeGreaterThanOrEqual(2);
     expect(screen.getByLabelText('Continue to delete account')).toBeOnTheScreen();
