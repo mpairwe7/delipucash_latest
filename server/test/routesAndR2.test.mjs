@@ -267,3 +267,48 @@ test('roadmap endpoints enforce auth and serve OpenAPI 3.1.0 spec appropriately'
     if (prevEnable !== undefined) process.env.ENABLE_OPENAPI_SPEC = prevEnable;
   }
 });
+
+test('bulk reward-questions route skips 100KB parser on exact, trailing-slash, and mixed-case paths', async () => {
+  const bigBody = JSON.stringify({ questions: [], pad: 'a'.repeat(150_000) });
+  const prevFindUnique = prismaMock.appUser.findUnique;
+  prismaMock.appUser.findUnique = mock.fn(async () => ({
+    id: USER_ID,
+    role: 'MODERATOR',
+    deletedAt: null,
+  }));
+  const modToken = generateAccessToken(USER_ID, SESSION_ID);
+  const modHeaders = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${modToken}`,
+  };
+  try {
+    for (const bulkPath of [
+      '/api/reward-questions/bulk',
+      '/api/reward-questions/bulk/',
+      '/API/Reward-Questions/Bulk',
+    ]) {
+      const res = await fetch(`${baseUrl}${bulkPath}`, {
+        method: 'POST',
+        headers: modHeaders,
+        body: bigBody,
+      });
+      assert.equal(res.status, 400, `Expected 400 on ${bulkPath}, got ${res.status}`);
+    }
+
+    const unauthRes = await fetch(`${baseUrl}/api/reward-questions/bulk`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bigBody,
+    });
+    assert.equal(unauthRes.status, 401);
+
+    const standardRes = await fetch(`${baseUrl}/api/reward-questions/create`, {
+      method: 'POST',
+      headers: modHeaders,
+      body: bigBody,
+    });
+    assert.equal(standardRes.status, 413);
+  } finally {
+    prismaMock.appUser.findUnique = prevFindUnique;
+  }
+});

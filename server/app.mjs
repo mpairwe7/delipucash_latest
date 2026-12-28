@@ -125,8 +125,12 @@ export function createApp() {
       req.rawBody = buf;
     },
   });
+  app.use('/api/reward-questions/bulk', (req, _res, next) => {
+    req._skipDefaultJson = true;
+    next();
+  });
   app.use((req, res, next) => {
-    if (req.path === '/api/reward-questions/bulk') return next();
+    if (req._skipDefaultJson) return next();
     return defaultJsonParser(req, res, next);
   });
   app.use(express.urlencoded({ extended: true, limit: '100kb' }));

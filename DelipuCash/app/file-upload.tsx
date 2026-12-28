@@ -431,9 +431,15 @@ export default function FileUploadScreen(): React.ReactElement {
   const { isTablet, contentMaxWidth } = useResponsiveLayout();
   const { colors, statusBarStyle } = useTheme();
   const { data: user, loading: userLoading } = useUser();
-  const { data: rewardConfig, isPlaceholderData: isRewardConfigPlaceholder } = useRewardConfig();
+  const {
+    data: rewardConfig,
+    isPlaceholderData: isRewardConfigPlaceholder,
+    isError: isRewardConfigError,
+    refetch: refetchRewardConfig,
+  } = useRewardConfig();
   const bulkCreateMutation = useBulkCreateQuestions();
   const isPublishingRef = useRef(false);
+  const batchIdRef = useRef(0);
 
   const effectiveRewardConfig = useMemo(
     () =>
@@ -456,10 +462,14 @@ export default function FileUploadScreen(): React.ReactElement {
   const [isDownloading, setIsDownloading] = useState(false);
   const [showTemplateSection, setShowTemplateSection] = useState(false);
 
+  const hasUsableRewardConfig =
+    Boolean(rewardConfig) && !isRewardConfigPlaceholder && !isRewardConfigError;
+
   const resolvedQuestions = useMemo(
     () =>
       parsedQuestions.map((q) => {
         if (
+          hasUsableRewardConfig &&
           !q.hasExplicitReward &&
           q.pointValue !== undefined &&
           Number.isInteger(q.pointValue) &&
@@ -469,7 +479,7 @@ export default function FileUploadScreen(): React.ReactElement {
         }
         return q;
       }),
-    [parsedQuestions, effectiveRewardConfig],
+    [parsedQuestions, effectiveRewardConfig, hasUsableRewardConfig],
   );
 
   const hasPointBasedQuestions = useMemo(
@@ -477,8 +487,25 @@ export default function FileUploadScreen(): React.ReactElement {
     [parsedQuestions],
   );
 
+  const invalidConvertedCount = useMemo(() => {
+    if (!hasUsableRewardConfig) return 0;
+    return resolvedQuestions.filter(
+      (q) =>
+        !q.hasExplicitReward &&
+        q.pointValue !== undefined &&
+        (q.rewardAmount === undefined ||
+          !Number.isInteger(q.rewardAmount) ||
+          q.rewardAmount < 1 ||
+          q.rewardAmount > 1_000_000),
+    ).length;
+  }, [resolvedQuestions, hasUsableRewardConfig]);
+
+  const isBatchBusy = isProcessing || bulkCreateMutation.isPending;
+
   const isPublishDisabled =
-    isProcessing || bulkCreateMutation.isPending || (hasPointBasedQuestions && isRewardConfigPlaceholder);
+    isBatchBusy ||
+    (hasPointBasedQuestions && !hasUsableRewardConfig) ||
+    invalidConvertedCount > 0;
 
   const isAdmin = canBulkUploadQuestions(user?.role);
 
@@ -734,6 +761,7 @@ export default function FileUploadScreen(): React.ReactElement {
 
           const validQuestions = questions.filter(q => validateQuestion(q).valid);
           const cappedQuestions = validQuestions.slice(0, MAX_BULK_QUESTIONS);
+          batchIdRef.current += 1;
           setParsedQuestions(cappedQuestions);
 
           const messages: string[] = [];
@@ -750,6 +778,7 @@ export default function FileUploadScreen(): React.ReactElement {
           // Parse CSV or TSV using the unified function
           const { questions, warnings } = parseSpreadsheetContent(content);
           const cappedQuestions = questions.slice(0, MAX_BULK_QUESTIONS);
+          batchIdRef.current += 1;
           setParsedQuestions(cappedQuestions);
 
           const messages: string[] = [];
@@ -783,7 +812,8 @@ export default function FileUploadScreen(): React.ReactElement {
 
   const handlePublish = async () => {
     if (isPublishingRef.current || bulkCreateMutation.isPending) return;
-    if (hasPointBasedQuestions && isRewardConfigPlaceholder) return;
+    if (hasPointBasedQuestions && !hasUsableRewardConfig) return;
+    if (invalidConvertedCount > 0) return;
     if (resolvedQuestions.length === 0) {
       Alert.alert("Error", "No questions to publish. Please upload a valid file.");
       return;
@@ -794,6 +824,8 @@ export default function FileUploadScreen(): React.ReactElement {
       return;
     }
 
+    const submittedBatchId = batchIdRef.current;
+    const submittedLength = parsedQuestions.length;
     isPublishingRef.current = true;
     try {
       const result = await bulkCreateMutation.mutateAsync({
@@ -801,20 +833,23 @@ export default function FileUploadScreen(): React.ReactElement {
         userId: user.id,
       });
 
+      const isCurrentBatch = batchIdRef.current === submittedBatchId;
       if (result.failed > 0) {
         const returnedErrors = result.errors ?? [];
-        const failedIndices = new Set<number>();
-        for (const msg of returnedErrors) {
-          const match = /^Row (\d+):/.exec(msg);
-          if (match) {
-            const idx = Number(match[1]) - 1;
-            if (idx >= 0 && idx < parsedQuestions.length) failedIndices.add(idx);
+        if (isCurrentBatch) {
+          const failedIndices = new Set<number>();
+          for (const msg of returnedErrors) {
+            const match = /^Row (\d+):/.exec(msg);
+            if (match) {
+              const idx = Number(match[1]) - 1;
+              if (idx >= 0 && idx < submittedLength) failedIndices.add(idx);
+            }
           }
-        }
-        if (failedIndices.size === result.failed) {
-          setParsedQuestions((prev) => prev.filter((_, i) => failedIndices.has(i)));
-        } else {
-          setParsedQuestions([]);
+          if (failedIndices.size === result.failed) {
+            setParsedQuestions((prev) => prev.filter((_, i) => failedIndices.has(i)));
+          } else {
+            setParsedQuestions([]);
+          }
         }
         const preview = returnedErrors.slice(0, 5);
         const remainder = returnedErrors.length - preview.length;
@@ -823,7 +858,9 @@ export default function FileUploadScreen(): React.ReactElement {
           ...preview,
           ...(remainder > 0 ? [`...and ${remainder} more`] : []),
         ];
-        setUploadError(summaryLines.join('\n'));
+        if (isCurrentBatch) {
+          setUploadError(summaryLines.join('\n'));
+        }
         Alert.alert(
           'Partial Upload',
           summaryLines.join('\n'),
@@ -833,7 +870,9 @@ export default function FileUploadScreen(): React.ReactElement {
           ]
         );
       } else {
-        setParsedQuestions([]);
+        if (isCurrentBatch) {
+          setParsedQuestions([]);
+        }
         Alert.alert(
           "Success",
           `${result.created} questions uploaded successfully!`,
@@ -848,6 +887,8 @@ export default function FileUploadScreen(): React.ReactElement {
   };
 
   const clearFile = () => {
+    if (isBatchBusy) return;
+    batchIdRef.current += 1;
     setUploadedFile(null);
     setParsedQuestions([]);
     setUploadError(null);
@@ -962,11 +1003,11 @@ export default function FileUploadScreen(): React.ReactElement {
                   }
                 ]}
                 onPress={() => handleFilePick('json')}
-                disabled={isProcessing}
+                disabled={isBatchBusy}
                 accessibilityRole="button"
                 accessibilityLabel="Upload JSON file"
                 accessibilityHint="Select a JSON file containing questions to upload"
-                accessibilityState={{ disabled: isProcessing }}
+                accessibilityState={{ disabled: isBatchBusy }}
               >
                 <View style={[styles.fileIconBg, { backgroundColor: withAlpha(colors.warning, 0.1) }]}>
                   <FileJson size={28} color={colors.warning} strokeWidth={1.5} />
@@ -987,11 +1028,11 @@ export default function FileUploadScreen(): React.ReactElement {
                   }
                 ]}
                 onPress={() => handleFilePick('csv')}
-                disabled={isProcessing}
+                disabled={isBatchBusy}
                 accessibilityRole="button"
                 accessibilityLabel="Upload CSV file"
                 accessibilityHint="Select a CSV spreadsheet file containing questions to upload"
-                accessibilityState={{ disabled: isProcessing }}
+                accessibilityState={{ disabled: isBatchBusy }}
               >
                 <View style={[styles.fileIconBg, { backgroundColor: withAlpha(colors.success, 0.1) }]}>
                   <FileSpreadsheet size={28} color={colors.success} strokeWidth={1.5} />
@@ -1012,11 +1053,11 @@ export default function FileUploadScreen(): React.ReactElement {
                   }
                 ]}
                 onPress={() => handleFilePick('excel')}
-                disabled={isProcessing}
+                disabled={isBatchBusy}
                 accessibilityRole="button"
                 accessibilityLabel="Upload TSV file"
                 accessibilityHint="Select a tab-separated spreadsheet file containing questions to upload"
-                accessibilityState={{ disabled: isProcessing }}
+                accessibilityState={{ disabled: isBatchBusy }}
               >
                 <View style={[styles.fileIconBg, { backgroundColor: withAlpha('#217346', 0.1) }]}>
                   <FileSpreadsheet size={28} color="#217346" strokeWidth={1.5} />
@@ -1160,10 +1201,12 @@ export default function FileUploadScreen(): React.ReactElement {
                 </View>
                 <TouchableOpacity 
                   onPress={clearFile} 
-                  style={styles.clearButton}
+                  disabled={isBatchBusy}
+                  style={[styles.clearButton, isBatchBusy && { opacity: 0.5 }]}
                   accessibilityRole="button"
                   accessibilityLabel="Remove file"
                   accessibilityHint="Remove the uploaded file and clear parsed questions"
+                  accessibilityState={{ disabled: isBatchBusy }}
                 >
                   <Text style={[styles.clearText, { color: colors.error }]}>Remove</Text>
                 </TouchableOpacity>
@@ -1360,6 +1403,42 @@ export default function FileUploadScreen(): React.ReactElement {
               </View>
             </View>
           </Animated.View>
+
+          {parsedQuestions.length > 0 && hasPointBasedQuestions && isRewardConfigError && (
+            <View
+              style={[styles.errorCard, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: colors.error, marginTop: SPACING.md }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="assertive"
+            >
+              <AlertCircle size={20} color={colors.error} strokeWidth={1.5} />
+              <View style={{ flex: 1, gap: SPACING.xs }}>
+                <Text style={[styles.errorText, { color: colors.error }]}>
+                  Could not load reward conversion rate.
+                </Text>
+                <TouchableOpacity
+                  onPress={() => refetchRewardConfig()}
+                  style={[styles.clearButton, { alignSelf: 'flex-start', paddingHorizontal: 0 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Retry rate"
+                >
+                  <Text style={[styles.clearText, { color: colors.primary }]}>Retry rate</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {parsedQuestions.length > 0 && !(hasPointBasedQuestions && isRewardConfigError) && invalidConvertedCount > 0 && (
+            <View
+              style={[styles.errorCard, { backgroundColor: withAlpha(colors.error, 0.1), borderColor: colors.error, marginTop: SPACING.md }]}
+              accessibilityRole="alert"
+              accessibilityLiveRegion="assertive"
+            >
+              <AlertCircle size={20} color={colors.error} strokeWidth={1.5} />
+              <Text style={[styles.errorText, { color: colors.error }]}>
+                {invalidConvertedCount} question(s) convert outside the allowed 1–1,000,000 UGX reward range.
+              </Text>
+            </View>
+          )}
 
           {/* Publish Button */}
           {parsedQuestions.length > 0 && (

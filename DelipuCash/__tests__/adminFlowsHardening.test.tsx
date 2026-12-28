@@ -203,7 +203,13 @@ describe('Admin flows hardening', () => {
       auth: { token: 'tok', user: { id: 'admin-1', role: UserRole.ADMIN } },
       isReady: true,
     });
-    mockUseRewardConfig.mockReturnValue({ data: rewardConfigFixture, isLoading: false });
+    mockUseRewardConfig.mockReturnValue({
+      data: rewardConfigFixture,
+      isLoading: false,
+      isPlaceholderData: false,
+      isError: false,
+      refetch: jest.fn(),
+    });
     mockUseUpdateRewardConfig.mockReturnValue({ mutateAsync: jest.fn().mockResolvedValue({ success: true }), isPending: false });
     mockUseSubscriptionPriceConfig.mockReturnValue({ data: subConfigFixture, isLoading: false });
     mockUseUpdateSubscriptionPriceConfig.mockReturnValue({ mutateAsync: jest.fn().mockResolvedValue({ success: true }), isPending: false });
@@ -829,6 +835,63 @@ describe('Admin flows hardening', () => {
       expect(screen.getByRole('button', { name: 'Publish 1 Questions' })).toBeTruthy();
       expect(screen.queryByText('First point-based question?')).toBeNull();
       expect(screen.getByText('Second point-based question?')).toBeTruthy();
+    });
+  });
+
+  it('FileUploadScreen blocks point-based publish on config error with retry and on out-of-range converted rewards', async () => {
+    const mockGetDoc = DocumentPicker.getDocumentAsync as jest.Mock;
+    const mockRead = FileSystem.readAsStringAsync as jest.Mock;
+    const refetchSpy = jest.fn();
+
+    mockUseRewardConfig.mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isPlaceholderData: false,
+      isError: true,
+      refetch: refetchSpy,
+    });
+    mockGetDoc.mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ name: 'err.json', uri: 'file:///tmp/err.json', size: 200 }],
+    });
+    mockRead.mockResolvedValueOnce(
+      JSON.stringify({
+        questions: [
+          {
+            text: 'Point question during config error?',
+            options: ['A', 'B'],
+            correctAnswer: 'A',
+            pointValue: 1,
+          },
+        ],
+      }),
+    );
+
+    const { rerender } = renderWithProviders(<FileUploadScreen />);
+    fireEvent.press(screen.getByRole('button', { name: 'Upload JSON file' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Could not load reward conversion rate.')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Publish 1 Questions' }).props.accessibilityState?.disabled).toBe(true);
+    });
+
+    fireEvent.press(screen.getByRole('button', { name: 'Retry rate' }));
+    expect(refetchSpy).toHaveBeenCalledTimes(1);
+
+    mockUseRewardConfig.mockReturnValue({
+      data: { ...rewardConfigFixture, pointsToCashNumerator: 1, pointsToCashDenominator: 50 },
+      isLoading: false,
+      isPlaceholderData: false,
+      isError: false,
+      refetch: refetchSpy,
+    });
+    rerender(<FileUploadScreen />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('1 question(s) convert outside the allowed 1–1,000,000 UGX reward range.'),
+      ).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Publish 1 Questions' }).props.accessibilityState?.disabled).toBe(true);
     });
   });
 });
