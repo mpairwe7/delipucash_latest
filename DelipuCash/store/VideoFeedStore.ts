@@ -382,10 +382,18 @@ export const useVideoFeedStore = create<VideoFeedState & VideoFeedActions>()(
     setActiveVideo: (videoId, index = -1) => {
       const { activeVideo, videos } = get();
       
-      // If same video, don't reset state
-      if (activeVideo.videoId === videoId) return;
-
       const actualIndex = index >= 0 ? index : videos.findIndex((v) => v.id === videoId);
+      if (activeVideo.videoId === videoId) {
+        if (activeVideo.index !== actualIndex) {
+          set({
+            activeVideo: {
+              ...activeVideo,
+              index: actualIndex,
+            },
+          });
+        }
+        return;
+      }
 
       set({
         activeVideo: {

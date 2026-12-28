@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import {
   YOUTUBE_EMBED_ORIGIN,
@@ -21,6 +21,7 @@ export interface YouTubeFeedPlayerHandle {
   pause: () => void;
   seekTo: (seconds: number) => void;
   setMuted: (muted: boolean) => void;
+  setVolume: (volume: number) => void;
   setPlaybackRate: (rate: number) => void;
   reload: () => void;
 }
@@ -79,28 +80,50 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
     const webViewRef = useRef<WebView | null>(null);
     const [reloadKey, setReloadKey] = useState(0);
     const [initialConfig] = useState(() => ({ autoplay, isMuted }));
+    const isBridgeReadyRef = useRef(false);
+    const pendingCommandsRef = useRef<string[]>([]);
 
-    const injectBridge = useCallback((statement: string) => {
+    const runOrQueue = useCallback((statement: string) => {
+      if (!isBridgeReadyRef.current) {
+        pendingCommandsRef.current.push(statement);
+        return;
+      }
       webViewRef.current?.injectJavaScript(`(function(){if(window.__ytBridge){${statement}}})();true;`);
+    }, []);
+
+    const flushPendingCommands = useCallback(() => {
+      isBridgeReadyRef.current = true;
+      const queued = pendingCommandsRef.current;
+      pendingCommandsRef.current = [];
+      if (queued.length === 0) return;
+      webViewRef.current?.injectJavaScript(`(function(){if(window.__ytBridge){${queued.join('')}}})();true;`);
     }, []);
 
     useImperativeHandle(
       ref,
       () => ({
-        play: () => injectBridge('window.__ytBridge.play();'),
-        pause: () => injectBridge('window.__ytBridge.pause();'),
+        play: () => runOrQueue('window.__ytBridge.play();'),
+        pause: () => runOrQueue('window.__ytBridge.pause();'),
         seekTo: (seconds: number) => {
           const safe = Number.isFinite(seconds) ? Math.max(0, seconds) : 0;
-          injectBridge(`window.__ytBridge.seekTo(${safe});`);
+          runOrQueue(`window.__ytBridge.seekTo(${safe});`);
         },
-        setMuted: (muted: boolean) => injectBridge(`window.__ytBridge.setMuted(${muted ? 'true' : 'false'});`),
+        setMuted: (muted: boolean) => runOrQueue(`window.__ytBridge.setMuted(${muted ? 'true' : 'false'});`),
+        setVolume: (volume: number) => {
+          const safe = Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : 1;
+          runOrQueue(`window.__ytBridge.setVolume(${safe});`);
+        },
         setPlaybackRate: (rate: number) => {
           const safe = Number.isFinite(rate) ? Math.min(2, Math.max(0.25, rate)) : 1;
-          injectBridge(`window.__ytBridge.setPlaybackRate(${safe});`);
+          runOrQueue(`window.__ytBridge.setPlaybackRate(${safe});`);
         },
-        reload: () => setReloadKey((k) => k + 1),
+        reload: () => {
+          isBridgeReadyRef.current = false;
+          pendingCommandsRef.current = [];
+          setReloadKey((k) => k + 1);
+        },
       }),
-      [injectBridge],
+      [runOrQueue],
     );
 
     const html = useMemo(
@@ -115,8 +138,9 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
     );
 
     useEffect(() => {
-      injectBridge(`window.__ytBridge.setMuted(${isMuted ? 'true' : 'false'});`);
-    }, [isMuted, injectBridge]);
+      if (Platform.OS === 'web') return;
+      runOrQueue(`window.__ytBridge.setMuted(${isMuted ? 'true' : 'false'});`);
+    }, [isMuted, runOrQueue]);
 
     const handleMessage = useCallback(
       (event: WebViewMessageEvent) => {
@@ -125,6 +149,7 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
 
         switch (msg.type) {
           case 'ready':
+            flushPendingCommands();
             onBufferingChange?.(false);
             onReady?.(msg.duration);
             break;
@@ -156,8 +181,26 @@ const MountedYouTubeWebView = forwardRef<YouTubeFeedPlayerHandle, MountedYouTube
             break;
         }
       },
-      [onReady, onPlayingChange, onBufferingChange, onProgress, onEnded, onError],
+      [flushPendingCommands, onReady, onPlayingChange, onBufferingChange, onProgress, onEnded, onError],
     );
+
+    if (Platform.OS === 'web') {
+      const embedUrl =
+        `https://www.youtube.com/embed/${encodeURIComponent(videoId)}` +
+        `?playsinline=1&rel=0&controls=1&autoplay=${autoplay ? 1 : 0}&mute=${isMuted ? 1 : 0}` +
+        `${loop ? `&loop=1&playlist=${encodeURIComponent(videoId)}` : ''}`;
+      return (
+        <View style={styles.container} testID={testID}>
+          {React.createElement('iframe', {
+            src: embedUrl,
+            title: `YouTube video ${videoId}`,
+            style: { width: '100%', height: '100%', border: '0' },
+            allow: 'accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture',
+            allowFullScreen: true,
+          })}
+        </View>
+      );
+    }
 
     return (
       <View style={styles.container} pointerEvents="none" testID={testID}>

@@ -403,7 +403,6 @@ export default function VideosScreen(): React.ReactElement {
   const toggleBookmark = useVideoFeedStore(s => s.toggleBookmark);
   const openComments = useVideoFeedStore(s => s.openComments);
   const closeComments = useVideoFeedStore(s => s.closeComments);
-  const openFullPlayer = useVideoFeedStore(s => s.openFullPlayer);
   const closeFullPlayer = useVideoFeedStore(s => s.closeFullPlayer);
   const closeMiniPlayer = useVideoFeedStore(s => s.closeMiniPlayer);
   const expandMiniPlayer = useVideoFeedStore(s => s.expandMiniPlayer);
@@ -1216,13 +1215,15 @@ export default function VideosScreen(): React.ReactElement {
   const handleSelectGridVideo = useCallback((video: Video) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     setSelectedGridVideo(video);
-    openFullPlayer(video.id);
-  }, [openFullPlayer]);
+  }, []);
 
   const handleCloseFullPlayer = useCallback(() => {
-    setSelectedGridVideo(null);
+    if (selectedGridVideo) {
+      setSelectedGridVideo(null);
+      return;
+    }
     closeFullPlayer();
-  }, [closeFullPlayer]);
+  }, [selectedGridVideo, closeFullPlayer]);
 
   const toggleViewMode = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);

@@ -308,6 +308,7 @@ function VideoPlayerComponent({
   );
   const isYouTube = Boolean(youtubeVideoId);
   const youtubePlayerRef = useRef<YouTubeFeedPlayerHandle | null>(null);
+  const userPausedRef = useRef(!autoPlay);
 
   const player = useVideoPlayer(isYouTube ? null : safeSource, (playerInstance) => {
     try {
@@ -662,9 +663,8 @@ function VideoPlayerComponent({
         const newVolume = Math.max(0, Math.min(1, gestureStartValue.current.volume + deltaY));
         setVolume(newVolume);
         if (isYouTube) {
-          const nextMuted = newVolume === 0;
-          youtubePlayerRef.current?.setMuted(nextMuted);
-          setIsMuted(nextMuted);
+          youtubePlayerRef.current?.setVolume(newVolume);
+          setIsMuted(newVolume === 0);
         } else if (player) {
           player.volume = newVolume;
         }
@@ -685,15 +685,18 @@ function VideoPlayerComponent({
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     if (isYouTube) {
       if (hasEnded) {
+        userPausedRef.current = false;
         youtubePlayerRef.current?.seekTo(0);
         youtubePlayerRef.current?.play();
         setPlaybackState(PlaybackState.Playing);
         setProgress(0);
         setCurrentTime(0);
       } else if (isPlaying) {
+        userPausedRef.current = true;
         youtubePlayerRef.current?.pause();
         setPlaybackState(PlaybackState.Paused);
       } else {
+        userPausedRef.current = false;
         youtubePlayerRef.current?.play();
         setPlaybackState(PlaybackState.Playing);
       }
@@ -959,7 +962,7 @@ function VideoPlayerComponent({
                     if (ytDuration > 0) setDuration(ytDuration);
                     youtubePlayerRef.current?.setMuted(isMuted);
                     youtubePlayerRef.current?.setPlaybackRate(playbackSpeed);
-                    if (autoPlay && isFocused) {
+                    if (autoPlay && isFocused && !userPausedRef.current) {
                       youtubePlayerRef.current?.play();
                       setPlaybackState(PlaybackState.Playing);
                     } else {

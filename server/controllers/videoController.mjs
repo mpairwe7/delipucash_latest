@@ -596,17 +596,14 @@ export const getTrendingVideos = async (req, res) => {
       ...(language && { language }),
     };
     const fetchCandidates = (whereClause, orderByClause) =>
-      Promise.all([
-        prisma.video.findMany({
-          where: whereClause,
-          include: {
-            user: { select: { id: true, firstName: true, lastName: true, avatar: true, followersCount: true } },
-          },
-          take: Math.min(limit * 5, 250),
-          orderBy: orderByClause,
-        }),
-        prisma.video.count({ where: whereClause }),
-      ]);
+      prisma.video.findMany({
+        where: whereClause,
+        include: {
+          user: { select: { id: true, firstName: true, lastName: true, avatar: true, followersCount: true } },
+        },
+        take: Math.min(limit * 5, 250),
+        orderBy: orderByClause,
+      });
 
     const weeklyWhere = {
       createdAt: { gte: sevenDaysAgo },
@@ -614,7 +611,7 @@ export const getTrendingVideos = async (req, res) => {
       ...localeFilter,
     };
 
-    const [initialCandidates, activeLivestreams, userLikes, userBookmarks, blockedUsers, userFeedback] = await Promise.all([
+    const [initialVideos, activeLivestreams, userLikes, userBookmarks, blockedUsers, userFeedback] = await Promise.all([
       fetchCandidates(weeklyWhere, { createdAt: 'desc' }),
       prisma.livestream.findMany({ where: { status: 'live' }, select: { userId: true, sessionId: true } }),
       authUserId
@@ -634,17 +631,17 @@ export const getTrendingVideos = async (req, res) => {
         : Promise.resolve([]),
     ]);
 
-    let [videos, total] = initialCandidates;
+    let videos = initialVideos;
     let usedAllTimeFallback = false;
 
     if (videos.length === 0) {
       usedAllTimeFallback = true;
-      [videos, total] = await fetchCandidates(
+      videos = await fetchCandidates(
         { views: { gte: MIN_TRENDING_VIEWS }, ...localeFilter },
         [{ views: 'desc' }, { createdAt: 'desc' }],
       );
       if (videos.length === 0) {
-        [videos, total] = await fetchCandidates(
+        videos = await fetchCandidates(
           localeFilter,
           [{ views: 'desc' }, { createdAt: 'desc' }],
         );
@@ -1904,7 +1901,7 @@ export const getPersonalizedVideos = async (req, res) => {
     const interactedCreators = new Set([...preferredCreators, ...followedCreatorIds]);
 
     // Fetch candidates (5x limit for scoring headroom + diversity enforcement)
-    const [candidates, total, activeLivestreams, userLikes, userBookmarks] = await Promise.all([
+    const [candidates, activeLivestreams, userLikes, userBookmarks] = await Promise.all([
       prisma.video.findMany({
         where: {
           ...baseWhere,
@@ -1914,7 +1911,6 @@ export const getPersonalizedVideos = async (req, res) => {
         orderBy: { createdAt: 'desc' },
         take: limit * 5,
       }),
-      prisma.video.count(baseWhere ? { where: baseWhere } : undefined),
       prisma.livestream.findMany({ where: { status: 'live' }, select: { userId: true, sessionId: true } }),
       prisma.videoLike.findMany({ where: { userId: authUserId }, select: { videoId: true } }),
       prisma.videoBookmark.findMany({ where: { userId: authUserId }, select: { videoId: true } }),
@@ -2066,14 +2062,12 @@ export const searchVideos = async (req, res) => {
       ],
     };
 
-    const [videos, total, userLikes, userBookmarks] = await Promise.all([
+    const [videos, userLikes, userBookmarks] = await Promise.all([
       prisma.video.findMany({
         where: searchWhere,
         include: { user: { select: { id: true, firstName: true, lastName: true, avatar: true } } },
-        orderBy: { createdAt: 'desc' },
-        take: Math.min(250, Math.max(limit * 4, skip + limit * 2)),
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
-      prisma.video.count({ where: searchWhere }),
       authUserId
         ? prisma.videoLike.findMany({ where: { userId: authUserId }, select: { videoId: true } })
         : Promise.resolve([]),
@@ -2109,7 +2103,13 @@ export const searchVideos = async (req, res) => {
       };
     }));
 
-    scored.sort((a, b) => b._relevance - a._relevance || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    scored.sort(
+      (a, b) =>
+        b._relevance - a._relevance ||
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() ||
+        String(b.id).localeCompare(String(a.id)),
+    );
+    const total = scored.length;
     const paged = scored.slice(skip, skip + limit).map(({ _relevance, ...video }) => video);
     const totalPages = Math.ceil(total / limit);
 

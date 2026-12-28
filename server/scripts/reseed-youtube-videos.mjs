@@ -10,15 +10,18 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const serverRoot = path.resolve(__dirname, '..');
 
 function loadEnv() {
-  const candidates = [
-    process.env.DOTENV_CONFIG_PATH,
-    '.env.production.local',
-    '.env.local',
-    '.env',
-  ].filter(Boolean);
+  if (process.env.DOTENV_CONFIG_PATH) {
+    const abs = path.isAbsolute(process.env.DOTENV_CONFIG_PATH)
+      ? process.env.DOTENV_CONFIG_PATH
+      : path.join(serverRoot, process.env.DOTENV_CONFIG_PATH);
+    if (existsSync(abs)) {
+      dotenv.config({ path: abs, override: false });
+    }
+    return;
+  }
 
-  for (const rel of candidates) {
-    const abs = path.isAbsolute(rel) ? rel : path.join(serverRoot, rel);
+  for (const rel of ['.env.production.local', '.env.local', '.env']) {
+    const abs = path.join(serverRoot, rel);
     if (existsSync(abs)) {
       dotenv.config({ path: abs, override: false });
     }
@@ -331,6 +334,7 @@ async function main() {
       const existing = await prisma.video.findFirst({
         where: {
           videoUrl: item.videoUrl,
+          userId: creator.id,
           storageProvider: 'youtube',
           r2VideoKey: null,
         },

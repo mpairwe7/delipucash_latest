@@ -158,6 +158,8 @@ export function buildYouTubePlayerHtml(
     var ready = false;
     var desiredMuted = ${muted === 1 ? 'true' : 'false'};
     var desiredPlay = ${autoplay === 1 ? 'true' : 'false'};
+    var desiredVolume = null;
+    var pendingSeek = null;
     var progressTimer = null;
 
     function post(payload) {
@@ -202,9 +204,27 @@ export function buildYouTubePlayerHtml(
           try { m ? player.mute() : player.unMute(); } catch (e) {}
         }
       },
-      seekTo: function (sec) {
+      setVolume: function (vol) {
+        var clamped = Math.max(0, Math.min(100, Math.round((Number(vol) || 0) * 100)));
+        desiredVolume = clamped;
+        desiredMuted = clamped === 0;
         if (player && ready) {
-          try { player.seekTo(Number(sec) || 0, true); } catch (e) {}
+          try {
+            if (clamped === 0) {
+              player.mute();
+            } else {
+              player.unMute();
+              player.setVolume(clamped);
+            }
+          } catch (e) {}
+        }
+      },
+      seekTo: function (sec) {
+        var target = Math.max(0, Number(sec) || 0);
+        if (player && ready) {
+          try { player.seekTo(target, true); } catch (e) {}
+        } else {
+          pendingSeek = target;
         }
       },
       setPlaybackRate: function (rate) {
@@ -238,7 +258,19 @@ export function buildYouTubePlayerHtml(
           onReady: function () {
             ready = true;
             try {
-              desiredMuted ? player.mute() : player.unMute();
+              if (desiredVolume !== null) {
+                if (desiredVolume === 0) player.mute();
+                else {
+                  player.unMute();
+                  player.setVolume(desiredVolume);
+                }
+              } else {
+                desiredMuted ? player.mute() : player.unMute();
+              }
+              if (pendingSeek !== null) {
+                player.seekTo(pendingSeek, true);
+                pendingSeek = null;
+              }
               if (desiredPlay) player.playVideo();
               post({ type: 'ready', duration: player.getDuration() || 0 });
             } catch (e) {
