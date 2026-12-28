@@ -111,12 +111,14 @@ jest.mock('@/services/r2UploadHooks', () => ({
   }),
 }));
 
+const mockShowToast = jest.fn();
+
 jest.mock('@/components/ui/Toast', () => {
   const actual = jest.requireActual('@/components/ui/Toast');
   return {
     __esModule: true,
     ...actual,
-    useToast: () => ({ showToast: jest.fn() }),
+    useToast: () => ({ showToast: mockShowToast }),
   };
 });
 
@@ -533,7 +535,9 @@ describe('Admin flows hardening', () => {
           {
             id: 'ad-video-1',
             title: 'Video Promo',
+            headline: 'Watch Our New Offer',
             description: 'Short video campaign.',
+            targetUrl: 'https://example.com/offer',
             type: 'featured',
             placement: 'video',
             videoUrl: 'https://cdn.example.com/clip.mp4',
@@ -550,11 +554,16 @@ describe('Admin flows hardening', () => {
 
     renderWithProviders(<AdminAdReviewScreen />);
     expect(screen.getByText('Video creative')).toBeTruthy();
+    expect(screen.getByText('Watch Our New Offer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Preview video for Video Promo' })).toBeTruthy();
+    expect(screen.getByText('https://example.com/offer')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Open destination link for Video Promo' })).toBeTruthy();
     expect(screen.queryByLabelText('Preview for Video Promo')).toBeNull();
   });
 
   it('AdminAdReviewScreen approves and rejects pending ads', async () => {
-    const approveMutate = jest.fn().mockResolvedValue({ success: true });
+    const updatedAt = '2026-12-28T08:00:00.000Z';
+    const approveMutate = jest.fn().mockResolvedValue({ success: true, data: { id: 'ad-1', isActive: false } });
     const rejectMutate = jest.fn().mockResolvedValue({ success: true });
     mockUseApproveAd.mockReturnValue({ mutateAsync: approveMutate, isPending: false });
     mockUseRejectAd.mockReturnValue({ mutateAsync: rejectMutate, isPending: false });
@@ -569,6 +578,8 @@ describe('Admin flows hardening', () => {
             type: 'featured',
             placement: 'home',
             totalBudget: 25000,
+            updatedAt,
+            isActive: false,
             user: { firstName: 'Jane', lastName: 'Doe', email: 'jane@example.com' },
           },
         ],
@@ -585,7 +596,14 @@ describe('Admin flows hardening', () => {
 
     fireEvent.press(screen.getByRole('button', { name: 'Approve ad Summer Promo' }));
     await waitFor(() => {
-      expect(approveMutate).toHaveBeenCalledWith('ad-1');
+      expect(approveMutate).toHaveBeenCalledWith({
+        adId: 'ad-1',
+        expectedUpdatedAt: updatedAt,
+      });
+    });
+    expect(mockShowToast).toHaveBeenCalledWith({
+      message: '"Summer Promo" approved (inactive — requires activation)',
+      type: 'success',
     });
     await waitFor(() => {
       expect(
@@ -604,7 +622,136 @@ describe('Admin flows hardening', () => {
       expect(rejectMutate).toHaveBeenCalledWith({
         adId: 'ad-1',
         reason: 'Misleading or unclear claim',
+        expectedStatus: 'pending',
       });
+    });
+  });
+
+  it('RewardSettingsSheet syncs untouched fields when real config replaces placeholder data', () => {
+    mockUseRewardConfig.mockReturnValue({
+      data: { ...rewardConfigFixture, pointsToCashNumerator: 2000 },
+      isLoading: false,
+      isPlaceholderData: true,
+    });
+    const { rerender } = renderWithProviders(<RewardSettingsSheet visible onClose={jest.fn()} />);
+
+    expect(screen.getByLabelText('UGX amount').props.value).toBe('2000');
+    expect(screen.getByRole('button', { name: 'Save Changes' }).props.accessibilityState?.disabled).toBe(true);
+
+    mockUseRewardConfig.mockReturnValue({
+      data: { ...rewardConfigFixture, pointsToCashNumerator: 4000 },
+      isLoading: false,
+      isPlaceholderData: false,
+    });
+    rerender(<RewardSettingsSheet visible onClose={jest.fn()} />);
+
+    expect(screen.getByLabelText('UGX amount').props.value).toBe('4000');
+    expect(screen.getByRole('button', { name: 'Save Changes' }).props.accessibilityState?.disabled).toBe(true);
+  });
+
+  it('SubscriptionSettingsSheet refreshes untouched fields on refetch and submits only edited fields', async () => {
+    const mutateAsync = jest.fn().mockResolvedValue({ success: true });
+    mockUseUpdateSubscriptionPriceConfig.mockReturnValue({ mutateAsync, isPending: false });
+    mockUseSubscriptionPriceConfig.mockReturnValue({
+      data: { ...subConfigFixture, subSurveyDailyPrice: 500, subSurveyWeeklyPrice: 1500 },
+      isLoading: false,
+      isPlaceholderData: false,
+    });
+
+    const { rerender } = renderWithProviders(<SubscriptionSettingsSheet visible onClose={jest.fn()} />);
+    fireEvent.changeText(screen.getByLabelText('Daily price'), '750');
+
+    mockUseSubscriptionPriceConfig.mockReturnValue({
+      data: { ...subConfigFixture, subSurveyDailyPrice: 500, subSurveyWeeklyPrice: 2000 },
+      isLoading: false,
+      isPlaceholderData: false,
+    });
+    rerender(<SubscriptionSettingsSheet visible onClose={jest.fn()} />);
+
+    expect(screen.getByLabelText('Daily price').props.value).toBe('750');
+    expect(screen.getByLabelText('Weekly price').props.value).toBe('2000');
+
+    fireEvent.press(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => {
+      expect(mutateAsync).toHaveBeenCalledWith({ subSurveyDailyPrice: 750 });
+    });
+  });
+
+  it('UploadRewardQuestionModal renders validation errors immediately on submit', async () => {
+    const mutateAsync = jest.fn().mockResolvedValue({ id: 'rq-1' });
+    mockUseCreateRewardQuestion.mockReturnValue({ mutateAsync, isPending: false });
+
+    renderWithProviders(<UploadRewardQuestionModal visible onClose={jest.fn()} />);
+
+    fireEvent.changeText(screen.getByPlaceholderText('Enter your question'), 'What is the capital city of Uganda?');
+    fireEvent.changeText(screen.getByPlaceholderText('Option A'), 'Nairobi');
+    fireEvent.changeText(screen.getByPlaceholderText('Option B'), 'Kampala');
+    fireEvent.changeText(screen.getByPlaceholderText('Enter matching option text or key (A–D)'), 'B');
+    fireEvent.changeText(screen.getByPlaceholderText('Reward Amount (UGX)'), '1000');
+    fireEvent.changeText(screen.getByPlaceholderText('Phone Number (e.g. 0770000000)'), '12345');
+    fireEvent.press(screen.getByRole('button', { name: 'Create Question' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Enter a valid Uganda phone number (e.g. 0770000000)')).toBeTruthy();
+    });
+    expect(mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('FileUploadScreen rejects invalid supplied pointValue and blank options, and surfaces partial upload errors', async () => {
+    const mockGetDoc = DocumentPicker.getDocumentAsync as jest.Mock;
+    const mockRead = FileSystem.readAsStringAsync as jest.Mock;
+    const alertSpy = jest.spyOn(Alert, 'alert');
+    const bulkMutate = jest.fn().mockResolvedValue({
+      created: 1,
+      failed: 1,
+      errors: ['Row 2: Question text must be between 5 and 2000 characters'],
+      questions: [],
+    });
+    mockUseBulkCreateQuestions.mockReturnValue({ mutateAsync: bulkMutate, isPending: false });
+
+    mockGetDoc.mockResolvedValueOnce({
+      canceled: false,
+      assets: [{ name: 'invalid.json', uri: 'file:///tmp/invalid.json', size: 300 }],
+    });
+    mockRead.mockResolvedValueOnce(
+      JSON.stringify({
+        questions: [
+          {
+            text: 'Negative point value question?',
+            options: ['A', 'B'],
+            correctAnswer: 'A',
+            pointValue: -1,
+          },
+          {
+            text: 'Blank option question?',
+            options: ['One', '', 'Three', 'Four'],
+            correctAnswer: 'C',
+          },
+          {
+            text: 'Valid question that uploads?',
+            options: ['Yes', 'No'],
+            correctAnswer: 'Yes',
+          },
+        ],
+      }),
+    );
+
+    renderWithProviders(<FileUploadScreen />);
+    fireEvent.press(screen.getByRole('button', { name: 'Upload JSON file' }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/2 question\(s\) had validation errors/i)).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Publish 1 Questions' })).toBeTruthy();
+    });
+
+    fireEvent.press(screen.getByRole('button', { name: 'Publish 1 Questions' }));
+    await waitFor(() => {
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Partial Upload',
+        expect.stringContaining('Row 2: Question text must be between 5 and 2000 characters'),
+        expect.any(Array),
+      );
+      expect(screen.getByText(/Row 2: Question text must be between 5 and 2000 characters/)).toBeTruthy();
     });
   });
 });

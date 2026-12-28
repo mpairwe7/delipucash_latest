@@ -262,6 +262,7 @@ export function UploadRewardQuestionModal({
                 multiline
                 numberOfLines={3}
                 error={errors.text}
+                touched={Boolean(errors.text)}
               />
             </View>
 
@@ -273,12 +274,14 @@ export function UploadRewardQuestionModal({
                 value={formData.option1}
                 onChangeText={(text) => setFormData(prev => ({ ...prev, option1: text }))}
                 error={errors.options}
+                touched={Boolean(errors.options)}
               />
               <FormInput
                 placeholder="Option B"
                 value={formData.option2}
                 onChangeText={(text) => setFormData(prev => ({ ...prev, option2: text }))}
                 error={errors.options}
+                touched={Boolean(errors.options)}
               />
               <FormInput
                 placeholder="Option C (optional)"
@@ -300,6 +303,7 @@ export function UploadRewardQuestionModal({
                 value={formData.correctAnswer}
                 onChangeText={(text) => setFormData(prev => ({ ...prev, correctAnswer: text }))}
                 error={errors.correctAnswer}
+                touched={Boolean(errors.correctAnswer)}
               />
             </View>
 
@@ -314,6 +318,7 @@ export function UploadRewardQuestionModal({
                     onChangeText={(text) => setFormData(prev => ({ ...prev, rewardAmount: text }))}
                     keyboardType="number-pad"
                     error={errors.rewardAmount}
+                    touched={Boolean(errors.rewardAmount)}
                   />
                 </View>
                 <View style={styles.halfInput}>
@@ -323,6 +328,7 @@ export function UploadRewardQuestionModal({
                     onChangeText={(text) => setFormData(prev => ({ ...prev, maxWinners: text }))}
                     keyboardType="number-pad"
                     error={errors.maxWinners}
+                    touched={Boolean(errors.maxWinners)}
                   />
                 </View>
               </View>
@@ -332,6 +338,7 @@ export function UploadRewardQuestionModal({
                 onChangeText={(text) => setFormData(prev => ({ ...prev, expiryHours: text }))}
                 keyboardType="number-pad"
                 error={errors.expiryHours}
+                touched={Boolean(errors.expiryHours)}
               />
             </View>
 
@@ -381,6 +388,7 @@ export function UploadRewardQuestionModal({
                 onChangeText={(text) => setFormData(prev => ({ ...prev, phoneNumber: text }))}
                 keyboardType="phone-pad"
                 error={errors.phoneNumber}
+                touched={Boolean(errors.phoneNumber)}
               />
             </View>
 

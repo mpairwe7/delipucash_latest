@@ -219,8 +219,14 @@ export const createRewardQuestion = async (req, res) => {
 };
 
 const MAX_BULK_QUESTIONS = 100;
-const MAX_BULK_ERRORS = 25;
+const MAX_BULK_ERRORS = MAX_BULK_QUESTIONS;
 const BULK_OPTION_KEYS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+
+function toSafeTrimmedString(val) {
+  if (typeof val === 'string') return val.trim();
+  if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+  return null;
+}
 
 function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
   if (!item || typeof item !== 'object') {
@@ -238,11 +244,24 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
 
   if (isTextInput) {
     const rawCorrect = item.correctAnswer ?? item.correctAnswers;
-    const rawParts = Array.isArray(rawCorrect)
-      ? rawCorrect.map((a) => String(a ?? '').trim()).filter(Boolean)
-      : typeof rawCorrect === 'string'
-        ? rawCorrect.split('|').map((a) => a.trim()).filter(Boolean)
-        : [];
+    let rawParts = [];
+    if (Array.isArray(rawCorrect)) {
+      for (const entry of rawCorrect) {
+        const str = toSafeTrimmedString(entry);
+        if (str === null) {
+          return { error: 'Text answers must be non-empty strings' };
+        }
+        if (str) rawParts.push(str);
+      }
+    } else if (typeof rawCorrect === 'string') {
+      rawParts = rawCorrect.split('|').map((a) => a.trim()).filter(Boolean);
+    } else if (rawCorrect !== undefined && rawCorrect !== null) {
+      const single = toSafeTrimmedString(rawCorrect);
+      if (single === null) {
+        return { error: 'Text answers must be non-empty strings' };
+      }
+      if (single) rawParts = [single];
+    }
     if (rawParts.length < 1 || rawParts.length > 20) {
       return { error: 'Text questions must include 1 to 20 accepted answers' };
     }
@@ -271,11 +290,16 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
     matchMode = item.matchMode === 'exact' ? 'exact' : 'case_insensitive';
   } else {
     if (Array.isArray(item.options)) {
-      const cleaned = item.options
-        .map((o) => (typeof o === 'string' ? o.trim() : String(o ?? '').trim()))
-        .filter(Boolean);
-      if (cleaned.length < 2 || cleaned.length > BULK_OPTION_KEYS.length) {
+      if (item.options.length < 2 || item.options.length > BULK_OPTION_KEYS.length) {
         return { error: `Choice questions must have between 2 and ${BULK_OPTION_KEYS.length} options` };
+      }
+      const cleaned = [];
+      for (const option of item.options) {
+        const val = toSafeTrimmedString(option);
+        if (val === null || !val) {
+          return { error: 'Choice options must be non-empty strings without blanks' };
+        }
+        cleaned.push(val);
       }
       if (new Set(cleaned.map((o) => o.toLowerCase())).size !== cleaned.length) {
         return { error: 'Duplicate options are not allowed' };
@@ -291,8 +315,8 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
       const seenValues = new Set();
       for (const [k, v] of entries) {
         const key = String(k).trim();
-        const val = typeof v === 'string' ? v.trim() : String(v ?? '').trim();
-        if (!key || !val) {
+        const val = toSafeTrimmedString(v);
+        if (!key || val === null || !val) {
           return { error: `Option "${k}" must be a non-empty string` };
         }
         const keyLower = key.toLowerCase();
@@ -312,15 +336,26 @@ function normalizeBulkRewardQuestion(item, userId, defaultRewardAmount) {
     }
 
     const rawCorrect = item.correctAnswer ?? item.correctAnswers;
-    let candidate;
+    let candidate = '';
     if (Array.isArray(rawCorrect)) {
-      const nonEmpty = rawCorrect.map((a) => String(a ?? '').trim()).filter(Boolean);
+      const nonEmpty = [];
+      for (const entry of rawCorrect) {
+        const str = toSafeTrimmedString(entry);
+        if (str === null) {
+          return { error: 'correctAnswer must be a string or option key' };
+        }
+        if (str) nonEmpty.push(str);
+      }
       if (nonEmpty.length > 1) {
         return { error: 'Reward questions support one correct option key' };
       }
       candidate = nonEmpty[0] || '';
-    } else {
-      candidate = typeof rawCorrect === 'string' ? rawCorrect.trim() : String(rawCorrect ?? '').trim();
+    } else if (rawCorrect !== undefined && rawCorrect !== null) {
+      const str = toSafeTrimmedString(rawCorrect);
+      if (str === null) {
+        return { error: 'correctAnswer must be a string or option key' };
+      }
+      candidate = str;
     }
     if (!candidate) {
       return { error: 'correctAnswer is required for choice questions' };

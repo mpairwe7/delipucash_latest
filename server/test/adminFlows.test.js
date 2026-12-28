@@ -300,10 +300,31 @@ test('approveAd and rejectAd enforce pending-only transitions, preserve isActive
   prismaMock.ad.findUnique = mock.fn(async () => ({ id: VALID_AD_ID, status: 'approved' }));
   const resAlreadyLiveReject = makeRes();
   await rejectAd(
-    { params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID }, body: { reason: 'Late rejection attempt' } },
+    {
+      params: { adId: VALID_AD_ID },
+      user: { id: ADMIN_ID },
+      body: { reason: 'Late rejection attempt', expectedStatus: 'pending' },
+    },
     resAlreadyLiveReject,
   );
   assert.equal(resAlreadyLiveReject.statusCode, 409);
+
+  prismaMock.ad.updateMany = mock.fn(async () => ({ count: 1 }));
+  prismaMock.ad.findUnique = mock.fn(async ({ select }) =>
+    select
+      ? { id: VALID_AD_ID, status: 'approved', approvedAt: new Date() }
+      : { id: VALID_AD_ID, status: 'rejected', isActive: false, approvedAt: null },
+  );
+  const resTakedownReject = makeRes();
+  await rejectAd(
+    { params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID }, body: { reason: 'Policy takedown' } },
+    resTakedownReject,
+  );
+  assert.equal(resTakedownReject.statusCode, 200);
+  const takedownData = prismaMock.ad.updateMany.mock.calls[0].arguments[0].data;
+  assert.equal(takedownData.status, 'rejected');
+  assert.equal(takedownData.approvedAt, null);
+  assert.equal(takedownData.isActive, false);
 
   prismaMock.ad.updateMany = mock.fn(async () => ({ count: 1 }));
   prismaMock.ad.findUnique = mock.fn(async ({ select }) =>
@@ -318,7 +339,158 @@ test('approveAd and rejectAd enforce pending-only transitions, preserve isActive
   const rejectData = prismaMock.ad.updateMany.mock.calls[0].arguments[0].data;
   assert.equal(rejectData.status, 'rejected');
   assert.equal(rejectData.isActive, false);
+  assert.equal(rejectData.approvedAt, null);
   assert.equal(rejectData.rejectionReason, 'Misleading copy');
+
+  const now = new Date();
+  prismaMock.ad.updateMany = mock.fn(async () => ({ count: 0 }));
+  prismaMock.ad.findUnique = mock.fn(async ({ select }) =>
+    select
+      ? {
+          id: VALID_AD_ID,
+          status: 'rejected',
+          approvedBy: ADMIN_ID,
+          rejectionReason: 'Misleading copy',
+          updatedAt: now,
+        }
+      : { id: VALID_AD_ID, status: 'rejected', isActive: false, rejectionReason: 'Misleading copy' },
+  );
+  const resRejectReplay = makeRes();
+  await rejectAd(
+    { params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID }, body: { reason: 'Misleading copy' } },
+    resRejectReplay,
+  );
+  assert.equal(resRejectReplay.statusCode, 200);
+  assert.equal(prismaMock.ad.updateMany.mock.callCount(), 0);
+});
+
+test('approveAd recovers legacy unapproved paused ads, checks revision, and replays idempotently', async () => {
+  const loadedAt = new Date('2026-12-28T08:00:00.000Z');
+  const modifiedAt = new Date('2026-12-28T08:05:00.000Z');
+
+  prismaMock.ad.updateMany = mock.fn(async () => ({ count: 1 }));
+  prismaMock.ad.findUnique = mock.fn(async ({ select }) =>
+    select
+      ? { id: VALID_AD_ID, status: 'paused', isActive: false, approvedAt: null, updatedAt: loadedAt }
+      : { id: VALID_AD_ID, status: 'approved', isActive: false, approvedAt: modifiedAt },
+  );
+  const resRecover = makeRes();
+  await approveAd(
+    { params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID }, body: { expectedUpdatedAt: loadedAt.toISOString() } },
+    resRecover,
+  );
+  assert.equal(resRecover.statusCode, 200);
+
+  prismaMock.ad.updateMany = mock.fn(async () => ({ count: 0 }));
+  prismaMock.ad.findUnique = mock.fn(async () => ({
+    id: VALID_AD_ID,
+    status: 'pending',
+    isActive: true,
+    approvedAt: null,
+    updatedAt: modifiedAt,
+  }));
+  const resStale = makeRes();
+  await approveAd(
+    { params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID }, body: { expectedUpdatedAt: loadedAt.toISOString() } },
+    resStale,
+  );
+  assert.equal(resStale.statusCode, 409);
+
+  const recentApproved = new Date();
+  prismaMock.ad.findUnique = mock.fn(async ({ select }) =>
+    select
+      ? {
+          id: VALID_AD_ID,
+          status: 'approved',
+          isActive: true,
+          approvedBy: ADMIN_ID,
+          approvedAt: recentApproved,
+          updatedAt: recentApproved,
+        }
+      : { id: VALID_AD_ID, status: 'approved', isActive: true, approvedAt: recentApproved },
+  );
+  const resReplay = makeRes();
+  await approveAd({ params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID }, body: {} }, resReplay);
+  assert.equal(resReplay.statusCode, 200);
+  assert.equal(prismaMock.ad.updateMany.mock.callCount(), 0);
+});
+
+test('bulkCreateRewardQuestions rejects blank options and isolates malformed option/answer objects', async () => {
+  prismaMock.rewardQuestion.createManyAndReturn.mock.resetCalls();
+
+  const res = makeRes();
+  await bulkCreateRewardQuestions(
+    {
+      user: { id: ADMIN_ID, role: 'MODERATOR' },
+      body: {
+        questions: [
+          {
+            text: 'Blank option question should fail?',
+            options: ['one', '', 'three', 'four'],
+            correctAnswer: 'C',
+          },
+          {
+            text: 'Malformed option object should fail cleanly?',
+            options: [{ toString: 42 }, 'Two'],
+            correctAnswer: 'Two',
+          },
+          {
+            text: 'Malformed answer object should fail cleanly?',
+            options: ['One', 'Two'],
+            correctAnswer: { toString: 42 },
+          },
+          {
+            text: 'Valid sibling question should still insert?',
+            options: ['Alpha', 'Beta'],
+            correctAnswer: 'Beta',
+          },
+        ],
+      },
+    },
+    res,
+  );
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.created, 1);
+  assert.equal(res.body.failed, 3);
+  assert.equal(res.body.errors.length, 3);
+  assert.match(res.body.errors[0], /without blanks/i);
+  const inserted = prismaMock.rewardQuestion.createManyAndReturn.mock.calls[0].arguments[0].data;
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].correctAnswer, 'B');
+});
+
+test('uploadQuestions rejects rows with more than 20 options instead of truncating', async () => {
+  prismaMock.uploadQuestion.createManyAndReturn.mock.resetCalls();
+
+  const res = makeRes();
+  await uploadQuestions(
+    {
+      user: { id: ADMIN_ID },
+      body: {
+        questions: [
+          {
+            text: 'Too many options question?',
+            type: 'single_choice',
+            options: Array.from({ length: 21 }, (_, i) => `Option ${i + 1}`),
+            correctAnswers: ['Option 21'],
+          },
+          {
+            text: 'Valid question within limit?',
+            type: 'single_choice',
+            options: ['Yes', 'No'],
+            correctAnswers: ['Yes'],
+          },
+        ],
+      },
+    },
+    res,
+  );
+
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.count, 1);
+  const inserted = prismaMock.uploadQuestion.createManyAndReturn.mock.calls[0].arguments[0].data;
+  assert.equal(inserted[0].text, 'Valid question within limit?');
 });
 
 test('pauseAd and resumeAd block self-approval bypass on unapproved ads', async () => {
@@ -335,6 +507,15 @@ test('pauseAd and resumeAd block self-approval bypass on unapproved ads', async 
   const resResumeUnapproved = makeRes();
   await resumeAd({ params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID } }, resResumeUnapproved);
   assert.equal(resResumeUnapproved.statusCode, 400);
+
+  const approvedAt = new Date();
+  prismaMock.ad.updateMany = mock.fn(async () => ({ count: 1 }));
+  prismaMock.ad.findUnique = mock.fn(async () => ({
+    id: VALID_AD_ID, userId: ADMIN_ID, status: 'approved', isActive: false, approvedAt,
+  }));
+  const resResumeInactiveApproved = makeRes();
+  await resumeAd({ params: { adId: VALID_AD_ID }, user: { id: ADMIN_ID } }, resResumeInactiveApproved);
+  assert.equal(resResumeInactiveApproved.statusCode, 200);
 });
 
 test('createAd rejects foreign/unsafe R2 keys, bad priority/sizes, boolean budget, NaN budgets, and inverted dates', async () => {

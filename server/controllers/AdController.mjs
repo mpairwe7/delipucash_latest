@@ -73,6 +73,7 @@ function isValidStringArray(arr) {
   return Array.isArray(arr) && arr.length <= 50 && arr.every((v) => typeof v === 'string' && v.length <= 100);
 }
 
+const MODERATION_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const VALID_AD_TYPES = ['regular', 'featured', 'banner', 'compact'];
 const VALID_PLACEMENTS = ['home', 'feed', 'survey', 'video', 'question', 'profile', 'explore', 'interstitial', 'native', 'rewarded', 'story'];
 const VALID_PRICING_MODELS = ['cpm', 'cpc', 'cpa', 'flat'];
@@ -840,21 +841,54 @@ export const approveAd = async (req, res) => {
     if (!isValidUuid(adId)) {
       return res.status(400).json({ success: false, message: 'Invalid ad ID' });
     }
+    const rawExpected = req.body?.expectedUpdatedAt;
+    let expectedDate = null;
+    if (rawExpected !== undefined && rawExpected !== null && rawExpected !== '') {
+      expectedDate = new Date(rawExpected);
+      if (Number.isNaN(expectedDate.getTime())) {
+        return res.status(400).json({ success: false, message: 'Invalid expectedUpdatedAt timestamp' });
+      }
+    }
     const existing = await prisma.ad.findUnique({
       where: { id: adId },
-      select: { id: true, status: true, isActive: true },
+      select: { id: true, status: true, isActive: true, approvedAt: true, approvedBy: true, updatedAt: true },
     });
     if (!existing) {
       return res.status(404).json({ success: false, message: 'Ad not found' });
     }
-    if (existing.status !== 'pending') {
+    if (
+      existing.status === 'approved' &&
+      existing.approvedBy === req.user.id &&
+      existing.approvedAt &&
+      Date.now() - new Date(existing.approvedAt).getTime() < MODERATION_REPLAY_WINDOW_MS
+    ) {
+      const ad = await prisma.ad.findUnique({ where: { id: adId } });
+      return res.json({ success: true, message: 'Ad approved successfully', data: serializeBigInt(ad) });
+    }
+    const isEligible =
+      existing.status === 'pending' || (existing.status === 'paused' && !existing.approvedAt);
+    if (!isEligible) {
       return res.status(409).json({
         success: false,
         message: `Cannot approve ad with status "${existing.status}"`,
       });
     }
+    if (
+      expectedDate &&
+      existing.updatedAt &&
+      Math.abs(new Date(existing.updatedAt).getTime() - expectedDate.getTime()) > 1000
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: 'Ad was modified after you loaded it. Please refresh and review again.',
+      });
+    }
     const transition = await prisma.ad.updateMany({
-      where: { id: adId, status: 'pending' },
+      where: {
+        id: adId,
+        OR: [{ status: 'pending' }, { status: 'paused', approvedAt: null }],
+        ...(expectedDate && existing.updatedAt ? { updatedAt: existing.updatedAt } : {}),
+      },
       data: {
         status: 'approved',
         isActive: existing.isActive,
@@ -888,23 +922,41 @@ export const rejectAd = async (req, res) => {
     }
     const existing = await prisma.ad.findUnique({
       where: { id: adId },
-      select: { id: true, status: true },
+      select: { id: true, status: true, approvedAt: true, approvedBy: true, rejectionReason: true, updatedAt: true },
     });
     if (!existing) {
       return res.status(404).json({ success: false, message: 'Ad not found' });
     }
-    if (existing.status !== 'pending') {
+    if (
+      existing.status === 'rejected' &&
+      existing.approvedBy === req.user.id &&
+      existing.rejectionReason === trimmedReason &&
+      existing.updatedAt &&
+      Date.now() - new Date(existing.updatedAt).getTime() < MODERATION_REPLAY_WINDOW_MS
+    ) {
+      const ad = await prisma.ad.findUnique({ where: { id: adId } });
+      return res.json({ success: true, message: 'Ad rejected', data: serializeBigInt(ad) });
+    }
+    const requirePending = req.body?.expectedStatus === 'pending';
+    const isEligible = requirePending
+      ? existing.status === 'pending' || (existing.status === 'paused' && !existing.approvedAt)
+      : ['pending', 'approved', 'paused'].includes(existing.status);
+    if (!isEligible) {
       return res.status(409).json({
         success: false,
         message: `Cannot reject ad with status "${existing.status}"`,
       });
     }
+    const whereClause = requirePending
+      ? { id: adId, OR: [{ status: 'pending' }, { status: 'paused', approvedAt: null }] }
+      : { id: adId, status: { in: ['pending', 'approved', 'paused'] } };
     const transition = await prisma.ad.updateMany({
-      where: { id: adId, status: 'pending' },
+      where: whereClause,
       data: {
         status: 'rejected',
         rejectionReason: trimmedReason,
         isActive: false,
+        approvedAt: null,
         approvedBy: req.user.id,
         updatedAt: new Date(),
       },
@@ -951,14 +1003,21 @@ export const resumeAd = async (req, res) => {
   try {
     const ad = await loadOwnedAd(req, res);
     if (!ad) return;
-    if (ad.status !== 'paused' || !ad.approvedAt) {
+    const canResume =
+      Boolean(ad.approvedAt) &&
+      (ad.status === 'paused' || (ad.status === 'approved' && !ad.isActive));
+    if (!canResume) {
       return res.status(400).json({
         success: false,
-        message: 'Only previously approved paused ads can be resumed.',
+        message: 'Only previously approved paused or inactive ads can be resumed.',
       });
     }
     const transition = await prisma.ad.updateMany({
-      where: { id: ad.id, status: 'paused', approvedAt: { not: null } },
+      where: {
+        id: ad.id,
+        approvedAt: { not: null },
+        OR: [{ status: 'paused' }, { status: 'approved', isActive: false }],
+      },
       data: { status: 'approved', isActive: true, updatedAt: new Date() },
     });
     if (transition.count !== 1) {
@@ -979,10 +1038,11 @@ export const getPendingAds = async (req, res) => {
     const rawOffset = Number(req.query.offset ?? 0);
     const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.trunc(rawLimit))) : 20;
     const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.trunc(rawOffset)) : 0;
+    const pendingWhere = { OR: [{ status: 'pending' }, { status: 'paused', approvedAt: null }] };
 
     const [ads, total] = await Promise.all([
       prisma.ad.findMany({
-        where: { status: 'pending' },
+        where: pendingWhere,
         orderBy: { createdAt: 'asc' },
         take: limit,
         skip: offset,
@@ -992,7 +1052,7 @@ export const getPendingAds = async (req, res) => {
           }
         },
       }),
-      prisma.ad.count({ where: { status: 'pending' } }),
+      prisma.ad.count({ where: pendingWhere }),
     ]);
 
     const signedAds = await Promise.all(

@@ -236,6 +236,9 @@ function validateQuestion(q: ParsedQuestion): { valid: boolean; errors: string[]
   }
 
   if (!isText) {
+    if (options.some(o => !String(o ?? '').trim())) {
+      errors.push('Choice options cannot be blank');
+    }
     const normalizedOptions = options.map(o => String(o).toLowerCase().trim());
     if (new Set(normalizedOptions).size !== normalizedOptions.length) {
       errors.push('Choice options must be unique');
@@ -273,6 +276,10 @@ function validateQuestion(q: ParsedQuestion): { valid: boolean; errors: string[]
     const amt = Number(q.rewardAmount);
     if (!Number.isInteger(amt) || amt < 1 || amt > 1_000_000) {
       errors.push('Reward amount must be a whole number between 1 and 1,000,000 UGX');
+    }
+  } else if (q.pointValue !== undefined) {
+    if (!Number.isInteger(q.pointValue) || q.pointValue < 1 || q.pointValue > 100_000) {
+      errors.push('Point value must be a whole number between 1 and 100,000');
     }
   }
 
@@ -574,10 +581,11 @@ export default function FileUploadScreen(): React.ReactElement {
 
         const rawRewardUgx = rewardAmountIndex !== -1 ? values[rewardAmountIndex]?.trim() : '';
         const rawPoints = pointsIndex !== -1 ? values[pointsIndex]?.trim() : '';
+        const parsedPoints = rawPoints ? Number(rawPoints) : undefined;
         const rewardAmount = rawRewardUgx
           ? Number(rawRewardUgx)
-          : rawPoints && Number.isFinite(Number(rawPoints)) && Number(rawPoints) > 0
-            ? pointsToUgx(Number(rawPoints), effectiveRewardConfig)
+          : parsedPoints !== undefined && Number.isInteger(parsedPoints) && parsedPoints > 0
+            ? pointsToUgx(parsedPoints, effectiveRewardConfig)
             : undefined;
 
         const question: ParsedQuestion = {
@@ -586,7 +594,7 @@ export default function FileUploadScreen(): React.ReactElement {
           correctAnswer,
           category: categoryIndex !== -1 ? values[categoryIndex]?.replace(/^["']|["']$/g, '') : undefined,
           rewardAmount,
-          pointValue: rawPoints ? Number(rawPoints) : undefined,
+          pointValue: parsedPoints,
           type: questionType,
           difficulty: difficultyIndex !== -1 ? (values[difficultyIndex] as 'easy' | 'medium' | 'hard') : 'medium',
           explanation: explanationIndex !== -1 ? values[explanationIndex]?.replace(/^["']|["']$/g, '') : undefined,
@@ -686,7 +694,7 @@ export default function FileUploadScreen(): React.ReactElement {
             const rawPoints = q.pointValue !== undefined && q.pointValue !== null && q.pointValue !== '' ? Number(q.pointValue) : undefined;
             const resolvedReward = hasExplicitReward
               ? Number(q.rewardAmount)
-              : rawPoints !== undefined && Number.isFinite(rawPoints) && rawPoints > 0
+              : rawPoints !== undefined && Number.isInteger(rawPoints) && rawPoints > 0
                 ? pointsToUgx(rawPoints, effectiveRewardConfig)
                 : undefined;
 
@@ -772,11 +780,31 @@ export default function FileUploadScreen(): React.ReactElement {
         userId: user.id,
       });
 
-      Alert.alert(
-        "Success",
-        `${result.created} questions uploaded successfully!${result.failed > 0 ? ` (${result.failed} failed)` : ''}`,
-        [{ text: "OK", onPress: () => router.back() }]
-      );
+      if (result.failed > 0) {
+        const returnedErrors = result.errors ?? [];
+        const preview = returnedErrors.slice(0, 5);
+        const remainder = returnedErrors.length - preview.length;
+        const summaryLines = [
+          `${result.created} uploaded, ${result.failed} failed.`,
+          ...preview,
+          ...(remainder > 0 ? [`...and ${remainder} more`] : []),
+        ];
+        setUploadError(summaryLines.join('\n'));
+        Alert.alert(
+          'Partial Upload',
+          summaryLines.join('\n'),
+          [
+            { text: 'Stay & Review', style: 'cancel' },
+            { text: 'Done', onPress: () => router.back() },
+          ]
+        );
+      } else {
+        Alert.alert(
+          "Success",
+          `${result.created} questions uploaded successfully!`,
+          [{ text: "OK", onPress: () => router.back() }]
+        );
+      }
     } catch (error) {
       Alert.alert("Error", error instanceof Error ? error.message : "Failed to upload questions");
     } finally {

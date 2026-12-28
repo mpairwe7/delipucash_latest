@@ -65,6 +65,7 @@ import {
   useUpdateRewardConfig,
   REWARD_CONFIG_BOUNDS,
   MAX_UGX_PER_POINT_RATIO,
+  type RewardConfig,
 } from '@/services/configHooks';
 
 // ============================================================================
@@ -72,6 +73,7 @@ import {
 // ============================================================================
 
 type RewardTab = 'points' | 'rewards';
+type RewardFieldKey = keyof RewardConfig;
 
 export interface RewardSettingsSheetProps {
   visible: boolean;
@@ -90,8 +92,8 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
   const { data: config, isLoading, isPlaceholderData } = useRewardConfig();
   const updateConfig = useUpdateRewardConfig();
   const isSavingRef = useRef(false);
-  const syncedRef = useRef(false);
   const wasVisibleRef = useRef(false);
+  const dirtyFieldsRef = useRef<Set<RewardFieldKey>>(new Set());
 
   // Local form state
   const [pointsPerSurvey, setPointsPerSurvey] = useState('');
@@ -101,22 +103,67 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
   const [defaultRegularReward, setDefaultRegularReward] = useState('');
   const [defaultInstantReward, setDefaultInstantReward] = useState('');
   const [referralBonus, setReferralBonus] = useState('');
+  const [dirtyFields, setDirtyFields] = useState<Set<RewardFieldKey>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<RewardTab>('points');
 
-  const hasChanges = useMemo(() => {
-    if (!config) return false;
-    return (
-      pointsPerSurvey.trim() !== String(config.surveyCompletionPoints) ||
-      cashNumerator.trim() !== String(config.pointsToCashNumerator) ||
-      cashDenominator.trim() !== String(config.pointsToCashDenominator) ||
-      minWithdrawal.trim() !== String(config.minWithdrawalPoints) ||
-      defaultRegularReward.trim() !== String(config.defaultRegularRewardAmount) ||
-      defaultInstantReward.trim() !== String(config.defaultInstantRewardAmount) ||
-      referralBonus.trim() !== String(config.referralBonusPoints)
-    );
+  const markFieldDirty = useCallback((key: RewardFieldKey) => {
+    if (dirtyFieldsRef.current.has(key)) return;
+    dirtyFieldsRef.current.add(key);
+    setDirtyFields(new Set(dirtyFieldsRef.current));
+  }, []);
+
+  const updatePointsPerSurvey = useCallback((text: string) => {
+    markFieldDirty('surveyCompletionPoints');
+    setPointsPerSurvey(text);
+  }, [markFieldDirty]);
+  const updateCashNumerator = useCallback((text: string) => {
+    markFieldDirty('pointsToCashNumerator');
+    setCashNumerator(text);
+  }, [markFieldDirty]);
+  const updateCashDenominator = useCallback((text: string) => {
+    markFieldDirty('pointsToCashDenominator');
+    setCashDenominator(text);
+  }, [markFieldDirty]);
+  const updateMinWithdrawal = useCallback((text: string) => {
+    markFieldDirty('minWithdrawalPoints');
+    setMinWithdrawal(text);
+  }, [markFieldDirty]);
+  const updateDefaultRegularReward = useCallback((text: string) => {
+    markFieldDirty('defaultRegularRewardAmount');
+    setDefaultRegularReward(text);
+  }, [markFieldDirty]);
+  const updateDefaultInstantReward = useCallback((text: string) => {
+    markFieldDirty('defaultInstantRewardAmount');
+    setDefaultInstantReward(text);
+  }, [markFieldDirty]);
+  const updateReferralBonus = useCallback((text: string) => {
+    markFieldDirty('referralBonusPoints');
+    setReferralBonus(text);
+  }, [markFieldDirty]);
+
+  const changedFields = useMemo<Partial<RewardConfig>>(() => {
+    const diff: Partial<RewardConfig> = {};
+    if (!config) return diff;
+    const rawValues: Record<RewardFieldKey, string> = {
+      surveyCompletionPoints: pointsPerSurvey,
+      pointsToCashNumerator: cashNumerator,
+      pointsToCashDenominator: cashDenominator,
+      minWithdrawalPoints: minWithdrawal,
+      defaultRegularRewardAmount: defaultRegularReward,
+      defaultInstantRewardAmount: defaultInstantReward,
+      referralBonusPoints: referralBonus,
+    };
+    for (const key of dirtyFields) {
+      const raw = rawValues[key].trim();
+      if (raw !== String(config[key])) {
+        diff[key] = raw === '' ? Number.NaN : Number(raw);
+      }
+    }
+    return diff;
   }, [
     config,
+    dirtyFields,
     pointsPerSurvey,
     cashNumerator,
     cashDenominator,
@@ -126,15 +173,21 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
     referralBonus,
   ]);
 
+  const hasChanges = Object.keys(changedFields).length > 0;
+
   useEffect(() => {
     const justOpened = visible && !wasVisibleRef.current;
     wasVisibleRef.current = visible;
     if (!visible) {
-      syncedRef.current = false;
+      dirtyFieldsRef.current.clear();
+      setDirtyFields(new Set());
+      setError(null);
       return;
     }
     if (!config) return;
-    if (justOpened || (!syncedRef.current && !isPlaceholderData && !hasChanges)) {
+    if (justOpened) {
+      dirtyFieldsRef.current.clear();
+      setDirtyFields(new Set());
       setPointsPerSurvey(String(config.surveyCompletionPoints));
       setCashNumerator(String(config.pointsToCashNumerator));
       setCashDenominator(String(config.pointsToCashDenominator));
@@ -143,9 +196,30 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
       setDefaultInstantReward(String(config.defaultInstantRewardAmount));
       setReferralBonus(String(config.referralBonusPoints));
       setError(null);
-      syncedRef.current = !isPlaceholderData;
+      return;
     }
-  }, [visible, config, isPlaceholderData, hasChanges]);
+    if (!dirtyFieldsRef.current.has('surveyCompletionPoints')) {
+      setPointsPerSurvey(String(config.surveyCompletionPoints));
+    }
+    if (!dirtyFieldsRef.current.has('pointsToCashNumerator')) {
+      setCashNumerator(String(config.pointsToCashNumerator));
+    }
+    if (!dirtyFieldsRef.current.has('pointsToCashDenominator')) {
+      setCashDenominator(String(config.pointsToCashDenominator));
+    }
+    if (!dirtyFieldsRef.current.has('minWithdrawalPoints')) {
+      setMinWithdrawal(String(config.minWithdrawalPoints));
+    }
+    if (!dirtyFieldsRef.current.has('defaultRegularRewardAmount')) {
+      setDefaultRegularReward(String(config.defaultRegularRewardAmount));
+    }
+    if (!dirtyFieldsRef.current.has('defaultInstantRewardAmount')) {
+      setDefaultInstantReward(String(config.defaultInstantRewardAmount));
+    }
+    if (!dirtyFieldsRef.current.has('referralBonusPoints')) {
+      setReferralBonus(String(config.referralBonusPoints));
+    }
+  }, [visible, config]);
 
   // Live preview of the rate
   const previewText = useMemo(() => {
@@ -222,29 +296,41 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
       return value;
     };
 
-    const pps = checkIntBound(pointsPerSurvey, REWARD_CONFIG_BOUNDS.surveyCompletionPoints, 'points', 'Points per survey');
-    if (pps === null) return false;
-    const cn = checkIntBound(cashNumerator, REWARD_CONFIG_BOUNDS.pointsToCashNumerator, 'points', 'Cash amount (UGX)');
-    if (cn === null) return false;
-    const cd = checkIntBound(cashDenominator, REWARD_CONFIG_BOUNDS.pointsToCashDenominator, 'points', 'Points count');
-    if (cd === null) return false;
-    if (cn / cd > MAX_UGX_PER_POINT_RATIO) {
-      setActiveTab('points');
-      setError(`Exchange rate cannot exceed ${MAX_UGX_PER_POINT_RATIO.toLocaleString()} UGX per point.`);
-      return false;
+    if ('surveyCompletionPoints' in changedFields) {
+      const pps = checkIntBound(pointsPerSurvey, REWARD_CONFIG_BOUNDS.surveyCompletionPoints, 'points', 'Points per survey');
+      if (pps === null) return false;
     }
-    const mw = checkIntBound(minWithdrawal, REWARD_CONFIG_BOUNDS.minWithdrawalPoints, 'points', 'Minimum withdrawal');
-    if (mw === null) return false;
-    const drr = checkIntBound(defaultRegularReward, REWARD_CONFIG_BOUNDS.defaultRegularRewardAmount, 'rewards', 'Default regular reward (UGX)');
-    if (drr === null) return false;
-    const dir = checkIntBound(defaultInstantReward, REWARD_CONFIG_BOUNDS.defaultInstantRewardAmount, 'rewards', 'Default instant reward (UGX)');
-    if (dir === null) return false;
-    const rb = checkIntBound(referralBonus, REWARD_CONFIG_BOUNDS.referralBonusPoints, 'rewards', 'Referral bonus (points)');
-    if (rb === null) return false;
+    if ('pointsToCashNumerator' in changedFields || 'pointsToCashDenominator' in changedFields) {
+      const cn = checkIntBound(cashNumerator, REWARD_CONFIG_BOUNDS.pointsToCashNumerator, 'points', 'Cash amount (UGX)');
+      if (cn === null) return false;
+      const cd = checkIntBound(cashDenominator, REWARD_CONFIG_BOUNDS.pointsToCashDenominator, 'points', 'Points count');
+      if (cd === null) return false;
+      if (cn / cd > MAX_UGX_PER_POINT_RATIO) {
+        setActiveTab('points');
+        setError(`Exchange rate cannot exceed ${MAX_UGX_PER_POINT_RATIO.toLocaleString()} UGX per point.`);
+        return false;
+      }
+    }
+    if ('minWithdrawalPoints' in changedFields) {
+      const mw = checkIntBound(minWithdrawal, REWARD_CONFIG_BOUNDS.minWithdrawalPoints, 'points', 'Minimum withdrawal');
+      if (mw === null) return false;
+    }
+    if ('defaultRegularRewardAmount' in changedFields) {
+      const drr = checkIntBound(defaultRegularReward, REWARD_CONFIG_BOUNDS.defaultRegularRewardAmount, 'rewards', 'Default regular reward (UGX)');
+      if (drr === null) return false;
+    }
+    if ('defaultInstantRewardAmount' in changedFields) {
+      const dir = checkIntBound(defaultInstantReward, REWARD_CONFIG_BOUNDS.defaultInstantRewardAmount, 'rewards', 'Default instant reward (UGX)');
+      if (dir === null) return false;
+    }
+    if ('referralBonusPoints' in changedFields) {
+      const rb = checkIntBound(referralBonus, REWARD_CONFIG_BOUNDS.referralBonusPoints, 'rewards', 'Referral bonus (points)');
+      if (rb === null) return false;
+    }
 
     setError(null);
     return true;
-  }, [pointsPerSurvey, cashNumerator, cashDenominator, minWithdrawal, defaultRegularReward, defaultInstantReward, referralBonus]);
+  }, [changedFields, pointsPerSurvey, cashNumerator, cashDenominator, minWithdrawal, defaultRegularReward, defaultInstantReward, referralBonus]);
 
   const handleSave = useCallback(async () => {
     if (isSavingRef.current || updateConfig.isPending || !hasChanges) return;
@@ -254,15 +340,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
     try {
-      await updateConfig.mutateAsync({
-        surveyCompletionPoints: Number(pointsPerSurvey.trim()),
-        pointsToCashNumerator: Number(cashNumerator.trim()),
-        pointsToCashDenominator: Number(cashDenominator.trim()),
-        minWithdrawalPoints: Number(minWithdrawal.trim()),
-        defaultRegularRewardAmount: Number(defaultRegularReward.trim()),
-        defaultInstantRewardAmount: Number(defaultInstantReward.trim()),
-        referralBonusPoints: Number(referralBonus.trim()),
-      });
+      await updateConfig.mutateAsync(changedFields);
 
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       AccessibilityInfo.announceForAccessibility('Reward settings saved successfully');
@@ -273,7 +351,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
     } finally {
       isSavingRef.current = false;
     }
-  }, [hasChanges, validate, pointsPerSurvey, cashNumerator, cashDenominator, minWithdrawal, defaultRegularReward, defaultInstantReward, referralBonus, updateConfig, onClose]);
+  }, [hasChanges, validate, changedFields, updateConfig, onClose]);
 
   const handleClose = useCallback(() => {
     if (!updateConfig.isPending && !isSavingRef.current) {
@@ -366,7 +444,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   label="Points per completed survey"
                   hint="How many points a user earns for each survey"
                   value={pointsPerSurvey}
-                  onChangeText={setPointsPerSurvey}
+                  onChangeText={updatePointsPerSurvey}
                   editable={!updateConfig.isPending}
                   colors={colors}
                 />
@@ -392,7 +470,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                           borderColor: withAlpha(colors.border, 0.3),
                         }]}
                         value={cashNumerator}
-                        onChangeText={setCashNumerator}
+                        onChangeText={updateCashNumerator}
                         editable={!updateConfig.isPending}
                         keyboardType="number-pad"
                         accessibilityLabel="UGX amount"
@@ -409,7 +487,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                           borderColor: withAlpha(colors.border, 0.3),
                         }]}
                         value={cashDenominator}
-                        onChangeText={setCashDenominator}
+                        onChangeText={updateCashDenominator}
                         editable={!updateConfig.isPending}
                         keyboardType="number-pad"
                         accessibilityLabel="Points count"
@@ -432,7 +510,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   label="Minimum withdrawal (points)"
                   hint="Users must reach this many points before withdrawing"
                   value={minWithdrawal}
-                  onChangeText={setMinWithdrawal}
+                  onChangeText={updateMinWithdrawal}
                   editable={!updateConfig.isPending}
                   colors={colors}
                 />
@@ -453,7 +531,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   label="Default regular reward (UGX)"
                   hint="Auto-filled when creating regular reward questions"
                   value={defaultRegularReward}
-                  onChangeText={setDefaultRegularReward}
+                  onChangeText={updateDefaultRegularReward}
                   editable={!updateConfig.isPending}
                   colors={colors}
                 />
@@ -471,7 +549,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   label="Default instant reward (UGX)"
                   hint="Auto-filled when creating instant reward questions"
                   value={defaultInstantReward}
-                  onChangeText={setDefaultInstantReward}
+                  onChangeText={updateDefaultInstantReward}
                   editable={!updateConfig.isPending}
                   colors={colors}
                 />
@@ -489,7 +567,7 @@ export function RewardSettingsSheet({ visible, onClose }: RewardSettingsSheetPro
                   label="Referral bonus (points)"
                   hint="Points awarded to both referrer and new user on signup"
                   value={referralBonus}
-                  onChangeText={setReferralBonus}
+                  onChangeText={updateReferralBonus}
                   editable={!updateConfig.isPending}
                   colors={colors}
                 />

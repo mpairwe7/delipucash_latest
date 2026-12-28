@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   FlatList,
   KeyboardAvoidingView,
+  Linking,
   Modal,
   Pressable,
   RefreshControl,
@@ -20,7 +21,9 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  ExternalLink,
   Megaphone,
+  Play,
   RefreshCcw,
   ShieldCheck,
   Video,
@@ -94,6 +97,7 @@ function AdminAdReviewContent(): React.ReactElement {
 
   const [pendingAdIds, setPendingAdIds] = useState<Set<string>>(() => new Set());
   const busyRef = useRef<Set<string>>(new Set());
+  const [expandedAdIds, setExpandedAdIds] = useState<Set<string>>(() => new Set());
   const [rejectTarget, setRejectTarget] = useState<PendingAdRecord | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [rejectError, setRejectError] = useState<string | null>(null);
@@ -102,6 +106,27 @@ function AdminAdReviewContent(): React.ReactElement {
     () => (data?.data ?? []) as PendingAdRecord[],
     [data],
   );
+
+  const toggleExpanded = useCallback((adId: string) => {
+    setExpandedAdIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(adId)) next.delete(adId);
+      else next.add(adId);
+      return next;
+    });
+  }, []);
+
+  const openExternalUrl = useCallback(async (url: string, label: string) => {
+    if (!/^https?:\/\//i.test(url)) {
+      showToast({ message: `Invalid ${label} URL`, type: 'error' });
+      return;
+    }
+    try {
+      await Linking.openURL(url);
+    } catch {
+      showToast({ message: `Could not open ${label}`, type: 'error' });
+    }
+  }, [showToast]);
 
   const setAdBusy = useCallback((adId: string, busy: boolean) => {
     if (busy) busyRef.current.add(adId);
@@ -118,9 +143,19 @@ function AdminAdReviewContent(): React.ReactElement {
     setAdBusy(ad.id, true);
     triggerHaptic('medium');
     try {
-      await approveMutation.mutateAsync(ad.id);
+      const res = await approveMutation.mutateAsync({
+        adId: ad.id,
+        expectedUpdatedAt: ad.updatedAt,
+      });
+      const approvedAd = res?.data ?? ad;
       triggerHaptic('success');
-      showToast({ message: `"${ad.title}" approved and live`, type: 'success' });
+      let message = `"${ad.title}" approved`;
+      if (approvedAd?.isActive === false) {
+        message = `"${ad.title}" approved (inactive — requires activation)`;
+      } else if (approvedAd?.startDate && new Date(approvedAd.startDate).getTime() > Date.now()) {
+        message = `"${ad.title}" approved (scheduled for future start)`;
+      }
+      showToast({ message, type: 'success' });
     } catch (err) {
       triggerHaptic('error');
       showToast({
@@ -161,7 +196,11 @@ function AdminAdReviewContent(): React.ReactElement {
     triggerHaptic('medium');
 
     try {
-      await rejectMutation.mutateAsync({ adId: targetId, reason: trimmed });
+      await rejectMutation.mutateAsync({
+        adId: targetId,
+        reason: trimmed,
+        expectedStatus: 'pending',
+      });
       triggerHaptic('success');
       showToast({ message: `"${targetTitle}" rejected`, type: 'success' });
       setRejectTarget(null);
@@ -176,10 +215,13 @@ function AdminAdReviewContent(): React.ReactElement {
 
   const renderItem = useCallback(({ item }: { item: PendingAdRecord }) => {
     const isBusy = pendingAdIds.has(item.id);
+    const isExpanded = expandedAdIds.has(item.id);
     const rawPreviewUri =
       (item.thumbnailUrl && !isVideoUrl(item.thumbnailUrl) ? item.thumbnailUrl : undefined) ||
       (item.imageUrl && !isVideoUrl(item.imageUrl) ? item.imageUrl : undefined);
-    const hasVideo = Boolean(item.videoUrl || isVideoUrl(item.thumbnailUrl));
+    const videoUri = item.videoUrl || (isVideoUrl(item.thumbnailUrl) ? item.thumbnailUrl : undefined);
+    const hasVideo = Boolean(videoUri);
+    const isLongDescription = item.description.length > 120;
     const creatorName = [item.user?.firstName, item.user?.lastName].filter(Boolean).join(' ').trim();
     const creatorLabel = creatorName || item.user?.email || 'Advertiser';
     const budget = Number((item as { totalBudget?: number }).totalBudget ?? 0);
@@ -221,12 +263,48 @@ function AdminAdReviewContent(): React.ReactElement {
         )}
 
         <View style={styles.cardBody}>
-          <Text style={[styles.adTitle, { color: colors.text }]} numberOfLines={2}>
+          {videoUri && (
+            <Pressable
+              style={[
+                styles.inspectButton,
+                { borderColor: colors.primary, backgroundColor: withAlpha(colors.primary, 0.08) },
+              ]}
+              onPress={() => openExternalUrl(videoUri, 'video')}
+              accessibilityRole="button"
+              accessibilityLabel={`Preview video for ${item.title}`}
+            >
+              <Play size={15} color={colors.primary} strokeWidth={1.75} />
+              <Text style={[styles.inspectButtonText, { color: colors.primary }]}>Preview Video</Text>
+            </Pressable>
+          )}
+
+          <Text style={[styles.adTitle, { color: colors.text }]}>
             {item.title}
           </Text>
-          <Text style={[styles.adDescription, { color: colors.textMuted }]} numberOfLines={3}>
+          {item.headline ? (
+            <Text style={[styles.adHeadline, { color: colors.textSecondary }]}>
+              {item.headline}
+            </Text>
+          ) : null}
+          <Text
+            style={[styles.adDescription, { color: colors.textMuted }]}
+            numberOfLines={isExpanded ? undefined : 4}
+          >
             {item.description}
           </Text>
+          {isLongDescription && (
+            <Pressable
+              onPress={() => toggleExpanded(item.id)}
+              style={styles.expandToggle}
+              accessibilityRole="button"
+              accessibilityLabel={isExpanded ? 'Show less description' : 'Show full description'}
+              hitSlop={8}
+            >
+              <Text style={[styles.expandToggleText, { color: colors.primary }]}>
+                {isExpanded ? 'Show less' : 'Show full description'}
+              </Text>
+            </Pressable>
+          )}
 
           <View style={styles.metaRow}>
             {item.type && (
@@ -250,6 +328,23 @@ function AdminAdReviewContent(): React.ReactElement {
             Submitted by {creatorLabel}
             {creatorName && item.user?.email ? ` · ${item.user.email}` : ''}
           </Text>
+
+          {item.targetUrl ? (
+            <View style={[styles.destinationRow, { borderColor: colors.border, backgroundColor: colors.background }]}>
+              <Text style={[styles.destinationUrl, { color: colors.textSecondary }]} numberOfLines={2}>
+                {item.targetUrl}
+              </Text>
+              <Pressable
+                style={[styles.inspectButton, { borderColor: colors.border }]}
+                onPress={() => openExternalUrl(item.targetUrl!, 'destination link')}
+                accessibilityRole="button"
+                accessibilityLabel={`Open destination link for ${item.title}`}
+              >
+                <ExternalLink size={15} color={colors.primary} strokeWidth={1.75} />
+                <Text style={[styles.inspectButtonText, { color: colors.primary }]}>Open destination link</Text>
+              </Pressable>
+            </View>
+          ) : null}
 
           <View style={styles.actionsRow}>
             <Pressable
@@ -298,7 +393,7 @@ function AdminAdReviewContent(): React.ReactElement {
         </View>
       </View>
     );
-  }, [colors, pendingAdIds, reduceMotion, openRejectModal, handleApprove]);
+  }, [colors, expandedAdIds, pendingAdIds, reduceMotion, openExternalUrl, toggleExpanded, openRejectModal, handleApprove]);
 
   if (userLoading) {
     return (
@@ -630,10 +725,46 @@ const styles = StyleSheet.create({
     fontFamily: TYPOGRAPHY.fontFamily.bold,
     fontSize: TYPOGRAPHY.fontSize.base,
   },
+  adHeadline: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
+  },
   adDescription: {
     fontFamily: TYPOGRAPHY.fontFamily.regular,
     fontSize: TYPOGRAPHY.fontSize.sm,
     lineHeight: TYPOGRAPHY.fontSize.sm * 1.45,
+  },
+  expandToggle: {
+    alignSelf: 'flex-start',
+    paddingVertical: 2,
+  },
+  expandToggleText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+  },
+  destinationRow: {
+    borderWidth: BORDER_WIDTH.thin,
+    borderRadius: RADIUS.md,
+    padding: SPACING.sm,
+    gap: SPACING.xs,
+  },
+  destinationUrl: {
+    fontFamily: TYPOGRAPHY.fontFamily.regular,
+    fontSize: TYPOGRAPHY.fontSize.xs,
+  },
+  inspectButton: {
+    minHeight: COMPONENT_SIZE.touchTarget,
+    borderRadius: RADIUS.md,
+    borderWidth: BORDER_WIDTH.thin,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: SPACING.xs,
+    paddingHorizontal: SPACING.sm,
+  },
+  inspectButtonText: {
+    fontFamily: TYPOGRAPHY.fontFamily.medium,
+    fontSize: TYPOGRAPHY.fontSize.sm,
   },
   metaRow: {
     flexDirection: 'row',

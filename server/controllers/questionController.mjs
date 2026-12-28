@@ -606,19 +606,27 @@ export const uploadQuestions = async (req, res) => {
         ? q.type.trim().slice(0, 64)
         : 'single_choice';
 
-      const options = (Array.isArray(q.options)
-        ? q.options.map((o) => String(o ?? '').trim()).filter(Boolean)
+      const toSafeTrimmed = (val) => {
+        if (typeof val === 'string') return val.trim();
+        if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+        return null;
+      };
+
+      const rawOptions = Array.isArray(q.options)
+        ? q.options
         : q.options && typeof q.options === 'object'
-          ? Object.values(q.options).map((o) => String(o ?? '').trim()).filter(Boolean)
-          : []
-      ).slice(0, 20);
+          ? Object.values(q.options)
+          : [];
+      if (rawOptions.length > 20) continue;
+      const options = rawOptions.map(toSafeTrimmed).filter((o) => Boolean(o));
 
       const rawAnswers = q.correctAnswers !== undefined ? q.correctAnswers : q.correctAnswer;
       const correctAnswers = Array.isArray(rawAnswers)
-        ? rawAnswers.map((a) => String(a ?? '').trim()).filter(Boolean)
-        : typeof rawAnswers === 'string' && rawAnswers.trim()
-          ? [rawAnswers.trim()]
-          : [];
+        ? rawAnswers.map(toSafeTrimmed).filter((a) => Boolean(a))
+        : (() => {
+            const single = toSafeTrimmed(rawAnswers);
+            return single ? [single] : [];
+          })();
 
       const placeholder = typeof q.placeholder === 'string'
         ? q.placeholder.trim().slice(0, 300)

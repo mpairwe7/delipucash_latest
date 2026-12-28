@@ -380,10 +380,12 @@ export function useApproveAd() {
 
   return useMutation({
     mutationKey: ['ads', 'approve'],
-    mutationFn: (adId: string) => adApi.approveAd(adId),
+    mutationFn: (input: string | { adId: string; expectedUpdatedAt?: string }) => {
+      if (typeof input === 'string') return adApi.approveAd(input);
+      return adApi.approveAd(input.adId, input.expectedUpdatedAt);
+    },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: adQueryKeys.pending() });
-      queryClient.invalidateQueries({ queryKey: adQueryKeys.lists() });
+      queryClient.invalidateQueries({ queryKey: adQueryKeys.all });
     },
   });
 }
@@ -393,11 +395,17 @@ export function useRejectAd() {
 
   return useMutation({
     mutationKey: ['ads', 'reject'],
-    mutationFn: ({ adId, reason }: { adId: string; reason: string }) =>
-      adApi.rejectAd(adId, reason),
+    mutationFn: ({
+      adId,
+      reason,
+      expectedStatus,
+    }: {
+      adId: string;
+      reason: string;
+      expectedStatus?: 'pending';
+    }) => adApi.rejectAd(adId, reason, expectedStatus),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: adQueryKeys.pending() });
-      queryClient.invalidateQueries({ queryKey: adQueryKeys.lists() });
+      queryClient.invalidateQueries({ queryKey: adQueryKeys.all });
     },
   });
 }

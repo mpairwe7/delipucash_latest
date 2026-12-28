@@ -113,29 +113,35 @@ export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSett
   const { data: config, isLoading, isPlaceholderData } = useSubscriptionPriceConfig();
   const updateConfig = useUpdateSubscriptionPriceConfig();
   const isSavingRef = useRef(false);
-  const syncedRef = useRef(false);
   const wasVisibleRef = useRef(false);
+  const dirtyFieldsRef = useRef<Set<keyof SubscriptionPriceConfig>>(new Set());
 
   // Local form state — keyed by field name
   const [values, setValues] = useState<Record<string, string>>({});
+  const [dirtyFields, setDirtyFields] = useState<Set<keyof SubscriptionPriceConfig>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<PricingTab>('survey');
 
   const updateField = useCallback((key: string, text: string) => {
+    const typedKey = key as keyof SubscriptionPriceConfig;
+    if (!dirtyFieldsRef.current.has(typedKey)) {
+      dirtyFieldsRef.current.add(typedKey);
+      setDirtyFields(new Set(dirtyFieldsRef.current));
+    }
     setValues(prev => ({ ...prev, [key]: text }));
   }, []);
 
   const changedFields = useMemo(() => {
     const diff: Partial<SubscriptionPriceConfig> = {};
     if (!config) return diff;
-    for (const { key } of ALL_FIELDS) {
+    for (const key of dirtyFields) {
       const raw = (values[key] ?? '').trim();
       if (raw !== String(config[key])) {
         diff[key] = raw === '' ? Number.NaN : Number(raw);
       }
     }
     return diff;
-  }, [config, values]);
+  }, [config, dirtyFields, values]);
 
   const hasChanges = Object.keys(changedFields).length > 0;
 
@@ -143,20 +149,38 @@ export function SubscriptionSettingsSheet({ visible, onClose }: SubscriptionSett
     const justOpened = visible && !wasVisibleRef.current;
     wasVisibleRef.current = visible;
     if (!visible) {
-      syncedRef.current = false;
+      dirtyFieldsRef.current.clear();
+      setDirtyFields(new Set());
+      setError(null);
       return;
     }
     if (!config) return;
-    if (justOpened || (!syncedRef.current && !isPlaceholderData && !hasChanges)) {
+    if (justOpened) {
+      dirtyFieldsRef.current.clear();
+      setDirtyFields(new Set());
       const initial: Record<string, string> = {};
       for (const { key } of ALL_FIELDS) {
         initial[key] = String(config[key]);
       }
       setValues(initial);
       setError(null);
-      syncedRef.current = !isPlaceholderData;
+      return;
     }
-  }, [visible, config, isPlaceholderData, hasChanges]);
+    setValues(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const { key } of ALL_FIELDS) {
+        if (!dirtyFieldsRef.current.has(key)) {
+          const nextVal = String(config[key]);
+          if (next[key] !== nextVal) {
+            next[key] = nextVal;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [visible, config]);
 
   const validateChangedFields = useCallback((): boolean => {
     const validateGroup = (fields: PriceField[], tab: PricingTab): boolean => {

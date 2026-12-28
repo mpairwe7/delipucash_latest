@@ -638,9 +638,10 @@ export const fetchPendingAds = async (limit?: number, offset?: number): Promise<
   }
 };
 
-export const approveAd = async (adId: string): Promise<AdResponse> => {
+export const approveAd = async (adId: string, expectedUpdatedAt?: string): Promise<AdResponse> => {
   try {
-    const response = await api.put(AD_ENDPOINTS.approve(adId), {});
+    const body = expectedUpdatedAt ? { expectedUpdatedAt } : {};
+    const response = await api.put(AD_ENDPOINTS.approve(adId), body);
     return response.data;
   } catch (error: any) {
     console.error('Error approving ad:', error);
@@ -648,9 +649,17 @@ export const approveAd = async (adId: string): Promise<AdResponse> => {
   }
 };
 
-export const rejectAd = async (adId: string, reason: string): Promise<AdResponse> => {
+export const rejectAd = async (
+  adId: string,
+  reason: string,
+  expectedStatus?: 'pending',
+): Promise<AdResponse> => {
   try {
-    const response = await api.put(AD_ENDPOINTS.reject(adId), { reason });
+    const body: { reason: string; expectedStatus?: 'pending' } = {
+      reason,
+      ...(expectedStatus ? { expectedStatus } : {}),
+    };
+    const response = await api.put(AD_ENDPOINTS.reject(adId), body);
     return response.data;
   } catch (error: any) {
     console.error('Error rejecting ad:', error);

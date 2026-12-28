@@ -905,7 +905,10 @@ export default function AdRegistrationScreen(): React.ReactElement {
                 onPress={() => {
                   if (index > currentStepIndex) {
                     for (let i = currentStepIndex; i < index; i++) {
-                      if (!validateStep(FORM_STEPS[i].key)) return;
+                      if (!validateStep(FORM_STEPS[i].key)) {
+                        setCurrentStep(FORM_STEPS[i].key);
+                        return;
+                      }
                     }
                   }
                   setCurrentStep(step.key);
